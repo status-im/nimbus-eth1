@@ -473,6 +473,7 @@ proc storageDownloadMetricsReset*(ctx: SnapCtxRef) =
   metrics.set(nec_snap_storage_coverage, 0)
 
 proc storageDownloadMetricsUpdate*(ctx: SnapCtxRef, info: static[string]) =
+  let start = Moment.now()
   var
     q: seq[float]
     n: int
@@ -490,6 +491,9 @@ proc storageDownloadMetricsUpdate*(ctx: SnapCtxRef, info: static[string]) =
     d = n + q.len
     r = if 0 < d: (n.float + q.foldl(a+b, 0.0)) / d.float else: 0.0
   metrics.set(nec_snap_storage_coverage, 1.0 - r)
+  if 0 < n or 0 < q.len:
+    trace info & ": strorage metrics", n, q, r, nSnapPeers=ctx.nSyncPeers(),
+      ela=(Moment.now()-start).toStr
 
 template storageDownloadCommit*(
     ctx: SnapCtxRef;
