@@ -135,7 +135,8 @@ const
 func isFullRange*(itrs: ItemKeyRangeSet): bool =
   # Defensive encoding of a full range check. Solely testing `total == 0`
   # leaves room for the case that the range is empty which is an illegal
-  # situation but it can handled with savely.
+  # situation but it can be handled savely when also checking the number
+  # of chunks (i.e. merged intervals) in the set.
   itrs.total.isZero and                             # => 0 or 2^256
   itrs.chunks == 1                                  # => one intv => full MPT
 
@@ -170,7 +171,8 @@ func to*(w: UInt256; _: type float): float =
 
 func per256*(w: UInt256): float =
   ## Represents the quotiont `w / 2^256` as `float` value. Note that the
-  ## result is non-negaive and always smaller than `1f`.
+  ## result is non-negaive and always smaller than `1f` (due to the fact
+  ## that `high(UInt256) == 2^256-1`)
   ##
   when sizeof(float) != sizeof(uint):
     {.error: "Expected float having the same size as uint".}
@@ -186,8 +188,7 @@ func per256*(w: UInt256): float =
 func per256*(w: Opt[UInt256]): float =
   ## Variant of `per256()` where the argument `w` covers the full scalar
   ## range with `Opt.none()` repesenting `0` and `Opt.some(0)` representing
-  ## `2^255` (where the latter is not in the scalar range for `UInt256`,
-  ## anymore.)
+  ## `2^256` (where the latter is out of the scalar range for `UInt256`,)
   ##
   if w.isNone: 0f
   elif w.value.isZero: 1f

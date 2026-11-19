@@ -247,11 +247,10 @@ proc importFlat(
           return ctrl.stats
 
     # Import account record
-    var
-      accRec = CoreDbAccount(
-        nonce:    w.data.account.nonce,
-        balance:  w.data.account.balance,
-        codeHash: codeHash)
+    var accRec = CoreDbAccount(
+      nonce:    w.data.account.nonce,
+      balance:  w.data.account.balance,
+      codeHash: codeHash)
     tx.mergeAccount(w.accPath, accRec, true).isOkOr:
       error info & ": Failed merging account record",
         accPath=w.accPath.toStr, `error`=($$error)
@@ -260,6 +259,7 @@ proc importFlat(
     ctrl.stats.nAccounts.inc
     ctrl.accPath = w.accPath
 
+    # Import storage sub-MPT
     if w.data.account.storageRoot != EMPTY_ROOT_HASH:
       ctrl.stats.nStorages.inc
       db.mergeStoTrie(

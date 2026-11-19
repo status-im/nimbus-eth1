@@ -559,7 +559,7 @@ proc setFirstBlockHash*(
     db: CoreDbTxRef;
     firstHash: Hash32;
       ): Result[void, string] =
-  ## Stores the block has of the header on the database where history starts
+  ## Stores the block hash of the header on the database where history starts
   ## if it was curbed. If the argument `firstHash` referres to Genesis, an
   ## error will be returned.
   if firstHash == ?db.getBlockHash(BlockNumber 0):

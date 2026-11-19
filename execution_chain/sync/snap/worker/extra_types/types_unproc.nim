@@ -18,7 +18,7 @@ type
   UnprocItemKeys* = object
     unprocessed*: ItemKeyRangeSet    # `ItemKey` processing requested
     borrowed*: ItemKeyRangeSet       # In-process/locked ranges
-    syncedOk: bool                   # no need to re-initialise
+    syncedOk: bool                   # no need to re-init accounts registry
 
 # ------------------------------------------------------------------------------
 # Public constructor & friends
@@ -159,7 +159,7 @@ func total*(udb: UnprocItemKeys): Opt[UInt256] =
     if udb.unprocessed.chunks() == 0:
       ok(b)                                         # 0 represents `2^256`
     else:
-      let ub = udb.unprocessed.total() + (b - 1)
+      let ub = udb.unprocessed.total() + (b - 1)    # avoid `sum==2^256`
       if ub == high(UInt256):                       # which is `2^256-1`
         ok(low UInt256)                             # aka 0 representing `2^256`
       else:
