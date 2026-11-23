@@ -68,7 +68,7 @@ template runEESTSuite*(
     )
   for eest in eestReleases:
     suite eest & ": " & suiteName:
-      for filePath in walkDirRec(baseFolder / eest / eestType):
+      for filePath in walkDirRec(if eest.len > 0: baseFolder / eest / eestType else: baseFolder / eestType):
         when testFilter.len > 0:
           if not globMatch(filePath, testFilter):
             continue

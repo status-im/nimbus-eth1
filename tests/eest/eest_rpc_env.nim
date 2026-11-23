@@ -37,15 +37,9 @@ proc setupClient*(port: Port): RpcHttpClient =
     debugEcho "CONNECT ERROR: ", exc.msg
     quit(QuitFailure)
 
-proc prepareRpcEnv*(
-    unit: UnitEnv,
-    genesis: Header,
-    statelessEnabled = false,
-    parallelEnabled = false,
-): RpcTestEnv =
+proc prepareRpcEnv*(chain: ForkedChainRef, testingRpc = false): RpcTestEnv =
   try:
     let
-      chain = newForkedChain(unit, genesis, statelessEnabled, parallelEnabled)
       txPool = TxPoolRef.new(chain)
       server = newRpcHttpServerWithParams("127.0.0.1:7717").valueOr:
         echo "Failed to create rpc server: ", error
@@ -55,6 +49,9 @@ proc prepareRpcEnv*(
 
     setupServerAPI(serverApi, server, new AccountsManager)
     setupEngineAPI(beaconEngine, server)
+
+    if testingRpc:
+      setupTestingRpc(beaconEngine, server)
 
     server.start()
 
@@ -69,6 +66,16 @@ proc prepareRpcEnv*(
   except ValueError as exc:
     debugEcho "Prepare rpc env error: ", exc.msg
     quit(QuitFailure)
+
+proc prepareRpcEnv*(
+    unit: UnitEnv,
+    genesis: Header,
+    statelessEnabled = false,
+    parallelEnabled = false,
+): RpcTestEnv =
+  let
+    chain = newForkedChain(unit, genesis, statelessEnabled, parallelEnabled)
+  prepareRpcEnv(chain)
 
 proc close*(env: RpcTestEnv) =
   try:

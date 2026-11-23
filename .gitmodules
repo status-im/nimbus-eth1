@@ -264,3 +264,6 @@
 	url = https://github.com/jemalloc/jemalloc.git
 	branch = master
 	ignore = untracked
+[submodule "vendor/execution-apis"]
+	path = vendor/execution-apis
+	url = https://github.com/ethereum/execution-apis

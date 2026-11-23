@@ -10,6 +10,7 @@
 import
   ./[
     eest_transaction_test,
+    eest_execution_api_test,
     eest_engine_test,
     eest_reorg_test,
     eest_blockchain_test,
