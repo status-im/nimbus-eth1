@@ -330,7 +330,7 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
       headHash: h.computeBlockHash())
 
     hc.kvt.putHeader(h)
-    metrics.set(nec_sync_dangling, h.number.int64)
+    metrics.set(nec_sync_dangling, h.number.float64)
 
     # Update `FC` module
     if f != zeroHash32:                             # finalised hash is set
@@ -354,10 +354,10 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
   # value unless updated by `updateMetrics()`.
   hc.consHead = h
   hc.finHash = f
-  metrics.set(nec_sync_consensus_head, h.number.int64)
+  metrics.set(nec_sync_consensus_head, h.number.float64)
   if hc.chain.latestNumber <= h.number:
     metrics.set(nec_sync_distance_to_sync,
-      (h.number - hc.chain.latestNumber).int64)
+      (h.number - hc.chain.latestNumber).float64)
 
 # ------------------------------------------------------------------------------
 # Public constructor/destructor et al.
@@ -580,7 +580,7 @@ proc put*(
 
       if hash == hc.chain.pendingFCU:
         hc.session.finNum = Opt.some(hdr.number)    # needed by snap sync
-        metrics.set(nec_sync_consensus_finalised, hdr.number.int64)
+        metrics.set(nec_sync_consensus_finalised, hdr.number.float64)
         if hc.chain.tryUpdatePendingFCU(hash, hdr.number):
           debug "PendingFCU resolved to block number",
             hash=hash.short,
@@ -610,7 +610,7 @@ proc put*(
 
     # Set new antecedent `ante` and save to disk (if any)
     hc.session.ante = rev[revTopInx]
-    metrics.set(nec_sync_dangling, hc.session.ante.number.int64)
+    metrics.set(nec_sync_dangling, hc.session.ante.number.float64)
 
     # Update ETA
     hc.collectUpdateEta()
@@ -661,7 +661,7 @@ proc commit*(hc: HeaderChainRef): Result[void,string] =
       if hc.session.head.number <= finNum: hc.session.head
       else: hc.kvt.getHeader(finHash).expect "valid header"
     hc.session.mode = locked                          # update internal state
-    metrics.set(nec_sync_dangling, hc.session.ante.number.int64)
+    metrics.set(nec_sync_dangling, hc.session.ante.number.float64)
     return ok()
 
   hc.session.mode = orphan
@@ -769,7 +769,7 @@ proc updateMetrics*(hc: HeaderChainRef) =
   ##
   if hc.chain.latestNumber <= hc.consHead.number:
     metrics.set(nec_sync_distance_to_sync,
-      (hc.consHead.number - hc.chain.latestNumber).int64)
+      (hc.consHead.number - hc.chain.latestNumber).float64)
   elif hc.session.mode == HeaderChainMode(0):
     metrics.set(nec_sync_consensus_head, hc.chain.latestNumber.int64)
     metrics.set(nec_sync_distance_to_sync, 0)
