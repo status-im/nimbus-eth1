@@ -92,7 +92,8 @@ type
     network*: string
     chainid*: UInt256
     blobSchedule*: array[HardFork.Cancun .. HardFork.high, Opt[BlobSchedule]]
-
+    zeroNonceStorageAccounts*: seq[Address]
+    
   UnitEnv* = object of RootObj
     network*: string
     genesisBlockHeader*: GenesisHeader

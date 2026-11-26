@@ -189,6 +189,7 @@ type
     terminalTotalDifficulty*: Opt[UInt256]
     depositContractAddress*: Opt[Address]
     blobSchedule*       : array[Cancun..HardFork.high, Opt[BlobSchedule]]
+    zeroNonceStorageAccounts*: seq[Address]
 
   # These are used for checking that the values of the fields
   # are in a valid order.
@@ -283,7 +284,7 @@ func populateFromForkTransitionTable*(conf: ChainConfig, t: ForkTransitionTable)
   conf.osakaTime           = t.timeThresholds[HardFork.Osaka]
   conf.bpo1Time            = t.timeThresholds[HardFork.Bpo1]
   conf.bpo2Time            = t.timeThresholds[HardFork.Bpo2]
-  conf.amsterdamTime       = t.timeThresholds[HardFork.Amsterdam]  
+  conf.amsterdamTime       = t.timeThresholds[HardFork.Amsterdam]
   conf.bpo3Time            = t.timeThresholds[HardFork.Bpo3]
   conf.bpo4Time            = t.timeThresholds[HardFork.Bpo4]
   conf.bpo5Time            = t.timeThresholds[HardFork.Bpo5]
