@@ -135,12 +135,12 @@ func getChainConfig*(network: string): Result[ChainConfig, string] =
   of $TestFork.Amsterdam:
     c.assignTime(HardFork.Amsterdam, TimeZero)
   of $TestFork.BPO2ToAmsterdamAtTime15k:
-    let excludes = [HardFork.Bpo3, HardFork.Bpo4, HardFork.Bpo5]
-    c.assignTime(HardFork.Amsterdam, EthTime(15000), excludes)
+    c.assignTime(HardFork.Amsterdam, EthTime(15000))
   of $TestFork.Bogota:
     c.assignTime(HardFork.Bogota, TimeZero)
   of $AmsterdamToBogotaAtTime15k:
-    c.assignTime(HardFork.Bogota, EthTime(15000))
+    let excludes = [HardFork.Bpo3, HardFork.Bpo4, HardFork.Bpo5]
+    c.assignTime(HardFork.Bogota, EthTime(15000), excludes)
   of $TestFork.BPO3:
     c.assignTime(HardFork.Bpo3, TimeZero)
   of $TestFork.AmsterdamBPOIncrease:
