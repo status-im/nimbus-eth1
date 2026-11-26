@@ -12,37 +12,31 @@
 import
   chronicles,
   websock/websock,
-  json_rpc/rpcserver,
-  ./rpc/[common, cors, debug, engine_api, jwt_auth, rpc_server, server_api, testing, trace],
+  json_rpc/[rpcserver, rpcchannels],
+  ./rpc/
+    [common, cors, debug, engine_api, jwt_auth, rpc_server, server_api, testing, trace],
   ./[conf, nimbus_desc]
 
 export
-  common,
-  debug,
-  engine_api,
-  jwt_auth,
-  cors,
-  rpc_server,
-  server_api,
-  testing
+  common, debug, engine_api, jwt_auth, cors, rpc_server, server_api, testing,
+  rpcchannels
 
-const DefaultChunkSize = 1024*1024
+const DefaultChunkSize = 1024 * 1024
 
 func serverEnabled(config: ExecutionClientConf): bool =
-  config.httpServerEnabled or
-    config.engineApiServerEnabled
+  config.httpServerEnabled or config.engineApiServerEnabled
 
 func combinedServer(config: ExecutionClientConf): bool =
-  config.httpServerEnabled and
-    config.shareServerWithEngineApi
+  config.httpServerEnabled and config.shareServerWithEngineApi
 
-func installRPC(server: RpcServer,
-                nimbus: NimbusNode,
-                config: ExecutionClientConf,
-                com: CommonRef,
-                serverApi: ServerAPIRef,
-                flags: set[RpcFlag]) =
-
+func installRPC(
+    server: RpcServer,
+    nimbus: NimbusNode,
+    config: ExecutionClientConf,
+    com: CommonRef,
+    serverApi: ServerAPIRef,
+    flags: set[RpcFlag],
+) =
   setupCommonRpc(nimbus.ethNode, config, com, server)
 
   if RpcFlag.Eth in flags:
@@ -62,20 +56,15 @@ func installRPC(server: RpcServer,
 
 proc newRpcWebsocketHandler(): RpcWebSocketHandler =
   let rng = bearSslRng(HmacDrbgContext.new())
-  RpcWebSocketHandler(
-    wsserver: WSServer.new(rng = rng),
-  )
+  RpcWebSocketHandler(wsserver: WSServer.new(rng = rng))
 
 func newRpcHttpHandler(): RpcHttpHandler =
-  RpcHttpHandler(
-    maxChunkSize: DefaultChunkSize,
-  )
+  RpcHttpHandler(maxChunkSize: DefaultChunkSize)
 
-func addHandler(handlers: var seq[RpcHandlerProc],
-                server: RpcHttpHandler) =
-
-  proc handlerProc(request: HttpRequestRef):
-        Future[RpcHandlerResult] {.async: (raises: []).} =
+func addHandler(handlers: var seq[RpcHandlerProc], server: RpcHttpHandler) =
+  proc handlerProc(
+      request: HttpRequestRef
+  ): Future[RpcHandlerResult] {.async: (raises: []).} =
     # Without this the JSON-RPC handler answers every path, so an unregistered
     # one gets a 200 carrying a parse error instead of falling through to the
     # unhandled-request 404.
@@ -93,18 +82,15 @@ func addHandler(handlers: var seq[RpcHandlerProc],
 
   handlers.add handlerProc
 
-func addHandler(handlers: var seq[RpcHandlerProc],
-                server: RpcWebSocketHandler) =
-
-  proc handlerProc(request: HttpRequestRef):
-        Future[RpcHandlerResult] {.async: (raises: []).} =
-
+func addHandler(handlers: var seq[RpcHandlerProc], server: RpcWebSocketHandler) =
+  proc handlerProc(
+      request: HttpRequestRef
+  ): Future[RpcHandlerResult] {.async: (raises: []).} =
     if not request.headers.contains("Sec-WebSocket-Version"):
       return RpcHandlerResult(status: RpcHandlerStatus.Skip)
 
     let stream = websock.AsyncStream(
-      reader: request.connection.mainReader,
-      writer: request.connection.mainWriter,
+      reader: request.connection.mainReader, writer: request.connection.mainWriter
     )
 
     let req = websock.HttpRequest(
@@ -123,11 +109,14 @@ func addHandler(handlers: var seq[RpcHandlerProc],
 
   handlers.add handlerProc
 
-proc addHttpServices(handlers: var seq[RpcHandlerProc],
-                     nimbus: NimbusNode, config: ExecutionClientConf,
-                     com: CommonRef, serverApi: ServerAPIRef,
-                     address: TransportAddress) =
-
+proc addHttpServices(
+    handlers: var seq[RpcHandlerProc],
+    nimbus: NimbusNode,
+    config: ExecutionClientConf,
+    com: CommonRef,
+    serverApi: ServerAPIRef,
+    address: TransportAddress,
+) =
   # The order is important: graphql, ws, rpc
   # graphql depends on /graphl path
   # ws depends on Sec-WebSocket-Version header
@@ -147,11 +136,14 @@ proc addHttpServices(handlers: var seq[RpcHandlerProc],
     handlers.addHandler(server)
     info "JSON-RPC API enabled", url = "http://" & $address
 
-proc addEngineApiServices(handlers: var seq[RpcHandlerProc],
-                          nimbus: NimbusNode, config: ExecutionClientConf,
-                          com: CommonRef, serverApi: ServerAPIRef,
-                          address: TransportAddress) =
-
+proc addEngineApiServices(
+    handlers: var seq[RpcHandlerProc],
+    nimbus: NimbusNode,
+    config: ExecutionClientConf,
+    com: CommonRef,
+    serverApi: ServerAPIRef,
+    address: TransportAddress,
+) =
   # The order is important: ws, rpc
 
   if config.engineApiWsEnabled:
@@ -168,11 +160,14 @@ proc addEngineApiServices(handlers: var seq[RpcHandlerProc],
     handlers.addHandler(server)
     info "Engine API enabled", url = "http://" & $address
 
-proc addServices(handlers: var seq[RpcHandlerProc],
-                 nimbus: NimbusNode, config: ExecutionClientConf,
-                 com: CommonRef, serverApi: ServerAPIRef,
-                 address: TransportAddress) =
-
+proc addServices(
+    handlers: var seq[RpcHandlerProc],
+    nimbus: NimbusNode,
+    config: ExecutionClientConf,
+    com: CommonRef,
+    serverApi: ServerAPIRef,
+    address: TransportAddress,
+) =
   # The order is important: ws, rpc
 
   if config.wsEnabled or config.engineApiWsEnabled:
@@ -209,9 +204,14 @@ proc addServices(handlers: var seq[RpcHandlerProc],
 
     handlers.addHandler(server)
 
-proc setupRpc*(nimbus: NimbusNode, config: ExecutionClientConf,
-               com: CommonRef, params: NetworkParams) =
-  if not config.engineApiEnabled:
+proc setupRpc*(
+    nimbus: NimbusNode,
+    config: ExecutionClientConf,
+    com: CommonRef,
+    params: NetworkParams,
+    channel: Opt[RpcChannelPtrs],
+) =
+  if not config.engineApiEnabled and channel.isNone():
     warn "Engine API disabled, the node will not respond to consensus client updates (enable with `--engine-api`)"
 
   if not config.serverEnabled:
@@ -234,7 +234,7 @@ proc setupRpc*(nimbus: NimbusNode, config: ExecutionClientConf,
     handlers.addServices(nimbus, config, com, serverApi, address)
     let res = newHttpServerWithParams(address, hooks, handlers)
     if res.isErr:
-      fatal "Cannot create RPC server", msg=res.error
+      fatal "Cannot create RPC server", msg = res.error
       quit(QuitFailure)
     nimbus.httpServer = res.get
     nimbus.httpServer.start()
@@ -247,7 +247,7 @@ proc setupRpc*(nimbus: NimbusNode, config: ExecutionClientConf,
     handlers.addHttpServices(nimbus, config, com, serverApi, address)
     let res = newHttpServerWithParams(address, hooks, handlers)
     if res.isErr:
-      fatal "Cannot create RPC server", msg=res.error
+      fatal "Cannot create RPC server", msg = res.error
       quit(QuitFailure)
     nimbus.httpServer = res.get
     nimbus.httpServer.start()
@@ -259,7 +259,14 @@ proc setupRpc*(nimbus: NimbusNode, config: ExecutionClientConf,
     handlers.addEngineApiServices(nimbus, config, com, serverApi, address)
     let res = newHttpServerWithParams(address, hooks, handlers)
     if res.isErr:
-      fatal "Cannot create RPC server", msg=res.error
+      fatal "Cannot create RPC server", msg = res.error
       quit(QuitFailure)
     nimbus.engineApiServer = res.get
     nimbus.engineApiServer.start()
+
+    if channel.isSome():
+      nimbus.engineApiChannel = RpcChannelServer.new(channel[])
+
+      setupEngineAPI(nimbus.beaconEngine, nimbus.engineApiChannel)
+      installRPC(nimbus.engineApiChannel, nimbus, config, com, serverApi, {RpcFlag.Eth})
+      nimbus.engineApiChannel.start()
