@@ -81,9 +81,6 @@ proc validateHeader*(
     daoForkBlock <= blockNumber and
       blockNumber < DAOHigh
 
-  if header.extraData.len > 32:
-    return err("Header.extraData larger than 32 bytes")
-
   if header.gasUsed == 0 and 0 < blk.transactions.len:
     return err("zero gasUsed but transactions present");
 
@@ -100,7 +97,7 @@ proc validateHeader*(
     return err("gasLimit exceeds GAS_LIMIT_MAXIMUM")
 
   if com.daoForkSupport and inDAOExtraRange(header.number) and not com.isShanghaiOrLater(header.timestamp):
-    if header.extraData != daoForkBlockExtraData:
+    if header.extraData.data() != daoForkBlockExtraData:
       return err("header extra data should be marked DAO")
 
   if com.proofOfStake(header, txFrame):
@@ -463,8 +460,6 @@ proc validateHeaderAndKinship*(
   template header: Header = blk.header
 
   if header.isGenesis:
-    if header.extraData.len > 32:
-      return err("Header.extraData larger than 32 bytes")
     return ok()
 
   ? com.validateHeader(blk, blockAccessList, skipPreExecBalCheck, parent, txFrame)

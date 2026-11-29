@@ -137,13 +137,12 @@ func txPool*(ben: BeaconEngineRef): TxPoolRef =
   ben.txPool
 
 proc generateExecutionBundle*(
-  ben: BeaconEngineRef,
-  headHash: Hash32,
-  attrs: PayloadAttributes,
-  txs = Opt.none(seq[TxItemRef]),
-  extraData = Opt.none(seq[byte])
+    ben: BeaconEngineRef,
+    headHash: Hash32,
+    attrs: PayloadAttributes,
+    txs = Opt.none(seq[TxItemRef]),
+    extraData = Opt.none(ExtraData),
 ): Result[ExecutionBundle, string] =
-
   wrapException:
     let
       xp  = ben.txPool
@@ -169,9 +168,6 @@ proc generateExecutionBundle*(
     if xp.timestamp <= headBlock.timestamp:
       return err "timestamp must be strictly later than parent"
 
-    if extraData.isSome and extraData.get.len > 32:
-      return err "extraData length should not exceed 32 bytes"
-
     # someBaseFee = true: make sure bundle.blk.header
     # have the same blockHash with generated payload
     let bundle = xp.assembleBlock(someBaseFee = true,
@@ -179,9 +175,6 @@ proc generateExecutionBundle*(
                                   txs = txs,
                                   extraData = extraData).valueOr:
       return err(error)
-
-    if bundle.blk.header.extraData.len > 32:
-      return err "extraData length should not exceed 32 bytes"
 
     ok ExecutionBundle(
       payload: executionPayload(bundle.blk, bundle.blockAccessList),
@@ -194,7 +187,7 @@ proc generateTestingBundle*(
   headHash: Hash32,
   attrs: PayloadAttributes,
   txs: Opt[seq[TxItemRef]],
-  extraData: Opt[seq[byte]]
+  extraData: Opt[ExtraData],
 ): Result[ExecutionBundle, string] =
   let
     xp = ben.txPool

@@ -13,6 +13,7 @@ import
   chronos,
   web3/[eth_api, eth_api_types],
   eth/common/eth_types_rlp,
+  ../../execution_api/engine_client,
   ../engine/blocks,
   ../engine/types,
   ../engine/header_store,
@@ -28,7 +29,7 @@ suite "test fees verification":
       blk = getBlockFromJson("verified_proxy/tests/data/Paris.json")
 
     ts.loadBlock(blk)
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
 
     let
       gasPrice = waitFor frontend.eth_gasPrice()
@@ -52,7 +53,7 @@ suite "test fees verification":
     let blk2 = getBlockFromJson("verified_proxy/tests/data/Prague.json")
 
     ts.loadBlock(blk2)
-    engine.setAnchor(convHeader(blk2), blk2.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk2).tryGet(), blk2.hash, Optimistic)
 
     let blobFeePrague = waitFor frontend.eth_blobBaseFee()
 

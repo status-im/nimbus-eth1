@@ -64,6 +64,18 @@ proc customGenesisTest() =
       check cgb.proofOfStake() == false
       check cgc.proofOfStake() == false
 
+    test "over-long extraData fails to load":
+      # extraData longer than the 32-byte spec limit must fail the load,
+      # not be truncated or ignored (the 32-byte boundary is covered by
+      # the chainid7.json fixture above)
+      var cg: NetworkParams
+      # nimbus format ("genesis" section)
+      check not loadNetworkParams("too_long_extra_data.json".findFilePath, cg)
+      # geth format (bare top-level fields), both the direct genesis loader
+      # and the network-params fallback to it
+      check loadGenesis("geth_too_long_extra_data.json".findFilePath).isNil
+      check not loadNetworkParams("geth_too_long_extra_data.json".findFilePath, cg)
+
     test "Devnet4.json (aka Kintsugi in all but chainId)":
       var cg: NetworkParams
       check loadNetworkParams("devnet4.json".findFilePath, cg)

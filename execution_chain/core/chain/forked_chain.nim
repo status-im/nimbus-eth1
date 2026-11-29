@@ -237,7 +237,6 @@ proc removeBlockFromCache(c: ForkedChainRef, b: BlockRef) =
   b.txFrame = nil
   # Clear parent and let GC claim the memory earlier
   b.parent = nil
-  b.header.reset()   # frees extraData seq immediately
   b.txHashes.reset()
 
 proc updateHead(c: ForkedChainRef, head: BlockRef) =

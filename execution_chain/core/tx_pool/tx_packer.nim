@@ -39,7 +39,7 @@ type
   TxPacker = ref object
     # Packer state
     vmState: BaseVMState
-    extraData: seq[byte]
+    extraData: ExtraData
     numBlobPerBlock: int
     txsRlpSize: uint64
     withdrawalsRlpSize: uint64
@@ -54,9 +54,8 @@ type
     reqs: BlockRequests
 
 const
-  receiptsExtensionSize = ##\
+  receiptsExtensionSize = 20
     ## Number of slots to extend the `receipts[]` at the same time.
-    20
 
   ContinueWithNextAccount = true
   StopCollecting = false
@@ -64,12 +63,6 @@ const
 # ------------------------------------------------------------------------------
 # Private helpers
 # ------------------------------------------------------------------------------
-
-func getExtraData(com: CommonRef): seq[byte] =
-  if com.extraData.len > 32:
-    com.extraData.toBytes[0..<32]
-  else:
-    com.extraData.toBytes
 
 func blockGasUsed(vmState: BaseVMState): GasInt =
   ## Gas counted against the block gas limit so far
@@ -105,7 +98,7 @@ func rlpUintLen(v: uint64): uint64 =
   if v < 128: 1'u64
   else: 1'u64 + rlpLengthBytes(v)
 
-proc prospectiveHeaderFixedSize(xp: TxPoolRef, extraData: seq[byte]): uint64 =
+proc prospectiveHeaderFixedSize(xp: TxPoolRef, extraData: ExtraData): uint64 =
   ## RLP payload size of the post-Osaka header, minus `gasUsed` and
   ## `blobGasUsed` — the only fields whose encoded size depends on the packed
   ## txs. Everything else is either known before packing starts or fixed-width
@@ -165,12 +158,12 @@ func classifyPackedNext(vmState: BaseVMState): bool =
 # Private functions: packer packerVmExec() helpers
 # ------------------------------------------------------------------------------
 
-proc vmExecInit(xp: TxPoolRef, extraData: Opt[seq[byte]]): Result[TxPacker, string] =
+proc vmExecInit(xp: TxPoolRef, extraData: Opt[ExtraData]): Result[TxPacker, string] =
   let
     vmState = xp.vmState
     packer = TxPacker(
       vmState: vmState,
-      extraData: extraData.get(getExtraData(vmState.com)),
+      extraData: extraData.get(vmState.com.extraData),
       numBlobPerBlock: 0,
       blockValue: 0.u256,
       stateRoot: vmState.parent.stateRoot,
@@ -337,9 +330,7 @@ proc vmExecCommit(pst: var TxPacker, xp: TxPoolRef): Result[void, string] =
 # ------------------------------------------------------------------------------
 
 proc packerVmExec*(
-    xp: TxPoolRef,
-    txs = Opt.none(seq[TxItemRef]),
-    extraData = Opt.none(seq[byte])
+    xp: TxPoolRef, txs = Opt.none(seq[TxItemRef]), extraData = Opt.none(ExtraData)
 ): Result[TxPacker, string] =
   ## Execute as much transactions as possible, or exactly `txs` when given.
   var pst = xp.vmExecInit(extraData).valueOr:

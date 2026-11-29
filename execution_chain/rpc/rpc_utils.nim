@@ -180,7 +180,7 @@ proc populateBlockObject*(blockHash: Hash32,
   result.receiptsRoot = header.receiptsRoot
   result.miner = header.coinbase
   result.difficulty = header.difficulty
-  result.extraData = HistoricExtraData header.extraData
+  result.extraData = HistoricExtraData(@(header.extraData.data()))
   result.mixHash = Hash32 header.mixHash
 
   result.size = Quantity(rlp.getEncodedLength(blk))

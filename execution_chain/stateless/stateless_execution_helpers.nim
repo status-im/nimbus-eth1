@@ -44,13 +44,15 @@ func decodeJson*(T: type BlockObject, jsonStr: string): Result[T, string] =
   except SerializationError as e:
     err("Error decoding json string: " & e.msg)
 
-func toBlock*(blockObject: BlockObject): Block =
-  Block.init(
-    blockObject.toBlockHeader(),
-    BlockBody(
-      transactions: blockObject.transactions.toTransactions(),
-      withdrawals: blockObject.withdrawals,
-    ),
+func toBlock*(blockObject: BlockObject): Result[Block, string] =
+  ok(
+    Block.init(
+      ?blockObject.toBlockHeader(),
+      BlockBody(
+        transactions: blockObject.transactions.toTransactions(),
+        withdrawals: blockObject.withdrawals,
+      ),
+    )
   )
 
 func decodeRlp*(
@@ -89,7 +91,7 @@ proc statelessProcessBlockJson*(
   let
     witness = ?ExecutionWitnessWithKeys.decodeJson(witnessJson)
     blkObject = ?BlockObject.decodeJson(blkJson)
-  statelessProcessBlock(witness.toExecutionWitness(), com, blkObject.toBlock())
+  statelessProcessBlock(witness.toExecutionWitness(), com, ?blkObject.toBlock())
 
 proc statelessProcessBlockJsonFiles*(
     witnessJsonFilePath: string, com: CommonRef, blockJsonFilePath: string

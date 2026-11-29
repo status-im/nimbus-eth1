@@ -27,7 +27,7 @@ type
   Genesis* = ref object
     nonce*      : Bytes8
     timestamp*  : EthTime
-    extraData*  : seq[byte]
+    extraData*  : ExtraData
     gasLimit*   : GasInt
     difficulty* : DifficultyInt
     mixHash*    : Bytes32
@@ -330,7 +330,7 @@ func genesisBlockForNetwork*(id: NetworkId): Genesis
   result = if id == MainNet:
     Genesis(
       nonce: uint64(66).to(Bytes8),
-      extraData: hexToSeqByte("0x11bbe8db4e347b4e8c937c1c8370e4b5ed33adb3db69cbdb7a38e1e50b1b82fa"),
+      extraData: toExtraData(hexToSeqByte("0x11bbe8db4e347b4e8c937c1c8370e4b5ed33adb3db69cbdb7a38e1e50b1b82fa")),
       gasLimit: 5000,
       difficulty: 17179869184.u256,
       alloc: decodePrealloc(mainnetAllocData)
@@ -339,7 +339,7 @@ func genesisBlockForNetwork*(id: NetworkId): Genesis
     Genesis(
       nonce: uint64(0).to(Bytes8),
       timestamp: EthTime(0x6159af19),
-      extraData: hexToSeqByte("0x5365706f6c69612c20417468656e732c204174746963612c2047726565636521"),
+      extraData: toExtraData(hexToSeqByte("0x5365706f6c69612c20417468656e732c204174746963612c2047726565636521")),
       gasLimit: 0x1c9c380,
       difficulty: 0x20000.u256,
       alloc: decodePrealloc(sepoliaAllocData)
@@ -422,5 +422,9 @@ template toLog(it: Genesis): auto =
 # TODO formatIt doesn't work for nested Json objects
 chronicles.formatIt(Genesis):
   toLog(it)
+
+proc writeValue*(w: var JsonWriter, value: ExtraData) {.raises: [IOError].} =
+  w.writeValue(value.data())
+
 proc writeValue*(w: var JsonWriter, value: Genesis) {.raises: [IOError].} =
   w.writeValue(toLog(value))

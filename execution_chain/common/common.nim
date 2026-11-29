@@ -92,7 +92,7 @@ type
       ## installing a snapshot pivot. The default value for this field is
       ## `GENESIS_PARENT_HASH` to start at the very beginning.
 
-    extraData: string
+    extraData: ExtraData
       ## Value of extraData field when building a block
 
     gasLimit: uint64
@@ -232,7 +232,7 @@ proc init(com         : CommonRef,
   com.config = config
   com.forkTransitionTable = config.toForkTransitionTable()
   com.networkId = networkId
-  com.extraData = ShortClientId
+  com.extraData = toExtraData(ShortClientId.toOpenArrayByte(0, ShortClientId.high()))
   com.gasLimit = DEFAULT_GAS_LIMIT
 
   # com.forkIdCalculator and com.genesisHash are set
@@ -621,7 +621,7 @@ func genesisHeader*(com: CommonRef): Header =
   ## Getter
   com.genesisHeader
 
-func extraData*(com: CommonRef): string =
+func extraData*(com: CommonRef): ExtraData =
   com.extraData
 
 func gasLimit*(com: CommonRef): uint64 =
@@ -671,7 +671,7 @@ func `headerTargetRequest=`*(com: CommonRef; cb: HeaderTargetRequestCB) =
   ## Activate or reset a call back handler for fetching unknown FCU heads.
   com.headerTargetRequestCB = cb
 
-func `extraData=`*(com: CommonRef, val: string) =
+func `extraData=`*(com: CommonRef, val: ExtraData) =
   com.extraData = val
 
 func `gasLimit=`*(com: CommonRef, val: uint64) =

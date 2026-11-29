@@ -188,7 +188,7 @@ proc assembleBlock*(
     someBaseFee: bool = false,
     gasLimit: Opt[GasInt] = Opt.none(GasInt),
     txs = Opt.none(seq[TxItemRef]),
-    extraData = Opt.none(seq[byte])
+    extraData = Opt.none(ExtraData),
 ): Result[AssembledBlock, string] =
   # Packing mutates the ledger (tx nonces/balances are persisted) and the
   # per-block accumulators (blobGasUsed, gas counters, receipts), and

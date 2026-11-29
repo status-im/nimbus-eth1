@@ -129,7 +129,7 @@ proc getHeaderByNumber*(
     except CatchableError as e:
       return err(e.msg)
 
-  ok(blockObject.toBlockHeader())
+  blockObject.toBlockHeader()
 
 proc getBlockByNumber*(
     client: RpcClient, blockId: BlockIdentifier
@@ -150,11 +150,11 @@ proc getBlockByNumber*(
       except CatchableError as e:
         return err(e.msg)
 
-    uncles.add(uncleBlockObject.toBlockHeader())
+    uncles.add(?uncleBlockObject.toBlockHeader())
 
   ok(
     (
-      blockObject.toBlockHeader(),
+      ?blockObject.toBlockHeader(),
       BlockBody(
         transactions: blockObject.transactions.toTransactions(),
         uncles: uncles,

@@ -29,6 +29,9 @@ export
 func pp*(b: seq[byte]): string =
   b.toHex.pp(hex = true)
 
+func pp*[N](b: ArrayBuf[N, byte]): string =
+  b.data().toHex.pp(hex = true)
+
 func pp*(a: Address): string =
   a.toHex[32 .. 39]
 

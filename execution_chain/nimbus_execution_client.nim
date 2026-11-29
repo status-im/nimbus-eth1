@@ -454,7 +454,7 @@ proc setupCommonRef*(
   else:
     com.gasLimit = DEFAULT_GAS_LIMIT
 
-  com.extraData = config.extraData
+  com.extraData = toExtraData(config.extraData.toOpenArrayByte(0, config.extraData.high()))
   com.maxBlobs = config.maxBlobs
 
   (com, dbOpts.rdbKeyCacheSize > 0, emptyStateDb)
