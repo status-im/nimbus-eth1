@@ -119,6 +119,10 @@ type
     PeekCache
       ## Peek into, but don't update cache - useful on work loads that are
       ## unfriendly to caches
+    FillCache
+      ## When fetching keys, cache the leaves found in place of a key even if
+      ## that evicts other entries - useful for warming the cache ahead of a
+      ## state root computation
 
 static:
   doAssert sizeof(CachedAccLeaf) == 88

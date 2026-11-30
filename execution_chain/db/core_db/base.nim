@@ -412,6 +412,21 @@ proc fetchSlot*(
     return err(error.toError(""))
   ok res
 
+template warmAccountPath*(acc: CoreDbTxRef; accPath: Hash32; warmForStateRoot: bool) =
+  acc.aTx.warmAccountPath(accPath, warmForStateRoot)
+
+proc warmStorageID*(acc: CoreDbTxRef; accPath: Hash32): Opt[VertexID] =
+  let stoID = acc.aTx.fetchStorageID(accPath).valueOr:
+    return Opt.none(VertexID)
+  if stoID.isValid:
+    Opt.some(stoID)
+  else:
+    Opt.none(VertexID)
+
+template warmSlotPath*(
+    acc: CoreDbTxRef; stoID: VertexID; stoPath: Hash32; warmForStateRoot: bool) =
+  acc.aTx.warmSlotPath(stoID, stoPath, warmForStateRoot)
+
 proc mergeSlots*(
     acc: CoreDbTxRef,
     accPath: Hash32,

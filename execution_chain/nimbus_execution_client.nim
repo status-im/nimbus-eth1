@@ -416,6 +416,7 @@ proc setupCommonRef*(
     optimisticStatePrefetch = config.parallelSenderRecovery and
         config.optimisticStatePrefetch and not disableParallelFeatures,
     balStatePrefetch = config.balStatePrefetch and not disableParallelFeatures,
+    balStatePrefetchWarmWrites = config.balStatePrefetchWarmWrites,
     balParallelExecution = config.balParallelExecution and
         not config.statelessProvider and not disableParallelFeatures,
     parallelSenderRecovery = config.parallelSenderRecovery and not disableParallelFeatures,
