@@ -46,13 +46,13 @@ template raisePeerDisconnected(r: DisconnectionReason, msg: string) =
   raise e
 
 proc disconnectAndRaise*(
-    peer: Peer, reason: DisconnectionReason, msg: string
+    peer: Peer, reason: DisconnectionReason, msg: string, notifyRemote = false
 ) {.async: (raises: [PeerDisconnected]).} =
   if reason == BreachOfProtocol:
     warn "TODO Raising protocol breach",
       remote = peer.remote, clientId = peer.clientId, msg
   if peer.disconnectPeer.isNil.not:
-    await peer.disconnectPeer(peer, reason)
+    await peer.disconnectPeer(peer, reason, notifyRemote)
     raisePeerDisconnected(reason, msg)
   peer.disconnectPeer = nil
 
