@@ -102,6 +102,7 @@ proc processIncoming(server: StreamServer,
     let peer = await node.rlpxAccept(remote)
     if not peer.isNil and node.peerPool != nil:
       node.connectingNodes.excl(peer.remote)
+      node.peerPool.releaseInbound()
       if node.peerPool.addPeer(peer):
         trace "Connection established (incoming)", peer
       else:

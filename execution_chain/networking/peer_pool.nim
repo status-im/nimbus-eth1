@@ -40,6 +40,9 @@ type
       ## typically before the node manages to dial outbound. Keeping slots
       ## for our the node's dials makes the node harder to eclipse.
     numInbound: int
+    numPendingInbound: int
+      ## Incoming connections still in their handshake that hold an inbound
+      ## slot, see `reserveInbound`
     connectedNodes: Table[Node, PeerRef[Network]]
     observers: Table[int, PeerObserverRef[Network]]
 
@@ -68,10 +71,20 @@ func isFull*(p: PeerPoolRef): bool =
   ## incoming or outgoing, may be established.
   p.connectedNodes.len >= p.maxPeers
 
-func isInboundFull*(p: PeerPoolRef): bool =
-  ## `true` when we cannot take another incoming connection, either because the
-  ## pool is full or because incoming peers already use their share of it.
-  p.isFull or p.numInbound >= p.maxInbound
+proc reserveInbound*(p: PeerPoolRef): bool =
+  ## Take an inbound slot for an incoming connection whose handshake is about
+  ## to start. Fails when the pool is full or when incoming peers, pooled or
+  ## still in their handshake, already use their share of it. The slot must
+  ## be given back with `releaseInbound`.
+  if p.isFull or p.numInbound + p.numPendingInbound >= p.maxInbound:
+    return false
+  inc p.numPendingInbound
+  true
+
+proc releaseInbound*(p: PeerPoolRef) =
+  ## Give back a slot taken with `reserveInbound`, once the connection has been
+  ## passed to `addPeer` or dropped.
+  dec p.numPendingInbound
 
 func new*[Network](
     _: type PeerPoolRef[Network], maxPeers = defaultMaxPeers
