@@ -13,7 +13,9 @@ import
   std/[tables, times, typetraits, strutils, net, sets],
   chronos, chronos/timer, chronicles,
   eth/common/keys,
+  eth/net/utils,
   eth/enode/enode,
+  minilru,
   results,
   ./[peer_pool, rlpx, p2p_types, p2p_metrics, bootnodes],
   ./eth1_discovery
@@ -41,6 +43,15 @@ const
 
   SeenTableTimeReconnect = chronos.minutes(5)
     ## Period of time for peers with general disconnections / transport errors.
+
+  inboundThrottleTime = chronos.seconds(30)
+    ## An IP outside the local network may open one incoming connection per
+    ## this period, so that a single host cannot take all incoming slots with
+    ## connections that stall in their handshake.
+
+  inboundThrottleEntries = 16384
+    ## How many IPs `inboundThrottle` remembers. When more IPs connect within
+    ## `inboundThrottleTime`, the oldest may connect early.
 
 type
   ForkIdProcs* = object
@@ -91,14 +102,46 @@ proc newEthereumNode*(
       forkId: forkIdProcs.forkId,
       rng: rng,
       peerSendTimeout: peerSendTimeout,
+      inboundThrottle: LruCache[IpAddress, Moment].init(inboundThrottleEntries),
     )
   node.peerPool = PeerPool.new(maxPeers = maxPeers)
   node
+
+proc throttleInbound*(
+    node: EthereumNode, address: TransportAddress, now = Moment.now()
+): bool =
+  ## `true` when an incoming connection from `address` must be refused because
+  ## the same IP connected less than `inboundThrottleTime` ago. Local network
+  ## addresses are never throttled.
+  if address.isLocallyAssigned:
+    return false
+  let ip =
+    try:
+      address.address
+    except ValueError:
+      return false
+  if node.inboundThrottle.peek(ip).get(now) > now:
+    return true
+  node.inboundThrottle.put(ip, now + inboundThrottleTime)
+  false
 
 proc processIncoming(server: StreamServer,
                      remote: StreamTransport): Future[void] {.async: (raises: []).} =
   try:
     var node = getUserData[EthereumNode](server)
+    let address =
+      try:
+        remote.remoteAddress()
+      except TransportOsError as exc:
+        debug "Could not get remote address", err = exc.msg
+        await remote.closeWait()
+        return
+    if node.throttleInbound(address):
+      debug "Too many incoming connections from this IP, dropping",
+        remoteAddress = $address
+      await remote.closeWait()
+      return
+
     let peer = await node.rlpxAccept(remote)
     if not peer.isNil and node.peerPool != nil:
       node.connectingNodes.excl(peer.remote)
