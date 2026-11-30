@@ -10,6 +10,7 @@ import
   stew/assign2,
   stew/endians2,
   results,
+  ../constants,
   ./interpreter/op_codes
 
 export results
@@ -149,6 +150,27 @@ func jumpdestBitmap*(bytes: openArray[byte]): seq[byte] =
         stop = bytes.len
       op = bytes[i]
     i += op.int - 94
+
+func isDelegation*(code: openArray[byte]): bool =
+  ## Returns true if `code` is a well-formed EIP-7702 delegation designator: the
+  ## EIP7702_DELEGATION_PREFIX (0xef0100) followed by a 20-byte address, for
+  ## EIP7702_DELEGATION_SIZE (23) bytes total.
+  code.len == EIP7702_DELEGATION_SIZE and
+    code[0] == EIP7702_DELEGATION_PREFIX[0] and
+    code[1] == EIP7702_DELEGATION_PREFIX[1] and
+    code[2] == EIP7702_DELEGATION_PREFIX[2]
+
+template isDelegation*(code: CodeBytesRef): bool =
+  isDelegation(code.bytes())
+
+func storedJumpdests*(code: openArray[byte]): seq[byte] =
+  if not isDelegation(code):
+    result = jumpdestBitmap(code)
+
+func storedJumpdests*(c: CodeBytesRef): lent seq[byte] =
+  if c.jumpdests.len == 0 and not isDelegation(c):
+    c.jumpdests = jumpdestBitmap(c.bytes)
+  c.jumpdests
 
 func isValidJumpdest*(c: CodeBytesRef, position: int): bool =
   if uint(position) >= uint(len(c)):

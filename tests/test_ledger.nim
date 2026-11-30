@@ -519,9 +519,7 @@ proc runLedgerBasicOperationsTests() =
       ledger.setCode(addr2, code)
       ledger.persist(clearEmptyAccounts = false)
       check ledger.getCode(addr2) == code
-      let
-        key = contractHashKey(keccak256(code))
-        val = memDB.baseTxFrame().get(key.toOpenArray).valueOr: EmptyBlob
+      let val = memDB.baseTxFrame().getCodeByHash(keccak256(code)).valueOr: EmptyBlob
       check val == code
 
     test "Stateless: code written earlier in the block serves reads by hash":
