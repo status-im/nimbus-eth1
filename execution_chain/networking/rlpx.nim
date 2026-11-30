@@ -529,9 +529,15 @@ proc helloHandshake(
       let response = msgData.read(HelloPacket)
       trace "Received Hello", version = response.version, id = response.clientId
 
+      # Both Hellos have been exchanged now, so every further message is
+      # compressed if both sides support it, a Disconnect included.
+      peer.setSnappySupport(response)
+
       if response.nodeId != peer.transport.pubkey.toRaw:
         await peer.disconnectAndRaise(
-          BreachOfProtocol, "nodeId in hello does not match RLPx transport identity"
+          UnexpectedIdentity,
+          "nodeId in hello does not match RLPx transport identity",
+          notifyRemote = true,
         )
 
       return response
@@ -616,8 +622,6 @@ proc rlpxConnect*(
     debug "Peer using obsolete devp2p version",
       version = response.version, clientId = response.clientId
     return err(UselessRlpxPeerError)
-
-  peer.setSnappySupport(response)
 
   logScope:
     clientId = response.clientId
@@ -737,8 +741,6 @@ proc rlpxAccept*(
       version = response.version, clientId = response.clientId
     rlpx_accept_failure.inc(labelValues = [$IncompatibleProtocolVersion])
     return nil
-
-  peer.setSnappySupport(response)
 
   logScope:
     clientId = response.clientId
