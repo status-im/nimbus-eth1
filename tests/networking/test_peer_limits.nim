@@ -206,6 +206,23 @@ procSuite "Peer limits":
     await dialer.close()
     await listener.close()
 
+  asyncTest "An IP outside the local network may connect once per 30 s":
+    var env = newTestEnv()
+    let
+      node = env.node
+      now = Moment.now()
+
+    check:
+      not node.throttleInbound(initTAddress("1.2.3.4:30303"), now)
+      not node.throttleInbound(initTAddress("5.6.7.8:30303"), now + 1.seconds)
+      node.throttleInbound(initTAddress("1.2.3.4:40404"), now + 29.seconds)
+      not node.throttleInbound(initTAddress("1.2.3.4:30303"), now + 30.seconds)
+      node.throttleInbound(initTAddress("1.2.3.4:30303"), now + 31.seconds)
+      not node.throttleInbound(initTAddress("192.168.1.2:30303"), now + 31.seconds)
+      not node.throttleInbound(initTAddress("192.168.1.2:30303"), now + 31.seconds)
+
+    await env.close()
+
   asyncTest "Silent peers are reaped by the liveness monitor":
     ## The reaper exists to stop sockets accumulating, so leaving the pool is
     ## not the assertion that matters - the fd going away is. Checks the whole
