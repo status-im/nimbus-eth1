@@ -11,7 +11,8 @@
 ## bounded:
 ##
 ## * incoming connections are refused with `TooManyPeers` once the pool holds
-##   `--max-peers` peers, and
+##   `--max-peers` peers, counting incoming connections still in their
+##   handshake, and
 ## * a connection whose remote end has gone away without closing the socket is
 ##   reaped by the liveness monitor.
 
@@ -167,6 +168,40 @@ procSuite "Peer limits":
     await sleepAsync(1.seconds)
 
     check listener.node.numPeers == 1
+
+    await dialer.close()
+    await listener.close()
+
+  asyncTest "Incoming connections in their handshake hold an inbound slot":
+    ## `maxPeers = 1` leaves one slot for incoming peers. A connection that
+    ## completed the RLPx handshake but sends no Hello holds it until closed.
+    var
+      listener = newTestEnv(maxPeers = 1)
+      dialer = newTestEnv()
+
+    listener.node.startListening()
+
+    let
+      rng = newRng()
+      stalled = await RlpxTransport.connect(
+        rng,
+        KeyPair.random(rng[]),
+        initTAddress("127.0.0.1", int(listener.node.address.tcpPort)),
+        listener.node.keys.pubkey,
+      )
+      res = await dialer.node.rlpxConnect(newNode(listener.node.toENode()))
+    check res.isErr()
+    if res.isErr():
+      check res.error == TooManyPeersError
+
+    await stalled.closeWait()
+    var connected = false
+    let deadline = Moment.now() + 5.seconds
+    while not connected and Moment.now() < deadline:
+      connected = (await dialer.node.rlpxConnect(newNode(listener.node.toENode()))).isOk()
+      if not connected:
+        await sleepAsync(50.milliseconds)
+    check connected
 
     await dialer.close()
     await listener.close()
