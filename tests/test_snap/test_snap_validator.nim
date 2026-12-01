@@ -11,8 +11,8 @@
 {.used.}
 
 import
-  std/[os, paths, sequtils, streams],
-  pkg/unittest2,
+  std/[os, paths, sequtils, streams, typetraits],
+  pkg/[eth/rlp, unittest2],
   ../../execution_chain/sync/snap/worker/[
     mpt_build, mpt_build/build_file_io, worker_desc]
 
@@ -98,6 +98,41 @@ suite "Snap Data Validator":
         var proof = db.knPairs.mapIt(ProofNode it[1])
         proof.setLen(p.pck.proof.len - 1)
         check p.root.validate(p.start, p.pck.accounts, proof).isErr
+
+    test name & ", modified last account (a proof leaf) must fail":
+      var accounts = p.pck.accounts
+      accounts[^1].accBody.balance += 1.u256
+      check p.root.validate(p.start, accounts, p.pck.proof).isErr
+
+    test name & ", extra proof nodes must not hide a modified account":
+      # For each hash link of a branch proof node, add a node linking to the
+      # same sub-MPT. These nodes are not part of the MPT.
+      var
+        accounts = p.pck.accounts
+        proof = p.pck.proof
+      accounts[accounts.len div 2].accBody.nonce += 1
+      for node in p.pck.proof:
+        var rlp = node.distinctBase.rlpFromBytes
+        if rlp.listLen == 17:
+          for w in rlp.items:
+            if w.isBlob and w.blobLen == 32:
+              var wrt = initRlpList 17
+              wrt.append w.toBytes
+              for _ in 1 .. 16:
+                wrt.append ""
+              proof.add ProofNode(wrt.finish())
+      check p.root.validate(p.start, accounts, proof).isErr
+
+    test name & ", missing accounts after start must fail":
+      # Drop the accounts with prefix `0x10015d` which follow `start`, and
+      # one proof node at a time. The proof must still cover `start`, so
+      # none of these is accepted.
+      let accounts = p.pck.accounts.filterIt(it.accHash.data[2] != 0x5d)
+      check accounts.len < p.pck.accounts.len
+      for n in 0 ..< p.pck.proof.len:
+        var proof = p.pck.proof
+        proof.delete n
+        check p.root.validate(p.start, accounts, proof).isErr
 
     stm.close()
 

@@ -12,7 +12,8 @@
 
 import
   std/sequtils,
-  pkg/[eth/common, eth/trie/nibbles, stew/byteutils, unittest2],
+  pkg/[eth/common, eth/trie/nibbles, stew/byteutils, stew/interval_set,
+      unittest2],
   ../../execution_chain/db/aristo,
   ../../execution_chain/sync/snap/worker/[mpt_build, worker_desc]
 
@@ -39,6 +40,14 @@ let sample =
    ("03".x,
     "da028094c94f5374fce5edbc8e2a8697c15331677e6ebf0b822710".x,
     "a95b9a7b58a6b3cb4001eb0be67951c5517141cb0183a255b5cae027a7b10b36".k)]
+
+suite "Snap Item Key Ranges":
+
+  test "Range of a 16 nibble prefix":
+    let rng = ItemKeyRange.fromNibbles NibblesBuf.fromBytes(newSeq[byte](8))
+    check rng.minPt.to(Hash32) == zeroHash32
+    check rng.maxPt.to(Hash32) == hash32(
+      "0000000000000000ffffffffffffffffffffffffffffffffffffffffffffffff")
 
 suite "Snap Data Edge Cases":
 
