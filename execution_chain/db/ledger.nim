@@ -739,6 +739,11 @@ proc getCodeHash*(ledger: LedgerRef, address: Address): Hash32 =
   if acc.isNil() or acc.statement.isEmpty(): noCodeHash
   else: acc.statement.codeHash
 
+proc getCodeHash2*(ledger: LedgerRef, address: Address): Hash32 =
+  let acc = ledger.getAccount(address, false)
+  if acc.isNil: EMPTY_CODE_HASH
+  else: acc.statement.codeHash
+
 proc getBalance*(ledger: LedgerRef, address: Address): UInt256 =
   let acc = ledger.getAccount(address, false)
   if acc.isNil: EMPTY_ACCOUNT.balance
@@ -758,7 +763,13 @@ proc recordCodeRead(ledger: LedgerRef, address: Address, codeHash: Hash32) =
   if ledger.collectWitness and ledger.writtenCode(codeHash).isNone():
     ledger.witnessKeys[(address, Opt.none(UInt256))] = true
 
-proc ensureCodeLoaded(ledger: LedgerRef, acc: AccountRef) =
+proc optimisticLoadCode(ledger: LedgerRef, acc: AccountRef) =
+  if ledger.balOverlay.isSome and acc.code.isNil:
+    let codeChange = ledger.balOverlay[].codeByHash(acc.statement.codeHash)
+    if codeChange.isNil.not:
+      acc.code = CodeBytesRef.initCopy(codeChange.newCode)
+      acc.flags.incl CodeChanged
+
   if acc.code.isNil:
     acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
       var rc = ledger.txFrame.getCodeByHash(acc.statement.codeHash)
@@ -784,7 +795,7 @@ proc getCode*(ledger: LedgerRef,
       return CodeBytesRef()
 
   ledger.recordCodeRead(address, acc.statement.codeHash)
-  ledger.ensureCodeLoaded(acc)
+  ledger.optimisticLoadCode(acc)
 
   when returnHash:
     (acc.statement.codeHash, acc.code)
@@ -909,7 +920,7 @@ proc canAdoptCode*(ledger: LedgerRef, address: Address): Opt[Hash32] =
     return Opt.none(Hash32)
 
   ledger.recordCodeRead(address, acc.statement.codeHash)
-  ledger.ensureCodeLoaded(acc)
+  ledger.optimisticLoadCode(acc)
 
   if acc.code.len == 0:
     # The check above for EMPTY_CODE_HASH should handle
@@ -1038,7 +1049,15 @@ proc adoptCode*(ledger: LedgerRef, address: Address, codeHash: Hash32) =
     let acc = ledger.makeDirty(address, acc)
     acc.statement.codeHash = codeHash
     acc.flags.incl StatementChanged
+    acc.flags.excl CodeChanged
     acc.code = nil
+    # acc.code = nil and acc.flags.excl CodeChanged
+    # `canAdoptCode` ensure the target code can be adopted.
+    # Next time `getCode` called for this same account,
+    # it will load the code from cache or database.
+    # Only then `persist` will write the new code.
+    # If the code never loaded, `persist` only write the
+    # statement changes.
 
 proc setStorage*(ledger: LedgerRef, address: Address, slot, value: UInt256) =
   let acc = ledger.getAccount(address)
@@ -1078,7 +1097,10 @@ proc clearStorage*(ledger: LedgerRef, address: Address) =
   discard ledger.makeDirty(address, acc)
   acc.flags.incl NewlyCreated
 
-proc applyBlockAccessList*(ledger: LedgerRef, bal: BlockAccessList, txCount: int) =
+proc applyBlockAccessList*(ledger: LedgerRef,
+                           bal: BlockAccessList,
+                           codeLookup: CodeLookup,
+                           txCount: int) =
   ## Set the block access list's final state for indices up to `txCount` on
   ## the ledger's accounts, for the next persist to write.
   let boundary = txCount + 1
@@ -1123,6 +1145,13 @@ proc applyBlockAccessList*(ledger: LedgerRef, bal: BlockAccessList, txCount: int
         if accChanges.codeChanges[codePos].newCodeHash.isSome:
           acc.statement.codeHash = accChanges.codeChanges[codePos].newCodeHash.value
           acc.flags.incl StatementChanged
+          let codeChange = codeLookup.getOrDefault(acc.statement.codeHash)
+          # If codeChange isNil, it should available from pre state.
+          # And optimisticLoadCode can reach it.
+          # Only code adopted from other BAL account should be circulated.
+          if codeChange.isNil.not:
+            acc.flags.incl CodeChanged
+            acc.code = CodeBytesRef.initCopy(codeChange.newCode)
         else:
           ledger.setCode(address, accChanges.codeChanges[codePos].newCode)
 
@@ -1469,14 +1498,10 @@ func nonceChanged*(acc: AccountRef): bool =
   acc.statement.nonce != acc.originalStatement.nonce
 
 func codeChanged*(acc: AccountRef): bool =
-  CodeChanged in acc.flags
+  acc.originalStatement.codeHash != acc.statement.codeHash
 
 func storageChanged*(acc: AccountRef): bool =
   StorageChanged in acc.flags
-
-func codeChangedToSomething*(acc: AccountRef): bool =
-  acc.originalStatement.codeHash == EMPTY_CODE_HASH and
-    acc.statement.codeHash != EMPTY_CODE_HASH
 
 func slots*(acc: AccountRef): seq[UInt256] =
   for key in acc.overlayStorage.keys:
@@ -1497,6 +1522,7 @@ func originalStorage*(acc: AccountRef, slot: UInt256): UInt256 =
 
 proc getStateRoot*(ledger: ReadOnlyLedger): Hash32 {.borrow.}
 proc getCodeHash*(ledger: ReadOnlyLedger, address: Address): Hash32 = getCodeHash(distinctBase ledger, address)
+proc getCodeHash2*(ledger: ReadOnlyLedger, address: Address): Hash32 = getCodeHash2(distinctBase ledger, address)
 proc getStorageRoot*(ledger: ReadOnlyLedger, address: Address): Hash32 = getStorageRoot(distinctBase ledger, address)
 proc getBalance*(ledger: ReadOnlyLedger, address: Address): UInt256 = getBalance(distinctBase ledger, address)
 proc getStorage*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): UInt256 = getStorage(distinctBase ledger, address, slot)

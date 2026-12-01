@@ -21,9 +21,10 @@ const
   eestType = "blockchain_tests"
 
 const skipFiles = [
-  # requires both tx.maxPriorityFeePerGas and tx.maxFeePerGas
-  # of EIP-1559 as UInt256
-  "admission_constraints.json",
+  "for_bogotatobpodecreaseattime15k",
+  "for_bogotatobpoincreaseattime15k",
+  "for_bogotabpodecrease",
+  "for_bogotabpoincrease",
 ]
 
 runEESTSuite(

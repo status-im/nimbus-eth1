@@ -20,7 +20,7 @@ import
   ../../evm/types,
   ../../evm/precompiles,
   ../../evm/interpreter/gas_costs,
-  ../../block_access_list/[bal_builder, bal_overlay, bal_tracker, bal_utils],
+  ../../block_access_list/[bal_builder, bal_overlay, bal_tracker],
   ../../concurrency/shared_types,
   ../eip6110,
   ../eip7691,
@@ -34,7 +34,7 @@ import
 
 from ../../transaction/call_types import intrinsicGas, IntrinsicGas
 
-const 
+const
   optimisticPrefetchMinTxs {.intdefine.} = 5
   balPrefetchChunkSize {.intdefine.} = 16
 static:
@@ -72,6 +72,7 @@ type
     parent: Header
     blockCtx: BlockContext
     balPtr: ptr BlockAccessList
+    codesPtr: ptr CodeLookup
     sharedBuilder: ptr BlockAccessListBuilder
     blooms: ptr UncheckedArray[Bloom]
     cancelled: Atomic[bool]
@@ -304,37 +305,6 @@ template withBalPrefetchParallel*(
     for f in futs.mitems():
       discard sync(f)
 
-proc applyBlockAccessListState(ledger: LedgerRef, bal: BlockAccessList, txCount: int) =
-  let boundary = txCount + 1
-
-  for accChanges in bal:
-    let address = accChanges.address
-
-    var balanceZeroed = false
-    let balancePos = accChanges.balanceChanges.findLastWriteBefore(boundary)
-    if balancePos >= 0:
-      let postBalance = accChanges.balanceChanges[balancePos].postBalance
-      ledger.setBalance(address, postBalance)
-      balanceZeroed = postBalance.isZero
-
-    let noncePos = accChanges.nonceChanges.findLastWriteBefore(boundary)
-    if noncePos >= 0:
-      ledger.setNonce(address, accChanges.nonceChanges[noncePos].newNonce)
-
-    let codePos = accChanges.codeChanges.findLastWriteBefore(boundary)
-    if codePos >= 0:
-      ledger.setCode(address, accChanges.codeChanges[codePos].newCode)
-
-    for slotChanges in accChanges.storageChanges:
-      let changePos = slotChanges.changes.findLastWriteBefore(boundary)
-      if changePos >= 0:
-        ledger.setStorage(
-          address, slotChanges.slot, slotChanges.changes[changePos].newValue
-        )
-
-    if balanceZeroed:
-      ledger.addBalance(address, 0.u256, checkEmptyAccount = true)
-
 func packedLogsSize(logs: openArray[Log]): int =
   var size = sizeof(uint32)
   for log in logs:
@@ -470,7 +440,7 @@ proc processTxTask(
   let ledger = LedgerRef()
   ledger.borrowTxFrame(ctx[].txFrame)
   ledger.balOverlay =
-    Opt.some(BlockAccessListOverlay.init(ctx[].balPtr, e[].txIndex + 1))
+    Opt.some(BlockAccessListOverlay.init(ctx[].balPtr, ctx[].codesPtr, e[].txIndex + 1))
   discard ledger.beginSavePoint()
 
   # Create the vmState without triggering a ref count increment on the common object
@@ -536,6 +506,10 @@ proc processTransactionsParallel*(
 
   let n = transactions.len()
 
+  # Build the code lookup table for code adopted from BAL.
+  # Code in the pre state no need to go into this table.
+  let codeLookup = CodeLookup.init(balRef[])
+
   var
     ctx: BalParallelTxCtx
     entries = newSeq[BalParallelTxEntry](n)
@@ -546,6 +520,7 @@ proc processTransactionsParallel*(
   ctx.parent = vmState.parent
   ctx.blockCtx = vmState.blockCtx
   ctx.balPtr = balRef[].addr
+  ctx.codesPtr = codeLookup.addr
   ctx.sharedBuilder = if vmState.balTrackerEnabled: vmState.balTracker.builder else: nil
   if not skipReceipts and n > 0:
     doAssert vmState.receiptBlooms.len == n
@@ -569,7 +544,7 @@ proc processTransactionsParallel*(
       entries[i].error.dispose()
       entries[i].frameReceipts.dispose()
 
-  vmState.ledger.applyBlockAccessList(balRef[], n)
+  vmState.ledger.applyBlockAccessList(balRef[], codeLookup, n)
 
   let depositContractAddress = vmState.com.depositContractAddress
 

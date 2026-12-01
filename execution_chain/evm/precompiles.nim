@@ -212,6 +212,9 @@ proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
     if isColdAccess:
       ledger.accessList(address)
 
+    if c.vmState.balTrackerEnabled:
+      c.vmState.balTracker.trackAddressAccess(address)
+      
     let
       code = ledger.getCode(address)
 

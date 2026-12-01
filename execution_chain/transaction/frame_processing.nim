@@ -175,7 +175,7 @@ proc executeFrame(vmState: BaseVMState,
 
   if frame.mode == VERIFY_MODE and
      not isPrecompile(vmState.fork, resolvedTarget) and
-     ledger.getCodeHash(resolvedTarget) == EMPTY_CODE_HASH:
+     ledger.getCodeHash2(resolvedTarget) == EMPTY_CODE_HASH:
 
     let
       status = executeDefaultVerifyCode(vmState, frame, resolvedTarget).valueOr:

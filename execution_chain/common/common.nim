@@ -647,6 +647,9 @@ func baseFeeUpdateFraction*(com: CommonRef, fork: HardFork): uint64 =
   doAssert(fork >= Cancun)
   com.config.blobSchedule[fork].expect("blobSchedule initialized").baseFeeUpdateFraction
 
+iterator zeroNonceStorageAccounts*(com: CommonRef): Address =
+  for address in com.config.zeroNonceStorageAccounts:
+    yield address
 # ------------------------------------------------------------------------------
 # Setters
 # ------------------------------------------------------------------------------

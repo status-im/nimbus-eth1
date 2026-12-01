@@ -224,9 +224,6 @@ proc setCodeFromOp(cpt: VmCpt): EvmResultVoid =
   if isColdAccess:
     ledger.accessList(source)
 
-  var
-    newCodeHash = Opt.none(Hash32)
-
   if cpt.balTrackerEnabled:
     cpt.vmState.balTracker.trackAddressAccess(source)
 
@@ -241,20 +238,23 @@ proc setCodeFromOp(cpt: VmCpt): EvmResultVoid =
   ? cpt.gasMeter.checkGas(accessGasCost)
 
   let
-    currentCodeHash = ledger.getCodeHash(cpt.msg.currentTarget)
+    currentCodeHash = ledger.getCodeHash2(cpt.msg.currentTarget)
+
+  var
+    newCodeHash = false
 
   if currentCodeHash != sourceCodeHash:
     accessGasCost += ACCOUNT_WRITE_8038
     ? cpt.gasMeter.checkGas(accessGasCost)
-    newCodeHash = Opt.some(sourceCodeHash)
+    newCodeHash = true
 
   ? cpt.opcodeGasCost(SetCodeFrom,
     accessGasCost, reason = "SetCodeFrom EIP-8298")
 
-  if newCodeHash.isSome:
+  if newCodeHash:
     if cpt.balTrackerEnabled:
-      cpt.vmState.balTracker.trackAdoptCode(cpt.msg.currentTarget, newCodeHash.value)
-    ledger.adoptCode(cpt.msg.currentTarget, newCodeHash.value)
+      cpt.vmState.balTracker.trackAdoptCode(cpt.msg.currentTarget, sourceCodeHash)
+    ledger.adoptCode(cpt.msg.currentTarget, sourceCodeHash)
 
   cpt.stack.lsTop 1.u256
   ok()

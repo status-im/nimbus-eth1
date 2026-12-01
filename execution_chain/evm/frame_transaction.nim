@@ -162,7 +162,13 @@ proc transactionDiff*(ledger: ReadOnlyLedger, snapshot: FrameSnapshotRef): Trans
         before : acc.originalStatement().balance,
         after : acc.statement().balance,
       )
-    if acc.codeChangedToSomething:
+    if acc.nonceChanged:
+      txd.nonces.add NonceChange(
+        address: address,
+        before : acc.originalStatement().nonce,
+        after : acc.statement().nonce,
+      )
+    if acc.codeChanged:
       txd.codes.add CodeChange(
         address : address,
         before: acc.originalStatement().codeHash,

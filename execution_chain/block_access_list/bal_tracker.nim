@@ -148,6 +148,7 @@ func init(T: type AccountEntry, address: Address, bucket: int32): T =
     address: address,
     bucket: bucket,
     preCode: -1,
+    preCodeHash: -1,
     lastBalanceJournal: -1,
     lastNonceJournal: -1,
     lastCodeJournal: -1,
@@ -307,20 +308,14 @@ proc capturePreCode(tracker: BlockAccessListTrackerRef, idx: int32) =
   if tracker.accounts[idx].preCode < 0:
     tracker.accounts[idx].preCode = int32(tracker.codeHashes.len)
     tracker.codeHashes.add(
-      if not tracker.ledger.isAccountEmpty(tracker.accounts[idx].address):
-        tracker.ledger.getCodeHash(tracker.accounts[idx].address)
-      else:
-        EMPTY_CODE_HASH
+      tracker.ledger.getCodeHash2(tracker.accounts[idx].address)
     )
 
 proc capturePreCodeHash(tracker: BlockAccessListTrackerRef, idx: int32) =
   if tracker.accounts[idx].preCodeHash < 0:
     tracker.accounts[idx].preCodeHash = int32(tracker.codeHashes.len)
     tracker.codeHashes.add(
-      if not tracker.ledger.isAccountEmpty(tracker.accounts[idx].address):
-        tracker.ledger.getCodeHash(tracker.accounts[idx].address)
-      else:
-        EMPTY_CODE_HASH
+      tracker.ledger.getCodeHash2(tracker.accounts[idx].address)
     )
 
 proc capturePreStorage(tracker: BlockAccessListTrackerRef, idx: int32) =
@@ -565,7 +560,7 @@ proc recordTransaction(tracker: BlockAccessListTrackerRef) =
       builder[].addNonceChange(index, id, e.postNonce)
     if e.codeHashWritten:
       builder[].addAdoptCode(index, id, tracker.ledger.getCodeHash(e.address))
-    if e.codeWritten:
+    if e.codeWritten and not e.codeHashWritten:
       builder[].addCodeChange(index, id, tracker.ledger.getCode(e.address).bytes)
 
   for e in tracker.storage:

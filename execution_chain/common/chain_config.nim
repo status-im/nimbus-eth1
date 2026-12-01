@@ -18,7 +18,8 @@ import
   json_serialization/pkg/results,
   json_serialization/std/tables,
   json_serialization/lexer,
-  ./[genesis_alloc, hardforks]
+  ./[genesis_alloc, hardforks],
+  ./zero_nonce_storage_accounts
 
 export
   tables, hardforks
@@ -255,6 +256,7 @@ func chainConfigForNetwork*(id: NetworkId): ChainConfig =
       bpo2Time:            Opt.some(1_767_747_671.EthTime),  # 2026-01-07 01:01:11 UTC
       depositContractAddress: Opt.some(MAINNET_DEPOSIT_CONTRACT_ADDRESS),
       blobSchedule:        defaultBlobSchedule(),
+      zeroNonceStorageAccounts: @MAINNET_ZERO_NONCE_STORAGE_ACCOUNTS,
     )
   elif id == SepoliaNet:
     # https://github.com/eth-clients/sepolia/blob/f5e3652be045250fd2de1631683b110317592bd3/metadata/genesis.json
