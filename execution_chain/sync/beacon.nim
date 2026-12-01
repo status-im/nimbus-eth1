@@ -27,7 +27,6 @@ type TriggerRunError* = enum
   Notused = 0
   NotInStandByMode
   NotInIdleMode
-  NotInSingleMode
 
 logScope:
   topics = "beacon sync"

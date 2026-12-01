@@ -316,6 +316,9 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
   ## This function prepares a new session and notifies some registered
   ## client app.
   ##
+  ## Note that this handler is not called, any more when the system catches
+  ## up with importing blocks into the FC database.
+  ##
   ## Before the chain has finalised, the `CL` sends a zero finalised hash `f`.
   ## A session is started the same, only the finalised hash bookkeeping is
   ## skipped.
@@ -347,13 +350,14 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
     # Inform client app about that a new session has started.
     hc.notify()
 
-  # For logging and metrics. Note that the syncer becomes idle when it
-  # catches up with importing blocks and this handler is not called,
-  # any more. This happens if there is no need to catch up wholesale.
-  # So, the `nec_sync_consensus_head` will just stay with its latest
-  # value unless updated by `updateMetrics()`.
+  # The next settings support logging, metrics, or manual trigger via
+  # `headTargetUpdate()` (as used with snap sync.)
   hc.consHead = h
   hc.finHash = f
+
+  # In case this handler stays idle, the `nec_sync_consensus_head` metrics
+  # will just keep its latest value unless manually updated by
+  # `updateMetrics()`.
   metrics.set(nec_sync_consensus_head, h.number.float64)
   if hc.chain.latestNumber <= h.number:
     metrics.set(nec_sync_distance_to_sync,

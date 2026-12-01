@@ -211,22 +211,28 @@ proc singleRunStart*(
     baseHeader: Header;
     notify: BeaconNotifier;
       ): Opt[void] =
-  if ctx.pool.syncState == idle:
-    # The header cache notifier event is triggered once, and then it blocks
-    # (aka edge trigger event.) If there was one while in stand-by mode, the
-    # event has been irretrievably missed. So the header cache needs to be
-    # cleared.
-    ctx.hdrCache.clear()
-    ctx.pool.standByMode = BeaconServerMode.singleRun # leave stand-by mode
-    ctx.pool.stopBase = Opt.some(baseHeader)        # set stop header
-    ctx.pool.stopNotifier = notify                  # register notifier
+  if ctx.pool.syncState != idle or
+     ctx.pool.standByMode != BeaconServerMode.standBy:
+    return err()
 
-    # Trigger last cached FCU update
-    ctx.hdrCache.headTargetUpdate(
-      ctx.hdrCache.latestConsHead(),
-      ctx.hdrCache.latestFinHash())
-    return ok()
-  err()
+  # The header cache notifier event is triggered once, and then it blocks
+  # (aka edge trigger event.) The header cache needs to be cleared as it
+  # continuously collects FCU data and may even have started a shadow
+  # session (with no effect.)
+  ctx.pool.standByMode = BeaconServerMode.singleRun # leave stand-by mode
+  ctx.pool.stopBase = Opt.some(baseHeader)          # set stop header
+  ctx.pool.stopNotifier = notify                    # register notifier
+
+  # Trigger a new session from last cached FCU update. It is up to the
+  # caller to decide how to handle a zero finalised hash. Typically, the
+  # `latestFinHash()` is monitored and `singleRunStart()` called when deemed
+  # appropriate.
+  ctx.hdrCache.clear()                              # ready for a new session
+  ctx.hdrCache.headTargetUpdate(                    # start a new session
+    ctx.hdrCache.latestConsHead(),
+    ctx.hdrCache.latestFinHash())
+
+  ok()
 
 proc resetSingleRun*(ctx: BeaconCtxRef): Result[void,ResetLingerError] =
   ## Reset state machine in single run mode to `idle` if possible, or request
