@@ -418,8 +418,9 @@ proc processBlock*(
   ## `blockAccessList` must already have been validated against the header's
   ## `blockAccessListHash`.
 
-  vmState.withBalPrefetch(
-      blockAccessList, flags * {skipValidation, skipStateRootCheck} == {}):
+  let warmForStateRoot = flags * {skipValidation, skipStateRootCheck} == {}
+
+  vmState.withBalPrefetch(blockAccessList, warmForStateRoot):
     ?vmState.procBlkPreamble(blk, blockAccessList, flags)
     ?processTransactions(vmState, blk.header, blk.transactions, blockAccessList, flags)
     ?vmState.procBlkEpilogue(blk, blockAccessList, flags)

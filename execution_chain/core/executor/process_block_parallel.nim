@@ -62,7 +62,7 @@ type
     fork: EVMFork
     balPtr: ptr BlockAccessList
     chunks: seq[BalPrefetchChunk]
-    stateRootWarming: bool
+    warmForStateRoot: bool
     nextIndex: Atomic[int]
     cancelled: Atomic[bool]
 
@@ -271,7 +271,7 @@ proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
 
     if warm:
       if slotStart == 0:
-        ctx[].txFrame.warmAccountPath(accPath, ctx[].stateRootWarming)
+        ctx[].txFrame.warmAccountPath(accPath, ctx[].warmForStateRoot)
       if slotStart < slotEnd and not isCancelled():
         let stoID = ctx[].txFrame.warmStorageID(accPath).valueOr:
           continue
@@ -280,7 +280,7 @@ proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
             break
           ctx[].txFrame.warmSlotPath(
             stoID, computeSlotKey(accChanges[].storageChanges[k].slot),
-            ctx[].stateRootWarming)
+            ctx[].warmForStateRoot)
       continue
 
     if slotStart == 0:
@@ -312,7 +312,7 @@ template withBalPrefetchParallel*(
   ctx.txFrame = vmState.ledger.txFrame.parent()
   ctx.fork = vmState.fork
   buildBalPrefetchChunks(balRef[], vmState.com.balStatePrefetchWarmWrites, ctx.chunks)
-  ctx.stateRootWarming = warmForStateRoot
+  ctx.warmForStateRoot = warmForStateRoot
   ctx.nextIndex.store(0, moRelease)
   ctx.cancelled.store(false, moRelease)
 
