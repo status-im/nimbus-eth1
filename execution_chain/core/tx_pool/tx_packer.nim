@@ -105,6 +105,12 @@ func rlpUintLen(v: uint64): uint64 =
   if v < 128: 1'u64
   else: 1'u64 + rlpLengthBytes(v)
 
+func blockTxLen(item: TxItemRef): uint64 =
+  ## Encoded size inside the block body, where a typed tx (`type || payload`)
+  ## is wrapped in an RLP byte string
+  if item.tx.txType == TxLegacy: item.rlpSize
+  else: rlpListPrefixLen(item.rlpSize) + item.rlpSize
+
 proc prospectiveHeaderFixedSize(xp: TxPoolRef, extraData: seq[byte]): uint64 =
   ## RLP payload size of the post-Osaka header, minus `gasUsed` and
   ## `blobGasUsed` — the only fields whose encoded size depends on the packed
@@ -145,7 +151,7 @@ func prospectiveBlockSize(pst: TxPacker, item: TxItemRef): uint64 =
     gasUsed = min(vmState.blockGasUsed + item.tx.gasLimit, vmState.blockCtx.gasLimit)
     blobGasUsed = vmState.blobGasUsed + item.tx.getTotalBlobGas
     headerLen = pst.headerFixedSize + rlpUintLen(gasUsed) + rlpUintLen(blobGasUsed)
-    txsLen = pst.txsRlpSize + item.rlpSize
+    txsLen = pst.txsRlpSize + item.blockTxLen
     bodyLen = rlpListPrefixLen(headerLen) + headerLen +
               rlpListPrefixLen(txsLen) + txsLen +
               1 +   # empty ommers list
@@ -271,7 +277,7 @@ template packItem(pst: var TxPacker; item: TxItemRef; skip, stop: untyped) =
   pst.packedTxs.add item
   pst.numBlobPerBlock += item.tx.versionedHashes.len
   pst.blockValue += rc.value.txFee
-  pst.txsRlpSize += item.rlpSize
+  pst.txsRlpSize += item.blockTxLen
 
 proc vmExecGrabItem(pst: var TxPacker; item: TxItemRef): bool =
   ## Greedily collect & compact items as long as the accumulated `gasLimit`
