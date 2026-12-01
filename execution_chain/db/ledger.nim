@@ -149,6 +149,7 @@ type
       ## Dirty accounts are those that were modified since the last `persist`
       ## call - if a transaction is persisted, they are either written to the
       ## txFrame or collected in `held` to be batch-saved later.
+    ripemdTouched: bool
     code: LruCache[Hash32, CodeBytesRef]
       ## The code cache provides two main benefits:
       ##
@@ -724,6 +725,7 @@ proc reinit*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
     "reinit txFrame must be a direct child of the ledger's current frame"
   ledger.txFrame = txFrame
   ledger.txFrame.collectWitness = ledger.collectWitness
+  ledger.ripemdTouched = false
   ledger.fatalError = Opt.none(string)
   ledger.balOverlay = Opt.none(BlockAccessListOverlay)
   ledger.heldAccounts.reset()
@@ -1159,11 +1161,8 @@ proc selfDestruct8246*(ledger: LedgerRef, address: Address): bool =
 proc selfDestructLen*(ledger: LedgerRef): int =
   ledger.savePoint.selfDestruct.len
 
-proc ripemdSpecial*(ledger: LedgerRef) =
-  let acc = ledger.getAccount(RIPEMD_ADDR, false)
-  if not acc.isNil and acc.statement.isEmpty():
-    ledger.addJournal JournalEntry(kind: Flags, address: RIPEMD_ADDR, flags: acc.flags)
-    discard ledger.makeDirty(RIPEMD_ADDR, acc)
+template ripemdSpecial*(ledger: LedgerRef) =
+  ledger.ripemdTouched = true
 
 template getWitnessKeys*(ledger: LedgerRef): WitnessTable =
   ledger.witnessKeys
@@ -1209,6 +1208,12 @@ proc persist*(
 
   # make sure all savePoint already committed
   doAssert(ledger.savePoint.parentSavePoint.isNil)
+
+  if clearEmptyAccounts and ledger.ripemdTouched:
+    ledger.ripemdTouched = false
+    let acc = ledger.getAccount(RIPEMD_ADDR, false)
+    if not acc.isNil and acc.statement.isEmpty():
+      discard ledger.makeDirty(RIPEMD_ADDR, acc)
 
   let useDiff = hold or ledger.heldAccounts.len > 0
 
