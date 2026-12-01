@@ -471,6 +471,35 @@ proc runZeroFinalizedHashSyncTest(env: TestEnv): Result[void, string] =
 
   ok()
 
+proc hugeBlockNumberSyncTest(env: TestEnv): Result[void, string] =
+  let hc = HeaderChainRef.init(env.chain)
+  hc.start(proc() = discard)
+  defer: hc.destroy()
+
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    fcuRes = ? client.forkchoiceUpdated(Version.V1,
+      ForkchoiceState(headBlockHash: header.computeBlockHash),
+      Opt.some(PayloadAttributes(timestamp: w3Qty(getTime().toUnix + 1))))
+    bundle = ? client.getPayload(Version.V1, fcuRes.payloadId.get)
+
+  # The parent is unknown, so the block number cannot be validated
+  var payload = bundle.executionPayload
+  payload.parentHash = payload.blockHash
+  payload.blockNumber = w3Qty(1'u64 shl 63)
+  payload.blockHash =
+    payload.blockHeader(Opt.none(Hash32), Opt.none(Hash32)).computeBlockHash
+
+  discard ? client.newPayloadV1(payload)
+  let res = ? client.forkchoiceUpdated(Version.V1,
+    ForkchoiceState(headBlockHash: payload.blockHash))
+  if res.payloadStatus.status != PayloadExecutionStatus.syncing:
+    return err("forkchoiceUpdated should return syncing, got: " &
+      $res.payloadStatus.status)
+
+  ok()
+
 proc payloadIdTargetGasLimitTest(env: TestEnv): Result[void, string] =
   let
     header = ? env.client.latestHeader()
@@ -930,6 +959,11 @@ const testList = [
     name: "Zero finalized hash starts sync to a head with a missing parent",
     fork: MergeFork,
     testProc: runZeroFinalizedHashSyncTest
+  ),
+  TestSpec(
+    name: "Sync to a head with a block number above int64",
+    fork: MergeFork,
+    testProc: hugeBlockNumberSyncTest
   ),
   TestSpec(
     name: "payloadId depends on targetGasLimit",
