@@ -728,6 +728,18 @@ proc runLedgerBasicOperationsTests() =
       ledger.persist(clearEmptyAccounts = true)
       check ledger.accountExists(RIPEMD_ADDR)
 
+    test "RIPEMD160 touch does not outlive its transaction":
+      let
+        frame = memDB.baseTxFrame()
+        ledger = LedgerRef.init(frame)
+      ledger.touch(RIPEMD_ADDR)
+      ledger.persist(clearEmptyAccounts = false)
+
+      ledger.ripemdSpecial()
+      ledger.persist(clearEmptyAccounts = false)
+      ledger.persist(clearEmptyAccounts = true)
+      check ledger.accountExists(RIPEMD_ADDR)
+
     test "Ledger storage iterator":
       var ledger = LedgerRef.init(memDB.baseTxFrame(), storeSlotHash = true)
       let addr2 = initAddr(2)

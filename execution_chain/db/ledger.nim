@@ -1209,11 +1209,12 @@ proc persist*(
   # make sure all savePoint already committed
   doAssert(ledger.savePoint.parentSavePoint.isNil)
 
-  if clearEmptyAccounts and ledger.ripemdTouched:
+  if ledger.ripemdTouched:
     ledger.ripemdTouched = false
-    let acc = ledger.getAccount(RIPEMD_ADDR, false)
-    if not acc.isNil and acc.statement.isEmpty():
-      discard ledger.makeDirty(RIPEMD_ADDR, acc)
+    if clearEmptyAccounts:
+      let acc = ledger.getAccount(RIPEMD_ADDR, false)
+      if not acc.isNil and acc.statement.isEmpty():
+        discard ledger.makeDirty(RIPEMD_ADDR, acc)
 
   let useDiff = hold or ledger.heldAccounts.len > 0
 
