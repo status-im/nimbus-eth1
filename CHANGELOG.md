@@ -1,3 +1,43 @@
+2026-12-01 v0.4.5
+=================
+
+The Nimbus Ethereum client `v0.4.5` beta and verified proxy are `high-urgency` for Hoodi, due to scheduling its Glamsterdam fork activation, and `low-urgency` for other networks.
+
+### Improvements
+
+- Schedule Hoodi Glamsterdam activation:
+  https://github.com/status-im/nimbus-eth1/pull/5231
+  https://github.com/status-im/nimbus-eth1/pull/5233
+
+- Add checkpoint storage to verified proxy:
+  https://github.com/status-im/nimbus-eth1/pull/5103
+
+- Parallelize storage root computation:
+  https://github.com/status-im/nimbus-eth1/pull/5224
+
+- Optimize BAL prefetching with a thread pool:
+  https://github.com/status-im/nimbus-eth1/pull/5216
+
+- Increase EVM opcode performance by up to 5x:
+  https://github.com/status-im/nimbus-eth1/pull/5139
+
+### Fixes
+
+- Store transaction fee fields with full 256-bit precision:
+  https://github.com/status-im/nimbus-eth1/pull/5160
+
+- Reject transactions whose sender cannot pay their maximum cost:
+  https://github.com/status-im/nimbus-eth1/pull/5218
+
+- Align fork requirements of engine API endpoints with spec:
+  https://github.com/status-im/nimbus-eth1/pull/5197
+
+- Reject `eth_call` gas limits below intrinsic gas or calldata floor:
+  https://github.com/status-im/nimbus-eth1/pull/5206
+
+- Reject numerically out-of-range JWT `iat` claims:
+  https://github.com/status-im/nimbus-eth1/pull/5214
+
 2026-10-24 v0.4.4
 =================
 

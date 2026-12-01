@@ -140,6 +140,37 @@ procSuite "Peer limits":
     await first.close()
     await listener.close()
 
+  asyncTest "A failed connection with a pooled peer's id keeps that peer":
+    var
+      listener = newTestEnv()
+      dialer = newTestEnv()
+
+    listener.node.startListening()
+
+    check (await dialer.node.rlpxConnect(newNode(listener.node.toENode()))).isOk()
+    check await listener.node.waitForPeers(1, 5.seconds)
+
+    # Connect with the dialer's node id but without its private key: the
+    # listener accepts the RLPx handshake and only fails at the first frame
+    let
+      rng = newRng()
+      keys = KeyPair(SkKeyPair(
+        seckey: SkSecretKey(KeyPair.random(rng[]).seckey),
+        pubkey: SkPublicKey(dialer.node.keys.pubkey)))
+      address = initTAddress(listener.node.address.ip, listener.node.address.tcpPort)
+    try:
+      let transport =
+        await RlpxTransport.connect(rng, keys, address, listener.node.keys.pubkey)
+      transport.close()
+    except RlpxTransportError, TransportError:
+      discard
+    await sleepAsync(1.seconds)
+
+    check listener.node.numPeers == 1
+
+    await dialer.close()
+    await listener.close()
+
   asyncTest "Silent peers are reaped by the liveness monitor":
     ## The reaper exists to stop sockets accumulating, so leaving the pool is
     ## not the assertion that matters - the fd going away is. Checks the whole
