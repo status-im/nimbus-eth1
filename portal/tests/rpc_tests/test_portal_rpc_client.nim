@@ -9,6 +9,7 @@
 
 import
   chronos,
+  stew/byteutils,
   testutils/unittests,
   json_rpc/rpcserver,
   json_rpc/clients/httpclient,
@@ -178,5 +179,29 @@ procSuite "Portal RPC Client":
       let receiptsRes = await tc.client.historyGetReceipts(blockHeader)
       check:
         receiptsRes.isOk()
+
+    await tc.stop()
+
+  asyncTest "Test historyStore rejects content that does not decode":
+    let
+      tc = await setupTest(rng)
+      client = RpcClient(tc.client)
+      contentKey = blockBodyContentKey(300'u64).encode()
+      keyHex = contentKey.asSeq().to0xHex()
+
+    try:
+      discard await client.portal_historyStore(keyHex, "0x0102")
+      check false
+    except RpcResponseError as exc:
+      check exc.code == InvalidContentValueError.code
+
+    check tc.historyNode1
+      .portalProtocol()
+      .getLocalContent(
+        contentKey, history_content.toContentId(blockBodyContentKey(300'u64))
+      )
+      .isErr()
+
+    check await client.portal_historyStore(keyHex, BlockBody().encode().to0xHex())
 
     await tc.stop()

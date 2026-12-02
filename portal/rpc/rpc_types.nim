@@ -47,6 +47,7 @@ const
 
   # Errors used by Nimbus Portal but that are not part of current Portal JSON-RPC spec
   InvalidContentKeyError* = (code: -39008, msg: "Invalid content key")
+  InvalidContentValueError* = (code: -39009, msg: "Invalid content value")
 
 template rpcResponseError*(error: (int, string)): auto =
   (ref RpcResponseError)(code: error.code, msg: error.msg)
@@ -79,6 +80,9 @@ template userSpecifiedPayloadBlockedByClientError*(): auto =
 
 template invalidContentKeyError*(): auto =
   InvalidContentKeyError.rpcResponseError()
+
+template invalidContentValueError*(): auto =
+  InvalidContentValueError.rpcResponseError()
 
 type
   NodeInfo* = object
