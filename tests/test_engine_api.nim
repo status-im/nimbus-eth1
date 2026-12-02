@@ -15,6 +15,8 @@ import
   json_rpc/rpcserver,
   unittest2
 
+from web3/engine_api import engine_getPayloadV3
+
 import
   eth/common/keys,
   ../execution_api/conversions,
@@ -647,6 +649,37 @@ proc newPayloadV4ParamsTest(env: TestEnv): Result[void, string] =
 
   ok()
 
+template failsWithUnsupportedFork(call: untyped): bool =
+  try:
+    discard waitFor call
+    false
+  except RpcResponseError as exc:
+    exc.code == engineApiUnsupportedFork
+  except CatchableError:
+    false
+
+proc olderMethodsRejectLaterForkTest(env: TestEnv): Result[void, string] =
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(getTime().toUnix + 1),
+      withdrawals:           Opt.some(newSeq[WithdrawalV1]()),
+      parentBeaconBlockRoot: Opt.some(default(Hash32)),
+    )
+    fcuRes = ? client.forkchoiceUpdated(Version.V3,
+      ForkchoiceState(headBlockHash: header.computeBlockHash), Opt.some(attr))
+    id = fcuRes.payloadId.get
+
+  if not failsWithUnsupportedFork(client.engine_getPayloadV3(id)):
+    return err("getPayloadV3 of a Prague payload should fail with unsupported fork")
+
+  let payload = (? client.getPayload(Version.V4, id)).executionPayload
+  if not failsWithUnsupportedFork(client.engine_newPayloadV2(payload)):
+    return err("newPayloadV2 of a Prague payload should fail with unsupported fork")
+
+  ok()
+
 proc genesisShouldCanonicalTest(env: TestEnv): Result[void, string] =
   const
     paramsFile = "tests/engine_api/genesis_base_canonical.json"
@@ -979,6 +1012,11 @@ const testList = [
     name: "newPayloadV4 params",
     fork: Prague,
     testProc: newPayloadV4ParamsTest
+  ),
+  TestSpec(
+    name: "Older methods reject payloads of a later fork",
+    fork: Prague,
+    testProc: olderMethodsRejectLaterForkTest
   ),
   TestSpec(
     name: "Genesis block hash should canonical",

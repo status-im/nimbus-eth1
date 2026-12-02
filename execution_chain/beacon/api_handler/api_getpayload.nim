@@ -66,8 +66,8 @@ proc getPayloadV3*(ben: BeaconEngineRef, id: Bytes8): Future[GetPayloadV3Respons
   if not com.isCancunOrLater(ethTime bundle.payload.timestamp):
     raise unsupportedFork("bundle timestamp is less than Cancun activation")
 
-  if com.isOsakaOrLater(ethTime bundle.payload.timestamp):
-    raise unsupportedFork("bundle timestamp greater than Osaka must use getPayloadV5")
+  if com.isPragueOrLater(ethTime bundle.payload.timestamp):
+    raise unsupportedFork("bundle timestamp greater than Prague must use getPayloadV4")
 
   GetPayloadV3Response(
     executionPayload: bundle.payload.V3,
