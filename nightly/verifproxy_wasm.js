@@ -552,6 +552,7 @@ function initRuntime() {
   if (!Module["noFSInit"] && !FS.initialized) FS.init();
   FS.ignorePermissions = false;
   TTY.init();
+  PIPEFS.root = FS.mount(PIPEFS, {}, null);
   callRuntimeCallbacks(__ATINIT__);
 }
 
@@ -5019,8 +5020,209 @@ function ___syscall_openat(dirfd, path, flags, varargs) {
   }
 }
 
+var PIPEFS = {
+  BUCKET_BUFFER_SIZE: 8192,
+  mount(mount) {
+    // Do not pollute the real root directory or its child nodes with pipes
+    // Looks like it is OK to create another pseudo-root node not linked to the FS.root hierarchy this way
+    return FS.createNode(null, "/", 16384 | 511, 0);
+  },
+  createPipe() {
+    var pipe = {
+      buckets: [],
+      // refcnt 2 because pipe has a read end and a write end. We need to be
+      // able to read from the read end after write end is closed.
+      refcnt: 2
+    };
+    pipe.buckets.push({
+      buffer: new Uint8Array(PIPEFS.BUCKET_BUFFER_SIZE),
+      offset: 0,
+      roffset: 0
+    });
+    var rName = PIPEFS.nextname();
+    var wName = PIPEFS.nextname();
+    var rNode = FS.createNode(PIPEFS.root, rName, 4096, 0);
+    var wNode = FS.createNode(PIPEFS.root, wName, 4096, 0);
+    rNode.pipe = pipe;
+    wNode.pipe = pipe;
+    var readableStream = FS.createStream({
+      path: rName,
+      node: rNode,
+      flags: 0,
+      seekable: false,
+      stream_ops: PIPEFS.stream_ops
+    });
+    rNode.stream = readableStream;
+    var writableStream = FS.createStream({
+      path: wName,
+      node: wNode,
+      flags: 1,
+      seekable: false,
+      stream_ops: PIPEFS.stream_ops
+    });
+    wNode.stream = writableStream;
+    return {
+      readable_fd: readableStream.fd,
+      writable_fd: writableStream.fd
+    };
+  },
+  stream_ops: {
+    poll(stream) {
+      var pipe = stream.node.pipe;
+      if ((stream.flags & 2097155) === 1) {
+        return (256 | 4);
+      }
+      if (pipe.buckets.length > 0) {
+        for (var i = 0; i < pipe.buckets.length; i++) {
+          var bucket = pipe.buckets[i];
+          if (bucket.offset - bucket.roffset > 0) {
+            return (64 | 1);
+          }
+        }
+      }
+      return 0;
+    },
+    ioctl(stream, request, varargs) {
+      return 28;
+    },
+    fsync(stream) {
+      return 28;
+    },
+    read(stream, buffer, offset, length, position) {
+      /* ignored */ var pipe = stream.node.pipe;
+      var currentLength = 0;
+      for (var i = 0; i < pipe.buckets.length; i++) {
+        var bucket = pipe.buckets[i];
+        currentLength += bucket.offset - bucket.roffset;
+      }
+      var data = buffer.subarray(offset, offset + length);
+      if (length <= 0) {
+        return 0;
+      }
+      if (currentLength == 0) {
+        // Behave as if the read end is always non-blocking
+        throw new FS.ErrnoError(6);
+      }
+      var toRead = Math.min(currentLength, length);
+      var totalRead = toRead;
+      var toRemove = 0;
+      for (var i = 0; i < pipe.buckets.length; i++) {
+        var currBucket = pipe.buckets[i];
+        var bucketSize = currBucket.offset - currBucket.roffset;
+        if (toRead <= bucketSize) {
+          var tmpSlice = currBucket.buffer.subarray(currBucket.roffset, currBucket.offset);
+          if (toRead < bucketSize) {
+            tmpSlice = tmpSlice.subarray(0, toRead);
+            currBucket.roffset += toRead;
+          } else {
+            toRemove++;
+          }
+          data.set(tmpSlice);
+          break;
+        } else {
+          var tmpSlice = currBucket.buffer.subarray(currBucket.roffset, currBucket.offset);
+          data.set(tmpSlice);
+          data = data.subarray(tmpSlice.byteLength);
+          toRead -= tmpSlice.byteLength;
+          toRemove++;
+        }
+      }
+      if (toRemove && toRemove == pipe.buckets.length) {
+        // Do not generate excessive garbage in use cases such as
+        // write several bytes, read everything, write several bytes, read everything...
+        toRemove--;
+        pipe.buckets[toRemove].offset = 0;
+        pipe.buckets[toRemove].roffset = 0;
+      }
+      pipe.buckets.splice(0, toRemove);
+      return totalRead;
+    },
+    write(stream, buffer, offset, length, position) {
+      /* ignored */ var pipe = stream.node.pipe;
+      var data = buffer.subarray(offset, offset + length);
+      var dataLen = data.byteLength;
+      if (dataLen <= 0) {
+        return 0;
+      }
+      var currBucket = null;
+      if (pipe.buckets.length == 0) {
+        currBucket = {
+          buffer: new Uint8Array(PIPEFS.BUCKET_BUFFER_SIZE),
+          offset: 0,
+          roffset: 0
+        };
+        pipe.buckets.push(currBucket);
+      } else {
+        currBucket = pipe.buckets[pipe.buckets.length - 1];
+      }
+      assert(currBucket.offset <= PIPEFS.BUCKET_BUFFER_SIZE);
+      var freeBytesInCurrBuffer = PIPEFS.BUCKET_BUFFER_SIZE - currBucket.offset;
+      if (freeBytesInCurrBuffer >= dataLen) {
+        currBucket.buffer.set(data, currBucket.offset);
+        currBucket.offset += dataLen;
+        return dataLen;
+      } else if (freeBytesInCurrBuffer > 0) {
+        currBucket.buffer.set(data.subarray(0, freeBytesInCurrBuffer), currBucket.offset);
+        currBucket.offset += freeBytesInCurrBuffer;
+        data = data.subarray(freeBytesInCurrBuffer, data.byteLength);
+      }
+      var numBuckets = (data.byteLength / PIPEFS.BUCKET_BUFFER_SIZE) | 0;
+      var remElements = data.byteLength % PIPEFS.BUCKET_BUFFER_SIZE;
+      for (var i = 0; i < numBuckets; i++) {
+        var newBucket = {
+          buffer: new Uint8Array(PIPEFS.BUCKET_BUFFER_SIZE),
+          offset: PIPEFS.BUCKET_BUFFER_SIZE,
+          roffset: 0
+        };
+        pipe.buckets.push(newBucket);
+        newBucket.buffer.set(data.subarray(0, PIPEFS.BUCKET_BUFFER_SIZE));
+        data = data.subarray(PIPEFS.BUCKET_BUFFER_SIZE, data.byteLength);
+      }
+      if (remElements > 0) {
+        var newBucket = {
+          buffer: new Uint8Array(PIPEFS.BUCKET_BUFFER_SIZE),
+          offset: data.byteLength,
+          roffset: 0
+        };
+        pipe.buckets.push(newBucket);
+        newBucket.buffer.set(data);
+      }
+      return dataLen;
+    },
+    close(stream) {
+      var pipe = stream.node.pipe;
+      pipe.refcnt--;
+      if (pipe.refcnt === 0) {
+        pipe.buckets = null;
+      }
+    }
+  },
+  nextname() {
+    if (!PIPEFS.nextname.current) {
+      PIPEFS.nextname.current = 0;
+    }
+    return "pipe[" + (PIPEFS.nextname.current++) + "]";
+  }
+};
+
+function ___syscall_pipe(fdPtr) {
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(12, 0, 1, fdPtr);
+  try {
+    if (fdPtr == 0) {
+      throw new FS.ErrnoError(21);
+    }
+    var res = PIPEFS.createPipe();
+    GROWABLE_HEAP_I32()[((fdPtr) >> 2)] = res.readable_fd;
+    GROWABLE_HEAP_I32()[(((fdPtr) + (4)) >> 2)] = res.writable_fd;
+    return 0;
+  } catch (e) {
+    if (typeof FS == "undefined" || !(e.name === "ErrnoError")) throw e;
+    return -e.errno;
+  }
+}
+
 function ___syscall_poll(fds, nfds, timeout) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(12, 0, 1, fds, nfds, timeout);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(13, 0, 1, fds, nfds, timeout);
   try {
     var nonzero = 0;
     for (var i = 0; i < nfds; i++) {
@@ -5047,7 +5249,7 @@ function ___syscall_poll(fds, nfds, timeout) {
 }
 
 function ___syscall_recvfrom(fd, buf, len, flags, addr, addrlen) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(13, 0, 1, fd, buf, len, flags, addr, addrlen);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(14, 0, 1, fd, buf, len, flags, addr, addrlen);
   try {
     var sock = getSocketFromFD(fd);
     var msg = sock.sock_ops.recvmsg(sock, len);
@@ -5065,7 +5267,7 @@ function ___syscall_recvfrom(fd, buf, len, flags, addr, addrlen) {
 }
 
 function ___syscall_sendto(fd, message, length, flags, addr, addr_len) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(14, 0, 1, fd, message, length, flags, addr, addr_len);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(15, 0, 1, fd, message, length, flags, addr, addr_len);
   try {
     var sock = getSocketFromFD(fd);
     if (!addr) {
@@ -5082,7 +5284,7 @@ function ___syscall_sendto(fd, message, length, flags, addr, addr_len) {
 }
 
 function ___syscall_socket(domain, type, protocol) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(15, 0, 1, domain, type, protocol);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(16, 0, 1, domain, type, protocol);
   try {
     var sock = SOCKFS.createSocket(domain, type, protocol);
     return sock.stream.fd;
@@ -5093,7 +5295,7 @@ function ___syscall_socket(domain, type, protocol) {
 }
 
 function ___syscall_stat64(path, buf) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(16, 0, 1, path, buf);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(17, 0, 1, path, buf);
   try {
     path = SYSCALLS.getStr(path);
     return SYSCALLS.doStat(FS.stat, path, buf);
@@ -5240,7 +5442,7 @@ var timers = {};
 var _emscripten_get_now = () => performance.timeOrigin + performance.now();
 
 function __setitimer_js(which, timeout_ms) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(17, 0, 1, which, timeout_ms);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(18, 0, 1, which, timeout_ms);
   // First, clear any existing timer.
   if (timers[which]) {
     clearTimeout(timers[which].id);
@@ -5401,7 +5603,7 @@ var stringToAscii = (str, buffer) => {
 };
 
 var _environ_get = function(__environ, environ_buf) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(18, 0, 1, __environ, environ_buf);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(19, 0, 1, __environ, environ_buf);
   var bufSize = 0;
   getEnvStrings().forEach((string, i) => {
     var ptr = environ_buf + bufSize;
@@ -5413,7 +5615,7 @@ var _environ_get = function(__environ, environ_buf) {
 };
 
 var _environ_sizes_get = function(penviron_count, penviron_buf_size) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(19, 0, 1, penviron_count, penviron_buf_size);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(20, 0, 1, penviron_count, penviron_buf_size);
   var strings = getEnvStrings();
   GROWABLE_HEAP_U32()[((penviron_count) >> 2)] = strings.length;
   var bufSize = 0;
@@ -5423,7 +5625,7 @@ var _environ_sizes_get = function(penviron_count, penviron_buf_size) {
 };
 
 function _fd_close(fd) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(20, 0, 1, fd);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(21, 0, 1, fd);
   try {
     var stream = SYSCALLS.getStreamFromFD(fd);
     FS.close(stream);
@@ -5435,7 +5637,7 @@ function _fd_close(fd) {
 }
 
 function _fd_fdstat_get(fd, pbuf) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(21, 0, 1, fd, pbuf);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(22, 0, 1, fd, pbuf);
   try {
     var rightsBase = 0;
     var rightsInheriting = 0;
@@ -5478,7 +5680,7 @@ function _fd_fdstat_get(fd, pbuf) {
 };
 
 function _fd_read(fd, iov, iovcnt, pnum) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(22, 0, 1, fd, iov, iovcnt, pnum);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(23, 0, 1, fd, iov, iovcnt, pnum);
   try {
     var stream = SYSCALLS.getStreamFromFD(fd);
     var num = doReadv(stream, iov, iovcnt);
@@ -5491,7 +5693,7 @@ function _fd_read(fd, iov, iovcnt, pnum) {
 }
 
 function _fd_seek(fd, offset_low, offset_high, whence, newOffset) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(23, 0, 1, fd, offset_low, offset_high, whence, newOffset);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(24, 0, 1, fd, offset_low, offset_high, whence, newOffset);
   var offset = convertI32PairToI53Checked(offset_low, offset_high);
   try {
     if (isNaN(offset)) return 61;
@@ -5529,7 +5731,7 @@ function _fd_seek(fd, offset_low, offset_high, whence, newOffset) {
 };
 
 function _fd_write(fd, iov, iovcnt, pnum) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(24, 0, 1, fd, iov, iovcnt, pnum);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(25, 0, 1, fd, iov, iovcnt, pnum);
   try {
     var stream = SYSCALLS.getStreamFromFD(fd);
     var num = doWritev(stream, iov, iovcnt);
@@ -5542,7 +5744,7 @@ function _fd_write(fd, iov, iovcnt, pnum) {
 }
 
 function _getaddrinfo(node, service, hint, out) {
-  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(25, 0, 1, node, service, hint, out);
+  if (ENVIRONMENT_IS_PTHREAD) return proxyToMainThread(26, 0, 1, node, service, hint, out);
   // Note getaddrinfo currently only returns a single addrinfo with ai_next defaulting to NULL. When NULL
   // hints are specified or ai_family set to AF_UNSPEC or ai_socktype or ai_protocol set to 0 then we
   // really should provide a linked list of suitable addrinfo values.
@@ -5984,7 +6186,7 @@ MEMFS.doesNotExistError = new FS.ErrnoError(44);
 // either synchronously or asynchronously from other threads in postMessage()d
 // or internally queued events. This way a pthread in a Worker can synchronously
 // access e.g. the DOM on the main thread.
-var proxiedFunctionTable = [ _proc_exit, exitOnMainThread, ___syscall_bind, ___syscall_connect, ___syscall_fcntl64, ___syscall_fstat64, ___syscall_getpeername, ___syscall_getsockopt, ___syscall_ioctl, ___syscall_lstat64, ___syscall_newfstatat, ___syscall_openat, ___syscall_poll, ___syscall_recvfrom, ___syscall_sendto, ___syscall_socket, ___syscall_stat64, __setitimer_js, _environ_get, _environ_sizes_get, _fd_close, _fd_fdstat_get, _fd_read, _fd_seek, _fd_write, _getaddrinfo ];
+var proxiedFunctionTable = [ _proc_exit, exitOnMainThread, ___syscall_bind, ___syscall_connect, ___syscall_fcntl64, ___syscall_fstat64, ___syscall_getpeername, ___syscall_getsockopt, ___syscall_ioctl, ___syscall_lstat64, ___syscall_newfstatat, ___syscall_openat, ___syscall_pipe, ___syscall_poll, ___syscall_recvfrom, ___syscall_sendto, ___syscall_socket, ___syscall_stat64, __setitimer_js, _environ_get, _environ_sizes_get, _fd_close, _fd_fdstat_get, _fd_read, _fd_seek, _fd_write, _getaddrinfo ];
 
 var wasmImports;
 
@@ -6002,6 +6204,7 @@ function assignWasmImports() {
     /** @export */ __syscall_lstat64: ___syscall_lstat64,
     /** @export */ __syscall_newfstatat: ___syscall_newfstatat,
     /** @export */ __syscall_openat: ___syscall_openat,
+    /** @export */ __syscall_pipe: ___syscall_pipe,
     /** @export */ __syscall_poll: ___syscall_poll,
     /** @export */ __syscall_recvfrom: ___syscall_recvfrom,
     /** @export */ __syscall_sendto: ___syscall_sendto,
