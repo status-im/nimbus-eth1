@@ -246,6 +246,13 @@ proc persistClear(hc: HeaderChainRef) =
 # Private functions
 # ------------------------------------------------------------------------------
 
+proc metricsDistToSync(hc: HeaderChainRef, top: BlockNumber) =
+  if hc.chain.com.emptyStateDb:
+    return                                          # no functional FC module
+  let latestNumber = hc.chain.latestNumber()
+  if latestNumber <= top:
+    metrics.set(nec_sync_distance_to_sync, (top - latestNumber).float64)
+
 func expectingMode(
     hc: HeaderChainRef;
     mode: HeaderChainMode;
@@ -359,9 +366,7 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
   # will just keep its latest value unless manually updated by
   # `updateMetrics()`.
   metrics.set(nec_sync_consensus_head, h.number.float64)
-  if hc.chain.latestNumber <= h.number:
-    metrics.set(nec_sync_distance_to_sync,
-      (h.number - hc.chain.latestNumber).float64)
+  hc.metricsDistToSync h.number
 
 # ------------------------------------------------------------------------------
 # Public constructor/destructor et al.
@@ -771,11 +776,10 @@ proc updateMetrics*(hc: HeaderChainRef) =
   ## from the last active session, the `nec_sync_consensus_head` will be set
   ## to the the latest execution head number.
   ##
-  if hc.chain.latestNumber <= hc.consHead.number:
-    metrics.set(nec_sync_distance_to_sync,
-      (hc.consHead.number - hc.chain.latestNumber).float64)
-  elif hc.session.mode == HeaderChainMode(0):
-    metrics.set(nec_sync_consensus_head, hc.chain.latestNumber.int64)
+  hc.metricsDistToSync hc.consHead.number
+  if hc.session.mode == HeaderChainMode(0) and
+     hc.consHead.number <= hc.chain.latestNumber:
+    metrics.set(nec_sync_consensus_head, hc.chain.latestNumber.float64)
     metrics.set(nec_sync_distance_to_sync, 0)
     metrics.set(nec_sync_headers_eta_secs, 0)
 
