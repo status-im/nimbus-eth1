@@ -95,18 +95,19 @@ proc newBlockHashesThunk[PROTO](peer: Peer; data: Rlp) {.
   PROTO.rlpxWithPacketHandler(NewBlockHashesPacket, peer, data, [hashes]):
     await newBlockHashesUserHandler(peer, packet)
 
-proc transactionsUserHandler[PROTO](peer: Peer; packet: TransactionsPacket) {.
+proc transactionsUserHandler[PROTO](peer: Peer; packet: TransactionsPacket;
+                                    msgSize: int) {.
     async: (raises: [CancelledError, EthP2PError]).} =
   when trEthTraceGossipOk:
     trace trEthRecvReceived & "Transactions (0x02)", peer,
           transactions = packet.transactions.len
   let ctx = peer.networkState(PROTO)
-  await ctx.handleTransactionsBroadcast(packet, peer)
+  await ctx.handleTransactionsBroadcast(packet, peer, msgSize)
 
 proc transactionsThunk[PROTO](peer: Peer; data: Rlp) {.
     async: (raises: [CancelledError, EthP2PError]).} =
   PROTO.rlpxWithPacketHandler(TransactionsPacket, peer, data, [transactions]):
-    await transactionsUserHandler[PROTO](peer, packet)
+    await transactionsUserHandler[PROTO](peer, packet, data.rawData.len)
 
 
 proc getBlockHeadersUserHandler[PROTO](response: Responder;
