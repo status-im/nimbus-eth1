@@ -30,7 +30,6 @@ template etaInit(spline: EtaSpline, gauge: untyped): untyped =
   metrics.set(gauge, 0)
 
 template etaUpdate(spline: EtaSpline, gauge: untyped, y: float): untyped =
-  spline.apply y
   spline.eta.isErrOr:
     metrics.set(gauge, value.seconds)
 
@@ -42,12 +41,16 @@ proc accEtaInit*(ctx: SnapCtxRef) =
   ctx.pool.etaAccounts.etaInit nec_snap_accounts_eta_secs
 
 proc accEtaUpdate*(ctx: SnapCtxRef, y: float) =
+  ctx.pool.etaAccounts.apply y
+  if ctx.pool.headerSync == HeaderFirstSync:
+    return
   ctx.pool.etaAccounts.etaUpdate(nec_snap_accounts_eta_secs, y)
 
 proc dbImportEtaInit*(ctx: SnapCtxRef) =
   ctx.pool.etaDbImport.etaInit nec_snap_dbimport_eta_secs
 
 proc dbImportEtaUpdate*(ctx: SnapCtxRef, y: float) =
+  ctx.pool.etaDbImport.apply y
   ctx.pool.etaDbImport.etaUpdate(nec_snap_dbimport_eta_secs, y)
 
 # ------------------------------------------------------------------------------
