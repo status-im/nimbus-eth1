@@ -100,21 +100,9 @@ proc clearNext(ctx: SnapCtxRef; info: static[string]): SnapState =
 
 proc readyNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   ## State transition handler
-  # Wait until initial headers are downloaded and available. Then check
-  # whether snap syncer book keeping has been set up.
-  # is inialised
-  if not ctx.pool.headersSynced:
-    # Special case for an opportunistic first run where the pivot is taken
-    # from an ongoing first header sync.
-    if 0 < ctx.pool.pivotNum and
-       ctx.pool.forwardNum == 0:
-      return SnapDownload
-    return SnapReady
-  if not ctx.accUnproc.synced():
-    return SnapReady
-  if ctx.pool.pivotNum == 0:
-    return SnapReady
-  SnapDownload
+  if ctx.accUnproc.synced():
+    return SnapDownload
+  SnapReady
 
 # -------------------------
 

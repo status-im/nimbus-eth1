@@ -182,7 +182,8 @@ proc singleReset*(desc: BeaconSyncRef):  Result[void,ResetLingerError] =
   ## This function should be called again after some delay.
   ##
   doAssert not desc.ctx.isNil
-  if desc.ctx.pool.standByMode != BeaconServerMode.singleRun:
+  if desc.ctx.pool.standByMode notin
+       {BeaconServerMode.singleRun, BeaconServerMode.singleRunFinished}:
     return err(NotApplicable)
   desc.ctx.resetSingleRun().isOkOr:
     return err(error)

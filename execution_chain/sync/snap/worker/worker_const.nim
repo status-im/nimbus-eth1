@@ -51,6 +51,12 @@ type
     EMissingBalSupport             ## Chain before `Amsterdam`
     EHeadersMissing                ## Need to fetch more headers
 
+  HeaderSyncState* = enum
+    HeaderNone                     ## No headers downloaded yet
+    HeaderGenSyncing               ## Downloading headers from Genesis
+    HeaderDone                     ## Not syncing, waiting for next run
+    HeaderSyncing                  ## Downloading headers not from genesis
+
 const
   EUnusedForFetch* = {ENoDataAvailable .. EHeadersMissing}
     ## Shortcut for `case..of` directive. These error symbols are not used

@@ -61,14 +61,14 @@ proc downloadReady(
   w.codeDone = not ?adb.hasMissingBlob(info) and not ?adb.hasCodeLock(info)
   ok(w)
 
-proc setFirstPivotFromFinNumber(
+proc getFirstPivotFromFinNumber(
     ctx: SnapCtxRef;
     info: static[string];
       ): Opt[BlockNumber] =
   ## Opportunistically fetch the pivot number from an ongoing first sync
   ## and use it to set the pivot.
   if ctx.pool.pivotNum == 0 and                     # => forwardNum == 0
-     not ctx.pool.headersSynced:
+     ctx.pool.headerSync == HeaderGenSyncing:       # downloading first headers?
     ctx.hdrCache.finHeader().isErrOr:
       if ctx.chain.com.isAmsterdamOrLater(value.timestamp):
         # Store header. So the pivot has a target on the DB. Note that this
@@ -130,7 +130,7 @@ proc downloadInit*(
     ctx: SnapCtxRef;
     info: static[string];
       ): Opt[void] =
-  let firstPivot = ctx.setFirstPivotFromFinNumber(info)
+  let firstPivot = ctx.getFirstPivotFromFinNumber(info)
   if not ctx.accUnproc.synced():
     ?ctx.verifyAmsterdamOrLater(info)
 

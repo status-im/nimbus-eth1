@@ -112,7 +112,6 @@ type
     ## Local descriptor data extension
     snapVersion*: int                ## For logging
     supportsBal*: bool               ## Peer supports BAL (snap2 and later)
-    finRoot*: Opt[StateRoot]         ## Some finalised state root (if any)
     nErrors*: PeerErrors             ## Error register
     peerType*: string                ## Self declared peer type
     failedReq*: PeerFirstFetchReq    ## Don't send the same failed request twice
@@ -131,7 +130,7 @@ type
     accBatch*: AccountBatch          ## Download & update processing data
     baseDir*: string                 ## Path for assembly database
     cacheDB*: CacheDbRef             ## Downloas and assembly cache database
-    headersSynced*: bool             ## beacon sync headers
+    headerSync*: HeaderSyncState     ## keep track of header sync state
     pivotNum*: BlockNumber           ## Last applicable state block number
     forwardNum*: BlockNumber         ## Max possible BALs forward
     lastConsNum*: BlockNumber        ## Wait a bit until next header download

@@ -28,6 +28,7 @@ type
     none = 0                       ## Normal processing
     standBy                        ## Wait for single run
     singleRun                      ## Download header chain
+    singleRunFinished              ## Just about transition to `standBy`
 
   PerfClass* = enum
     rankingTooLow = 0              ## Lower mean throughput than others
