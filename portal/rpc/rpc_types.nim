@@ -206,7 +206,8 @@ proc readValue*(
     r: var JsonReader[PortalJson], val: var NodeId
 ) {.gcsafe, raises: [IOError, JsonReaderError].} =
   try:
-    val = NodeId.fromHex(r.parseString())
+    # Not stint's `fromHex`, which asserts on prefixes such as `0o`
+    val = NodeId.fromBytesBE(hexToPaddedByteArray[32](r.parseString()))
   except ValueError as exc:
     r.raiseUnexpectedValue("NodeId parser error: " & exc.msg)
 
@@ -247,7 +248,7 @@ proc readValue*(
       of "clientInfo":
         val.clientInfo = r.parseString()
       of "dataRadius":
-        val.dataRadius = UInt256.fromHex(r.parseString())
+        val.dataRadius = UInt256.fromBytesBE(hexToPaddedByteArray[32](r.parseString()))
       of "capabilities":
         r.parseArray:
           val.capabilities.add(r.parseInt(uint16))
