@@ -376,7 +376,7 @@ type
 
     migrateCode* {.
       hidden
-      defaultValue: false
+      defaultValue: true
       desc: "Rewrite legacy contract code records at startup so that they " &
         "include the jump destination bitmap"
       name: "debug-migrate-code".}: bool
