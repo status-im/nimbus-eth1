@@ -78,6 +78,7 @@ proc setupComputation(params: SysCallParams): Result[Computation, string] =
   # reset global refundCounter counter each time
   # EVM called for a new transaction
   vmState.refundCounter = 0
+  vmState.transientStorage.dispose()
   vmState.captureStart(computation, params.sender, params.to,
                        false, params.input,
                        params.gasLimit, 0.u256)

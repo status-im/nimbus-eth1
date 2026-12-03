@@ -24,23 +24,22 @@ import
 privateAccess(BlockAccessListTrackerRef)
 privateAccess(AccountEntry)
 privateAccess(StorageEntry)
-privateAccess(PosTable)
 
 template frameDepth(tracker: BlockAccessListTrackerRef): int =
   tracker.frames.len
 
 func findAccount(tracker: BlockAccessListTrackerRef, address: Address): int32 =
-  for i, e in tracker.accounts.entries:
-    if e.address == address:
-      return int32(i)
+  for i in 0 ..< tracker.accounts.len:
+    if tracker.accounts[i].address == address:
+      return i
   -1
 
 func findStorage(
     tracker: BlockAccessListTrackerRef, address: Address, slot: UInt256
 ): int32 =
-  for i, e in tracker.storage.entries:
-    if e.key.address == address and e.key.slot == slot:
-      return int32(i)
+  for i in 0 ..< tracker.storage.len:
+    if tracker.storage[i].key.address == address and tracker.storage[i].key.slot == slot:
+      return i
   -1
 
 template entryOpt(idx: int32, entry, flag, value: untyped): untyped =

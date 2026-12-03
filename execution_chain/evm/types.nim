@@ -65,6 +65,7 @@ type
     txLogs*           : seq[Log]
     depositReqs*      : seq[byte] # EIP-6110
     refundCounter*    : int64    # Global refundCounter counter
+    transientStorage* : TransientStorage
     balTracker*       : BlockAccessListTrackerRef
 
   Computation* = ref object
@@ -78,7 +79,8 @@ type
     output*:                seq[byte]
     returnData*:            seq[byte]
     logEntries*:            seq[Log]
-    transientStorage*:      TransientStorage
+    transientSnapshot*:     TransientSnapshot
+    transientAddressHash*:  uint64
     error*:                 Error
     savePoint*:             LedgerSpRef
     instr*:                 Op
