@@ -23,17 +23,35 @@ import
 # Private functions
 # ------------------------------------------------------------------------------
 
+proc warmChildKeys(db: AristoTxRef; root: VertexID; vtx: VertexRef) =
+  var
+    rvids {.noinit.}: array[MAX_KEYS_FETCH, RootedVertexID]
+    keyvtxs: array[MAX_KEYS_FETCH, (HashKey, VertexRef)]
+    n = 0
+  for _, subvid in vtx.pairs:
+    if db.layersGetVtx((root, subvid)).isNone():
+      rvids[n] = (root, subvid)
+      inc n
+  if n > 0:
+    discard db.db.getKeysBe(
+      rvids.toOpenArray(0, n - 1), keyvtxs.toOpenArray(0, n - 1),
+      {GetVtxFlag.FillCache})
+
 proc retrieveLeaf(
     db: AristoTxRef;
     root: VertexID;
     path: NibblesBuf;
     next = VertexID(0),
+    warmKeys: static bool = false,
       ): Result[VertexRef,AristoError] =
   for step in stepUp(path, root, db, next):
     let vtx = step.valueOr:
       if error in HikeAcceptableStopsNotFound:
         return err(FetchPathNotFound)
       return err(error)
+
+    when warmKeys:
+      db.warmChildKeys(root, vtx)
 
     if vtx.vType in Leaves:
       return ok vtx
@@ -411,6 +429,20 @@ proc hasStorage*(
   ##
   let stoID = ?db.fetchStorageID(accPath)
   ok stoID.isValid
+
+proc warmPath(
+    db: AristoTxRef; root: VertexID; path: NibblesBuf; warmForStateRoot: bool) =
+  if warmForStateRoot:
+    discard db.retrieveLeaf(root, path, warmKeys = true)
+  else:
+    discard db.retrieveLeaf(root, path)
+
+template warmAccountPath*(db: AristoTxRef; accPath: Hash32; warmForStateRoot: bool) =
+  db.warmPath(STATE_ROOT_VID, NibblesBuf.fromBytes(accPath.data), warmForStateRoot)
+
+template warmSlotPath*(
+    db: AristoTxRef; stoID: VertexID; stoPath: Hash32; warmForStateRoot: bool) =
+  db.warmPath(stoID, NibblesBuf.fromBytes(stoPath.data), warmForStateRoot)
 
 # ------------------------------------------------------------------------------
 # End

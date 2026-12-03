@@ -55,13 +55,14 @@ type
     sender: Address
     senderReady: Atomic[bool]
 
-  BalPrefetchChunk = tuple[accIdx, slotStart, slotEnd: int] # slotEnd is exclusive
+  BalPrefetchChunk = tuple[accIdx, slotStart, slotEnd: int, warm: bool] # slotEnd is exclusive
 
   BalPrefetchCtx* = object
     txFrame: CoreDbTxRef
     fork: EVMFork
     balPtr: ptr BlockAccessList
     chunks: seq[BalPrefetchChunk]
+    warmForStateRoot: bool
     nextIndex: Atomic[int]
     cancelled: Atomic[bool]
 
@@ -205,30 +206,46 @@ template withSenderParallel*(
     for f in futs.mitems():
       discard sync(f)
 
-template slotCount(accChanges: AccountChanges): int =
-  accChanges.storageReads.len + accChanges.storageChanges.len
+template slotCount(accChanges: AccountChanges, warm = false): int =
+  if warm:
+    accChanges.storageChanges.len
+  else:
+    accChanges.storageReads.len + accChanges.storageChanges.len
 
-func buildBalPrefetchChunks(bal: BlockAccessList, chunks: var seq[BalPrefetchChunk]) =
+template isWritten(accChanges: AccountChanges): bool =
+  accChanges.storageChanges.len > 0 or accChanges.balanceChanges.len > 0 or
+    accChanges.nonceChanges.len > 0 or accChanges.codeChanges.len > 0
+
+func addBalPrefetchChunks(
+    chunks: var seq[BalPrefetchChunk], bal: BlockAccessList, warm: bool) =
   ## Split each account's storage slots into chunks so that the slots of large
   ## contracts are fetched by many workers in parallel. The first chunk of each
   ## account also fetches the account and the remaining chunks follow in
   ## round-robin order across accounts.
-  chunks = newSeqOfCap[BalPrefetchChunk](bal.len)
+  let first = chunks.len
   for accIdx in 0 ..< bal.len:
-    chunks.add (accIdx, 0, min(balPrefetchChunkSize, bal[accIdx].slotCount))
+    if not warm or bal[accIdx].isWritten():
+      chunks.add (accIdx, 0, min(balPrefetchChunkSize, bal[accIdx].slotCount(warm)), warm)
 
-  var c = 0
+  var c = first
   while c < chunks.len:
     let
-      (accIdx, _, prevEnd) = chunks[c]
-      numSlots = bal[accIdx].slotCount
+      (accIdx, _, prevEnd, _) = chunks[c]
+      numSlots = bal[accIdx].slotCount(warm)
     if prevEnd < numSlots:
-      chunks.add (accIdx, prevEnd, min(prevEnd + balPrefetchChunkSize, numSlots))
+      chunks.add (accIdx, prevEnd, min(prevEnd + balPrefetchChunkSize, numSlots), warm)
     inc c
+
+func buildBalPrefetchChunks(
+    bal: BlockAccessList, warmWrites: bool, chunks: var seq[BalPrefetchChunk]) =
+  chunks = newSeqOfCap[BalPrefetchChunk](if warmWrites: 2 * bal.len else: bal.len)
+  chunks.addBalPrefetchChunks(bal, warm = false)
+  if warmWrites:
+    chunks.addBalPrefetchChunks(bal, warm = true)
 
 proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
   template isCancelled(): bool =
-    ctx[].cancelled.load(moAcquire)
+    ctx[].cancelled.load(moRelaxed)
 
   let len = ctx[].chunks.len
   while true:
@@ -240,25 +257,39 @@ proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
       break
 
     let
-      (accIdx, slotStart, slotEnd) = ctx[].chunks[i]
+      (accIdx, slotStart, slotEnd, warm) = ctx[].chunks[i]
       accChanges = addr ctx[].balPtr[][accIdx]
 
     # Precompile contracts don't exist in the state trie and don't get loaded
     # when called so we don't prefetch them. The BAL can contain precompile addresses
-    # but in most cases the state trie account is not actually fetched. The edge
-    # case here is when a precompile contract receives a value transfer which will
-    # load the account to update the balance but unfortunately we can't determine
-    # if this was the case or not from the information in the BAL so we ignore this.
-    if accChanges[].slotCount == 0 and isPrecompile(ctx[].fork, accChanges[].address):
+    # but in most cases the state trie account is not actually fetched.
+    if accChanges[].slotCount == 0 and not accChanges[].isWritten() and
+        isPrecompile(ctx[].fork, accChanges[].address):
       continue
 
     let accPath = accChanges[].address.computeAccPath
+
+    if warm:
+      if slotStart == 0:
+        ctx[].txFrame.warmAccountPath(accPath, ctx[].warmForStateRoot)
+      if slotStart < slotEnd and not isCancelled():
+        let stoID = ctx[].txFrame.warmStorageID(accPath).valueOr:
+          continue
+        for k in slotStart ..< slotEnd:
+          if isCancelled():
+            break
+          ctx[].txFrame.warmSlotPath(
+            stoID, computeSlotKey(accChanges[].storageChanges[k].slot),
+            ctx[].warmForStateRoot)
+      continue
 
     if slotStart == 0:
       discard ctx[].txFrame.fetchAccount(accPath)
 
     let numReads = accChanges[].storageReads.len
     for k in slotStart ..< slotEnd:
+      if isCancelled():
+        break
       let slot =
         if k < numReads:
           accChanges[].storageReads[k]
@@ -269,7 +300,8 @@ proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
   true
 
 template withBalPrefetchParallel*(
-    vmState: BaseVMState, bal: Opt[BlockAccessListRef], body: untyped
+    vmState: BaseVMState, bal: Opt[BlockAccessListRef], warmForStateRoot: bool,
+    body: untyped
 ) =
   let balRef = bal.get()
 
@@ -279,7 +311,8 @@ template withBalPrefetchParallel*(
   # during block execution; this avoids locking on the frame data structures.
   ctx.txFrame = vmState.ledger.txFrame.parent()
   ctx.fork = vmState.fork
-  buildBalPrefetchChunks(balRef[], ctx.chunks)
+  buildBalPrefetchChunks(balRef[], vmState.com.balStatePrefetchWarmWrites, ctx.chunks)
+  ctx.warmForStateRoot = warmForStateRoot
   ctx.nextIndex.store(0, moRelease)
   ctx.cancelled.store(false, moRelease)
 

@@ -58,10 +58,11 @@ template withSender(
     withSenderSerial(txs, body)
 
 template withBalPrefetch(
-    vmState: BaseVMState, bal: Opt[BlockAccessListRef], body: untyped) =
+    vmState: BaseVMState, bal: Opt[BlockAccessListRef], warmForStateRoot: bool,
+    body: untyped) =
   when compileOption("threads"):
     if vmState.com.balStatePrefetchEnabled(vmState.blockCtx.timestamp, bal):
-      withBalPrefetchParallel(vmState, bal, body)
+      withBalPrefetchParallel(vmState, bal, warmForStateRoot, body)
     else:
       body
   else:
@@ -417,7 +418,9 @@ proc processBlock*(
   ## `blockAccessList` must already have been validated against the header's
   ## `blockAccessListHash`.
 
-  vmState.withBalPrefetch(blockAccessList):
+  let warmForStateRoot = flags * {skipValidation, skipStateRootCheck} == {}
+
+  vmState.withBalPrefetch(blockAccessList, warmForStateRoot):
     ?vmState.procBlkPreamble(blk, blockAccessList, flags)
     ?processTransactions(vmState, blk.header, blk.transactions, blockAccessList, flags)
     ?vmState.procBlkEpilogue(blk, blockAccessList, flags)

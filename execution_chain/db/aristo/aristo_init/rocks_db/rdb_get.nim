@@ -98,6 +98,17 @@ when defined(metrics):
           timestamp = timestamp,
         )
 
+template cacheKeylessVtx(
+    rdb: var RdbInst, rvid: RootedVertexID, vtxBuf: VertexBuf, flags: set[GetVtxFlag]
+) =
+  # Key reads follow a different access pattern so they don't evict vertex
+  # cache entries, except to cache a leaf when `FillCache` is set
+  if (
+    GetVtxFlag.FillCache in flags and
+    vtxBuf.data().deblobifyType(VertexRef).expect("valid data in db") in Leaves
+  ) or rdb.rdVtxLru.len < rdb.rdVtxLru.capacity:
+    rdb.rdVtxLru.put(rvid, vtxBuf)
+
 # ------------------------------------------------------------------------------
 # Public functions
 # ------------------------------------------------------------------------------
@@ -164,10 +175,8 @@ proc getKey*(
       (GetVtxFlag.PeekCache notin flags or rdb.rdKeyLru.len < rdb.rdKeyLru.capacity):
     rdb.rdKeyLru.put(rvid, res.value())
 
-  if res.isNone() and rdb.rdVtxLru.len < rdb.rdVtxLru.capacity:
-    # Don't invalidate vertex cache entries because of key reads - the latter
-    # follow a different access pattern!
-    rdb.rdVtxLru.put(rvid, vtxBuf)
+  if res.isNone():
+    rdb.cacheKeylessVtx(rvid, vtxBuf, flags)
 
   let vtx =
     if res.isNone():
@@ -215,9 +224,8 @@ proc getKeys*(
       block:
         var leafVtx: VertexRef
         rdb.rdVtxLru.withPeek(rvid, cached):
-          let vtx = cached.data().deblobify(VertexRef).expect("valid data in db")
-          if vtx.vType in Leaves:
-            leafVtx = vtx
+          if cached.data().deblobifyType(VertexRef).expect("valid data in db") in Leaves:
+            leafVtx = cached.data().deblobify(VertexRef).expect("valid data in db")
 
         if not leafVtx.isNil:
           keyvtxs[i] = (VOID_HASH_KEY, leafVtx)
@@ -281,8 +289,8 @@ proc getKeys*(
         (GetVtxFlag.PeekCache notin flags or rdb.rdKeyLru.len < rdb.rdKeyLru.capacity):
       rdb.rdKeyLru.put(rvid, res.value())
 
-    if res.isNone() and rdb.rdVtxLru.len < rdb.rdVtxLru.capacity:
-      rdb.rdVtxLru.put(rvid, vtxBufs[j])
+    if res.isNone():
+      rdb.cacheKeylessVtx(rvid, vtxBufs[j], flags)
 
     keyvtxs[i] =
       if res.isSome():

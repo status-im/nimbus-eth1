@@ -53,6 +53,10 @@ template validateVersion(com, timestamp, payloadVersion, apiVersion, payload) =
     if not com.isCancunOrLater(timestamp) or com.isPragueOrLater(timestamp):
       raise unsupportedFork("newPayloadV3 expect payload timestamp fall within Cancun")
 
+  elif com.isCancunOrLater(timestamp):
+    raise unsupportedFork("newPayload" & $apiVersion &
+      " expect payload timestamp before Cancun")
+
   if com.isAmsterdamOrLater(timestamp):
     # TODO: probably blockAccessList field should be a seq[byte] instead of Opt[seq[byte]]
     if payload.blockAccessList.isNone:

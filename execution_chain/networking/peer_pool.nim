@@ -151,8 +151,9 @@ proc addPeer*(pool: PeerPoolRef, peer: PeerRef): bool {.gcsafe.} =
 
 proc removePeer*(pool: PeerPoolRef, peer: PeerRef) {.gcsafe.} =
   ## Drop a peer that is no longer connected. Tolerates peers that were never
-  ## added: the remote may have disconnected first, racing our own teardown.
-  if peer.remote.isNil or peer.remote notin pool.connectedNodes:
+  ## added: the remote may have disconnected first, racing our own teardown, or
+  ## a second connection with the same node id may have failed before pooling.
+  if peer.remote.isNil or pool.connectedNodes.getOrDefault(peer.remote) != peer:
     return
 
   pool.connectedNodes.del(peer.remote)

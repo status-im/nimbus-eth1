@@ -133,11 +133,23 @@ proc installPortalHistoryApiHandlers*(rpcServer: RpcServer, n: HistoryNetwork) =
     ): bool {.raises: [RpcResponseError, ValueError].} =
       let
         contentKeyByteList = ContentKeyByteList.init(hexToSeqByte(contentKeyBytes))
-        offerValueBytes = hexToSeqByte(contentValueBytes)
-        contentId = n.portalProtocol.toContentId(contentKeyByteList).valueOr:
+        contentKey = decode(contentKeyByteList).valueOr:
           raise invalidContentKeyError()
+        offerValueBytes = hexToSeqByte(contentValueBytes)
 
-      n.portalProtocol.storeContent(contentKeyByteList, contentId, offerValueBytes)
+      # Local content is expected to decode, see `getContent`
+      let decoded =
+        case contentKey.contentType
+        of blockBody:
+          decodeRlp(offerValueBytes, BlockBody).isOk()
+        of receipts:
+          decodeRlp(offerValueBytes, StoredReceipts).isOk()
+      if not decoded:
+        raise invalidContentValueError()
+
+      n.portalProtocol.storeContent(
+        contentKeyByteList, contentKey.toContentId(), offerValueBytes
+      )
 
     proc portal_historyLocalContent(
         contentKeyBytes: string

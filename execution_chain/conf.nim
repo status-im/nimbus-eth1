@@ -57,6 +57,7 @@ const
   defaultOptimisticStatePrefetch* = false
   defaultBalStatePrefetch* = false
   defaultBalStatePrefetchWorkers* = 0
+  defaultBalStatePrefetchWarmWrites* = true
   maxBalStatePrefetchWorkers* = 64
   defaultBalParallelExecution* = false
   defaultBalPruning* = true
@@ -425,6 +426,13 @@ type
         "prefetching thread pool (0 = twice the number of taskpool threads, " &
         "at most 64)"
       name: "debug-bal-state-prefetch-workers".}: int
+
+    balStatePrefetchWarmWrites* {.
+      hidden
+      defaultValue: defaultBalStatePrefetchWarmWrites
+      desc: "Warm the trie paths that a block writes to in a second pass " &
+        "of the block access list state prefetch"
+      name: "debug-bal-state-prefetch-warm-writes".}: bool
 
     balParallelExecutionFlag* {.
       hidden

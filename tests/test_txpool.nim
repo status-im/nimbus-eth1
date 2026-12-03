@@ -1256,6 +1256,18 @@ suite "TxPool test suite":
     xp.checkAddTx(ptxInvalid)
     xp.checkImportBlock(0, 1)
 
+  test "tx whose sender cannot pay for it is rejected":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      # `initEnv` funds accounts 0 ..< 30 only
+      unfunded = TxSender.new(initParams(), 31)
+      tc = BaseTx(txType: Opt.some(TxLegacy), gasLimit: 75000)
+
+    xp.checkAddTx(unfunded.makeTx(tc, unfunded.getAccount(30), 0), txErrorTxInvalid)
+    xp.checkAddTx(mx.makeTx(tc, mx.getAccount(0), 0))
+
 suite "TxPool BAL post-Amsterdam":
   # Regression test for PR #4148: tx_packer left an outer beginCallFrame in
   # vmExecGrabItem with no matching commit/rollback, so per-tx BAL changes
@@ -1378,6 +1390,48 @@ suite "TxPool EIP-7934 block RLP size limit":
     check ic.isOk
     if ic.isErr:
       debugEcho "IMPORT BLOCK: ", ic.error.msg
+
+  test "size-bound build of typed txs fits the cap":
+    let
+      params = initParams()
+      sender = TxSender.new(params, 30)
+    initState(sender, params, Osaka)
+    # Own Osaka env rather than the suite's: at 10 gas per zero calldata byte,
+    # about 84M gas of calldata reaches the cap
+    params.genesis.gasLimit = 200_000_000
+    let
+      env = initEnv(sender, params)
+      xp = env.xp
+      mx = env.sender
+
+    xp.prevRandao = prevRandao
+    xp.feeRecipient = feeRecipient
+    xp.timestamp = EthTime.now()
+
+    # Big txs are packed first (higher tip), small ones fill up the rest
+    var big = BaseTx(
+      recipient: Opt.some(recipient214),
+      gasLimit: 2_000_000,
+      txType: Opt.some(TxEip1559),
+      gasTip: 10.gwei,
+      gasFee: 40.gwei)
+    big.payload = newSeq[byte](130_048)
+    let small = BaseTx(
+      recipient: Opt.some(recipient214),
+      gasLimit: 21_000,
+      txType: Opt.some(TxEip1559),
+      gasTip: 1.gwei,
+      gasFee: 40.gwei)
+
+    for acc in 0 ..< 16:
+      for nonce in 0'u64 ..< 4'u64:
+        xp.checkAddTx(mx.makeTx(big, mx.getAccount(acc), nonce))
+    for acc in 16 ..< 30:
+      for nonce in 0'u64 ..< 40'u64:
+        xp.checkAddTx(mx.makeTx(small, mx.getAccount(acc), nonce))
+
+    xp.timestamp = xp.timestamp + 1
+    check xp.assembleBlock(xp.chain.latestHash).isOk
 
 suite "TxPool payload rebuild consistency":
   # Regression: forkchoiceUpdated rebuilds the payload for the same slot

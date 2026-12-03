@@ -416,8 +416,7 @@ proc delayPayloadImport*(
       number = blk.header.number,
       hash = blockHash.short,
       parent = blk.header.parentHash.short,
-      head = ben.chain.latestNumber,
-      distance = int64(blk.header.number) - int64(ben.chain.latestNumber)
+      head = ben.chain.latestNumber
     return PayloadStatus(status: PayloadExecutionStatus.syncing)
 
 func latestFork*(ben: BeaconEngineRef): HardFork =
