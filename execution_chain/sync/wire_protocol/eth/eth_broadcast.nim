@@ -65,6 +65,10 @@ declareHistogram nec_txgossip_fetch_seconds,
   buckets = [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0]
 declareGauge nec_txgossip_active_fetches,
   "Peers with a running pooled transactions fetch"
+declareHistogram nec_txgossip_seen_peers_at_broadcast,
+  "Peers recorded as having a transaction when it is broadcast. Peers " &
+  "missing from a full list may get the transaction back",
+  buckets = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0]
 
 const
   maxOperationQuota = 1000000
@@ -92,9 +96,14 @@ const
     ## Recently rejected transactions that are remembered.
   REJECTED_TX_TTL = chronos.minutes(5)
     ## How long a rejected transaction is not imported or fetched again.
+  MAX_SEEN_TRANSACTIONS* = 131072
+    ## Entries of `seenTransactions`, the oldest are evicted beyond.
+  MAX_SEEN_PEERS* = 32
+    ## Peers recorded per `seenTransactions` entry.
 
 func toSeconds(d: chronos.Duration): float64 =
   d.nanoseconds.float64 / 1_000_000_000.0
+
 
 template awaitQuota(bcParam: EthWireRef, costParam: float, protocolIdParam: string) =
   let
@@ -149,7 +158,7 @@ iterator peers69OrLater(wire: EthWireRef, random: bool = false): Peer =
 
 func addSeenPeer(peers: var seq[NodeId], peerId: NodeId) =
   ## Register `peerId` as an announcer, keeping the list duplicate free.
-  if peerId notin peers:
+  if peers.len < MAX_SEEN_PEERS and peerId notin peers:
     peers.add peerId
 
 func delSeenPeer(peers: var seq[NodeId], peerId: NodeId) =
@@ -158,12 +167,12 @@ func delSeenPeer(peers: var seq[NodeId], peerId: NodeId) =
     peers.del(i) # order is irrelevant here, so the O(1) swap-remove is fine
 
 proc markSeen(wire: EthWireRef, txHash: Hash32, peerId: NodeId) =
-  wire.seenTransactions.withValue(txHash, seen):
-    seen[].lastSeen = getTime()
+  let seen = wire.seenTransactions.peek(txHash)
+  if seen.isSome():
     seen[].peers.addSeenPeer(peerId)
-  do:
-    wire.seenTransactions[txHash] =
-      SeenObject(lastSeen: getTime(), peers: @[peerId])
+  else:
+    wire.seenTransactions.put(txHash,
+      SeenObject(firstSeen: getTime(), peers: @[peerId]))
 
 proc updateSeenMetric(wire: EthWireRef) =
   nec_txgossip_seen_transactions.set(wire.seenTransactions.len.int64)
@@ -343,7 +352,8 @@ proc refetchFromAlternate*(wire: EthWireRef, failedId: NodeId,
     let h = packet.txHashes[i]
     if h in wire.txPool:
       continue
-    wire.seenTransactions.withValue(h, seen):
+    let seen = wire.seenTransactions.peek(h)
+    if seen.isSome():
       seen[].peers.delSeenPeer(failedId)
       for id in seen[].peers:
         candidates.incl(id)
@@ -640,20 +650,19 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
     if wire.recentlyRejected(h):
       inc rejected
       continue
-    wire.seenTransactions.withValue(h, seen):
-      seen[].lastSeen = nowTime
+    let seen = wire.seenTransactions.peek(h)
+    if seen.isSome():
       seen[].peers.addSeenPeer(peerId)
       continue
-    do:
-      if novelHashes.len >= room:
-        # Not recorded as seen, so a later announcement can still fetch it.
-        inc overCap
-        continue
-      wire.seenTransactions[h] =
-        SeenObject(lastSeen: nowTime, peers: @[peerId])
-      novelTypes.add packet.txTypes[i]
-      novelSizes.add packet.txSizes[i]
-      novelHashes.add h
+    if novelHashes.len >= room:
+      # Not recorded as seen, so a later announcement can still fetch it.
+      inc overCap
+      continue
+    wire.seenTransactions.put(h,
+      SeenObject(firstSeen: nowTime, peers: @[peerId]))
+    novelTypes.add packet.txTypes[i]
+    novelSizes.add packet.txSizes[i]
+    novelHashes.add h
 
   wire.updateSeenMetric()
   if rejected > 0:
@@ -681,7 +690,7 @@ proc cleanupSeenTransactions*(wire: EthWireRef) {.async: (raises: [CancelledErro
   var expireds: seq[Hash32]
   let now = getTime()
   for key, seen in wire.seenTransactions:
-    if now - seen.lastSeen > POOLED_STORAGE_TIME_LIMIT:
+    if now - seen.firstSeen > POOLED_STORAGE_TIME_LIMIT:
       expireds.add key
 
   # Deletion iterates over `expireds` (a seq), so awaiting here is safe even if
@@ -711,6 +720,9 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
     let item = wire.txPool.getItem(txHash).valueOr:
       continue
     items.add item
+    let seen = wire.seenTransactions.peek(txHash)
+    nec_txgossip_seen_peers_at_broadcast.observe(
+      if seen.isSome(): seen[].peers.len.int64 else: 0'i64)
 
   if items.len == 0:
     return
@@ -737,9 +749,9 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
       annHashes: seq[Hash32]
 
     for item in items:
-      wire.seenTransactions.withValue(item.id, seen):
-        if peer.id in seen[].peers:
-          continue
+      let seen = wire.seenTransactions.peek(item.id)
+      if seen.isSome() and peer.id in seen[].peers:
+        continue
       # Blob transactions are never sent in full (0x02), announce-only.
       # Cap the full-tx message size; overflow degrades to announcement.
       let txSize = getEncodedLength(item.tx)
@@ -862,6 +874,7 @@ proc tickerLoop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
       res = await race(wire.cleanupTimer, wire.brUpdateTimer)
 
     if res == wire.cleanupTimer:
+
       await wire.cleanupSeenTransactions()
 
     if res == wire.brUpdateTimer:

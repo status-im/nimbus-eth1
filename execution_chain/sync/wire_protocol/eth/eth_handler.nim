@@ -40,6 +40,7 @@ proc new*(_: type EthWireRef,
     node  : node,
     quota : setupTokenBucket(),
     rejectedTxs: LruCache[Hash32, Moment].init(MAX_REJECTED_TXS),
+    seenTransactions: LruCache[Hash32, SeenObject].init(MAX_SEEN_TRANSACTIONS),
     pendingTxGossip: newAsyncQueue[Hash32](maxsize = PENDING_TX_GOSSIP_MAX),
   )
   wire.tickerHeartbeat = tickerLoop(wire)

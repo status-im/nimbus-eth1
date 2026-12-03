@@ -118,13 +118,14 @@ type
     accessLists*: seq[RawBlockAccessList]
 
   SeenObject* = ref object
-    lastSeen*: Time
+    firstSeen*: Time
+      ## Not refreshed when seen again, so an entry expires at a fixed time.
     peers*: seq[NodeId]
-      ## Announcers of this hash. Bounded by `--max-peers` and holding one or
-      ## two entries in the common case, so a linear scan beats hashing. It is
-      ## deliberately not a `HashSet`: there is one of these per tracked hash,
-      ## and an `initHashSet[NodeId]()` allocates 128 slots of 40 bytes to hold
-      ## a single 32-byte id - 5KiB per announced transaction.
+      ## Announcers of this hash, at most `MAX_SEEN_PEERS`, so a linear scan
+      ## beats hashing. It is deliberately not a `HashSet`: there is one of
+      ## these per tracked hash, and an `initHashSet[NodeId]()` allocates 128
+      ## slots of 40 bytes to hold a single 32-byte id - 5KiB per announced
+      ## transaction.
 
   PeerFetchRef* = ref object
     ## Pooled transactions fetch of one peer, one request at a time.
@@ -137,7 +138,9 @@ type
     txPool*: TxPoolRef
     node*  : EthereumNode
     quota* : TokenBucket
-    seenTransactions*: Table[Hash32, SeenObject]
+    seenTransactions*: LruCache[Hash32, SeenObject]
+      ## Entries are only read with `peek`, so the first one to be evicted is
+      ## the oldest.
     tickerHeartbeat*: Future[void].Raising([CancelledError])
     gossipEnabled*: bool
     cleanupTimer*: Future[void].Raising([CancelledError])

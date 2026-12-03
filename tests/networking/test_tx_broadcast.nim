@@ -169,7 +169,7 @@ suite "Tx broadcast":
         await env1.wire.handleTxHashesBroadcast(packet, peer)
 
       check txHash in env1.wire.seenTransactions
-      check env1.wire.seenTransactions[txHash].peers == @[peer.id]
+      check env1.wire.seenTransactions.peek(txHash).get().peers == @[peer.id]
 
       await env2.close()
       await env1.close()
@@ -325,8 +325,8 @@ suite "Tx broadcast":
       # Populate with expired entries so the cleanup scan/deletion does work.
       let expiredAt = getTime() - initDuration(minutes = 25)
       for i in 0 ..< 32:
-        env.wire.seenTransactions[mkHash(i)] =
-          SeenObject(lastSeen: expiredAt, peers: @[])
+        env.wire.seenTransactions.put(mkHash(i),
+          SeenObject(firstSeen: expiredAt, peers: @[]))
 
       # Make tickerLoop take its cleanup branch promptly: a short (but not-yet-
       # finished) cleanupTimer is kept and fires quickly; a long brUpdateTimer
@@ -340,8 +340,8 @@ suite "Tx broadcast":
       proc mutator() {.async: (raises: [CancelledError]).} =
         for i in 0 ..< 40:
           await sleepAsync(chronos.milliseconds(5))
-          env.wire.seenTransactions[mkHash(1000 + i)] =
-            SeenObject(lastSeen: getTime(), peers: @[])
+          env.wire.seenTransactions.put(mkHash(1000 + i),
+            SeenObject(firstSeen: getTime(), peers: @[]))
 
       let
         mutatorFut = mutator()
@@ -491,7 +491,7 @@ suite "Tx propagation":
       # With a single peer the sqrt subset is that peer: full 0x02 send.
       check await env2.waitForPooled(txHash)
       check txHash in env1.wire.seenTransactions
-      check peer.id in env1.wire.seenTransactions[txHash].peers
+      check peer.id in env1.wire.seenTransactions.peek(txHash).get().peers
 
       await env2.close()
       await env1.close()
@@ -514,7 +514,7 @@ suite "Tx propagation":
         TransactionsPacket(transactions: @[known.tx, fresh]), peer)
       check:
         # Not sent back to the peer it came from.
-        peer.id in env1.wire.seenTransactions[knownHash].peers
+        peer.id in env1.wire.seenTransactions.peek(knownHash).get().peers
         fresh.computeRlpHash in env1.txPool
 
       await env2.close()
@@ -826,8 +826,8 @@ suite "Tx propagation":
       # are both recorded as announcers of the hash.
       let failedId = default(NodeId) # peer A, no longer connected
       let announcers = @[failedId, peerB.id]
-      env1.wire.seenTransactions[txHash] =
-        SeenObject(lastSeen: getTime(), peers: announcers)
+      env1.wire.seenTransactions.put(txHash,
+        SeenObject(firstSeen: getTime(), peers: announcers))
 
       # The carried metadata is peer A's and may be the very lie that made
       # the first fetch fail (hive: A announces the sidecar-less size).
@@ -928,7 +928,7 @@ suite "Tx propagation":
       await env1.wire.handleTransactionsBroadcast(packet, peer)
 
       check await env1.waitForPooled(txHash)
-      check peer.id in env1.wire.seenTransactions[txHash].peers
+      check peer.id in env1.wire.seenTransactions.peek(txHash).get().peers
 
       # Wait past the flush debounce: env1 must not gossip the tx back,
       # so env2 (which never really had it) must not receive it.
@@ -995,6 +995,76 @@ suite "Tx propagation":
 
     waitFor runTest()
 
+proc announcementOf(h: Hash32): NewPooledTransactionHashesPacket =
+  NewPooledTransactionHashesPacket(
+    txTypes: @[2'u8], txSizes: @[100'u64], txHashes: @[h])
+
+proc fakePeer(wire: EthWireRef, i: int): Peer =
+  ## Enough of a peer for the announcement handler. Its fetch is marked as
+  ## running, so none is started.
+  let peer = Peer(remote: Node(id: i.u256))
+  wire.peerFetches[peer.id] = PeerFetchRef(
+    pending: NewPooledTransactionHashesPacket(),
+    loop: Future[void].Raising([CancelledError]).init("fake fetch"))
+  peer
+
+suite "Seen transactions bounds":
+
+  test "seen transactions beyond the table size evict the oldest":
+    proc runTest() {.async.} =
+      let env = newBroadcastTestEnv()
+      env.wire.seenTransactions = LruCache[Hash32, SeenObject].init(4)
+
+      let peer = env.wire.fakePeer(1)
+      for n in 0 ..< 4:
+        await env.wire.handleTxHashesBroadcast(
+          announcementOf(keccak256([byte n])), peer)
+      # Announced again, which does not make it newer.
+      await env.wire.handleTxHashesBroadcast(
+        announcementOf(keccak256([byte 0])), env.wire.fakePeer(2))
+      await env.wire.handleTxHashesBroadcast(
+        announcementOf(keccak256([byte 4])), peer)
+
+      check:
+        env.wire.seenTransactions.len == 4
+        keccak256([byte 0]) notin env.wire.seenTransactions
+        keccak256([byte 1]) in env.wire.seenTransactions
+        keccak256([byte 4]) in env.wire.seenTransactions
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "announcing a seen transaction again does not extend its lifetime":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        h = keccak256([byte 1])
+      env.wire.seenTransactions.put(h, SeenObject(
+        firstSeen: getTime() - initDuration(minutes = 21), peers: @[]))
+
+      await env.wire.handleTxHashesBroadcast(announcementOf(h), env.wire.fakePeer(1))
+      check h in env.wire.seenTransactions
+
+      await env.wire.cleanupSeenTransactions()
+      check h notin env.wire.seenTransactions
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "a seen transaction records a limited number of peers":
+    proc runTest() {.async.} =
+      let env = newBroadcastTestEnv()
+
+      let h = keccak256([byte 1])
+      for i in 1 .. MAX_SEEN_PEERS + 4:
+        await env.wire.handleTxHashesBroadcast(announcementOf(h), env.wire.fakePeer(i))
+      check env.wire.seenTransactions.peek(h).get().peers.len == MAX_SEEN_PEERS
+
+      await env.close()
+
+    waitFor runTest()
 type
   StallProxy = ref object
     server: StreamServer
