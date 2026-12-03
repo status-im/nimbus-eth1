@@ -126,15 +126,12 @@ template getCode*(c: Computation, address: Address): CodeBytesRef =
   c.vmState.readOnlyLedger.getCode(address)
 
 template setTransientStorage*(c: Computation, slot, val: UInt256) =
-  c.transientStorage.setStorage(c.msg.currentTarget, slot, val)
+  c.vmState.transientStorage.setStorage(
+    c.msg.currentTarget, c.transientAddressHash, slot, val, c.transientSnapshot)
 
-func getTransientStorage*(c: Computation, slot: UInt256): UInt256 =
-  var cpt = c
-  while cpt != nil:
-    let (ok, res) = cpt.transientStorage.getStorage(c.msg.currentTarget, slot)
-    if ok:
-      return res
-    cpt = cpt.parent
+template getTransientStorage*(c: Computation, slot: UInt256): UInt256 =
+  c.vmState.transientStorage.getStorage(
+    c.msg.currentTarget, c.transientAddressHash, slot)
 
 func setCode*(c: Computation, code = CodeBytesRef(nil)) =
   # If we call setCode when c.stack already set to something,
@@ -178,6 +175,7 @@ proc beginSavePoint*(c: Computation) =
   if c.balTrackerEnabled:
     c.vmState.balTracker.beginCallFrame()
   c.savePoint = c.vmState.ledger.beginSavePoint()
+  c.transientSnapshot = c.vmState.transientStorage.snapshot()
 
 proc commit*(c: Computation) =
   if c.balTrackerEnabled:
@@ -201,10 +199,15 @@ proc dispose*(c: Computation) =
   c.memory.dispose()
   c.msg.clearData()
 
+  assert c.transientAddressHash.isHashOf(c.msg.currentTarget)
+  if c.msg.depth == 0:
+    c.vmState.transientStorage.dispose()
+
 proc rollback*(c: Computation) =
   if c.balTrackerEnabled:
     c.vmState.balTracker.rollbackCallFrame()
   c.vmState.ledger.rollback(c.savePoint)
+  c.vmState.transientStorage.revert(c.transientSnapshot)
   c.savePoint = nil
 
 func setError*(c: Computation, msg: sink string, burnsGas = false) =
@@ -369,7 +372,6 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
 
 func merge*(c, child: Computation) =
   c.logEntries.mergeAndReset(child.logEntries)
-  c.transientStorage.mergeAndReset(child.transientStorage)
   c.gasMeter.refundGas(child.gasMeter.refundCounter)
 
 # some refundCounter operations still relying
