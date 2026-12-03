@@ -62,6 +62,11 @@ suite "Historical Hashes Accumulator":
       let header = Header(number: chainConfig.mergeNetsplitBlock)
       check verifyProof(accumulator, header, proof) == false
 
+      # Block number past the last epoch of the accumulator must fail
+      let headerPastLastEpoch =
+        Header(number: accumulator.historicalEpochs.len().uint64 * EPOCH_SIZE)
+      check verifyProof(accumulator, headerPastLastEpoch, proof) == false
+
       # Test altered block headers by altering the difficulty
       for i in headersToTest:
         let proof = buildProof(headers[i], epochRecords)
