@@ -99,7 +99,7 @@ template targetLen(i: int): int =
   if i < 8:
     16
   elif i < 32768:
-    65536
+    i * 2
   else:
     (i * 3) div 2
 
