@@ -40,6 +40,7 @@ type
     ## must have minimum distance `spDistMin1`. If any, the last two
     ## splines have maximum distance `spDistMax2`.
     spline: seq[(Moment,float)] # (x,y) pairs, interpreted as splines
+    waitUntil: Opt[float]       # minimum fill before display
     spDistMin1: Duration        # min distance between first couple of splines
     spDistMax2: Duration        # maximum distance between last splines couple
 
@@ -53,6 +54,9 @@ const
     ## Maximum spline distance for linear ETA interpolation for other than the
     ## first two splines.
 
+  EtaWaitDisplayThreshold = 0.001
+    ## Start displaying after that threshold has been reached.
+
   # --------------
 
   TwoHundredYears* = chronos.days(365 * 200 + 48)
@@ -62,21 +66,30 @@ const
 # Public ETA calculator API
 # ------------------------------------------------------------------------------
 
-proc init*(data: var EtaSpline, spDistMin1, spDistMax2: Duration) =
-  ## Clear ETA data collector. The argument `spDistMin1` sets the required
-  ## minimum distance beteeen the first couple of splines, the argument
-  ## `spDistMax2` set the required maximum distance beteeen the last couple
-  ## of splines.
+proc init*(
+    data: var EtaSpline;
+    waitUntil: float;
+    spDistMin1, spDistMax2: Duration;
+) =
+  ## Clear ETA data collector.
+  ##
+  ## The argument `waitUntil` sets a trigger to enable display not before
+  ## the `y` argument in `apply()` reaches `waitUntil` for the first time.
+  ##
+  ## The argument `spDistMin1` sets the required minimum distance beteeen
+  ## the first couple of splines, the argument`spDistMax2` set the required
+  ## maximum distance beteeen the last couple of splines.
   ##
   ## Required: 0 < `spDistMin1` <= `spDistMax2` (assertion enforced)
   data.spline.setLen(0)
   doAssert ZeroDuration < spDistMin1
   doAssert spDistMin1 <= spDistMax2
+  data.waitUntil = Opt.some(waitUntil)
   data.spDistMin1 = spDistMin1
   data.spDistMax2 = spDistMax2
 
-proc init*(data: var EtaSpline) =
-  data.init(EtaSplineDistMin1Default, EtaSplineDistMax2Default)
+proc init*(data: var EtaSpline, waitUntil = EtaWaitDisplayThreshold) =
+  data.init(waitUntil, EtaSplineDistMin1Default, EtaSplineDistMax2Default)
 
 proc apply*(data: var EtaSpline, y: float) =
   ## Add value between `0.0 .. 1.0` to ETA data collector.
@@ -85,6 +98,8 @@ proc apply*(data: var EtaSpline, y: float) =
   of 0:
     if y <= 1.0:
       data.spline.add (x,y)
+    else:
+      return
   of 1:
      if data.spDistMin1 < x - data.spline[0][0]:
        # (x,y) has minimum distance from the first spline. so add it
@@ -102,6 +117,11 @@ proc apply*(data: var EtaSpline, y: float) =
   else:
     raiseAssert "No more than 3 splines"
 
+  # Check whether display waiting state should be resolved
+  if data.waitUntil.isSome() and
+     data.waitUntil.unsafeGet() <= y:
+    data.waitUntil = Opt.none(float)
+
 func eta*(data: EtaSpline): Opt[Duration] =
   ## Read out current ETA from data collector
   if data.spline.len < 2:
@@ -110,6 +130,10 @@ func eta*(data: EtaSpline): Opt[Duration] =
   let y1 = data.spline[^1][1]                       # expect factor 0.0..1.0
   if 1.0 <= y1:                                     # beyond target already
     return ok(nanoseconds 0)
+
+  # Suppress current display if it is early (often shown spikes)
+  if data.waitUntil.isSome():
+    return err()
 
   let
     deltaX = (data.spline[^1][0] - data.spline[0][0]).nanoseconds

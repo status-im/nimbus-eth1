@@ -212,6 +212,9 @@ const
     ## Similar to `nFetchAccountSnapErrThreshold` but for the later part
     ## when errors occur while cached data packets are processed.
 
+  fetchAccountEtaDisplayThreshold* = 0.01
+    ## Start displaying after that threshold factor has been downloaded.
+
   # -----------
 
   fetchStorageBatchMax* = 2 * 1024
