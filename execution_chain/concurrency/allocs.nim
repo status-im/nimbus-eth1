@@ -10,7 +10,7 @@
 
 {.push raises: [], gcsafe.}
 
-from system/ansi_c import c_malloc, c_calloc, c_realloc, c_free
+from system/ansi_c import c_malloc, c_realloc, c_free
 
 proc cCreateU*(T: typedesc): ptr T {.inline.} =
   let p = c_malloc(csize_t(sizeof(T)))
@@ -18,26 +18,19 @@ proc cCreateU*(T: typedesc): ptr T {.inline.} =
   cast[ptr T](p)
 
 proc cCreate*(T: typedesc): ptr T {.inline.} =
-  let p = c_calloc(1, csize_t(sizeof(T)))
-  doAssert not p.isNil(), "out of memory"
-  cast[ptr T](p)
+  let p = cCreateU(T)
+  zeroMem(p, sizeof(T))
+  p
 
 proc cCreateArrayU*(T: typedesc, size: Positive): ptr UncheckedArray[T] {.inline.} =
   let p = c_malloc(csize_t(size * sizeof(T)))
   doAssert not p.isNil(), "out of memory"
   cast[ptr UncheckedArray[T]](p)
 
-const callocMinBytes = 128 * 1024
-
 proc cCreateArray*(T: typedesc, size: Positive): ptr UncheckedArray[T] {.inline.} =
-  if size * sizeof(T) < callocMinBytes:
-    let p = cCreateArrayU(T, size)
-    zeroMem(p, size * sizeof(T))
-    p
-  else:
-    let p = c_calloc(csize_t(size), csize_t(sizeof(T)))
-    doAssert not p.isNil(), "out of memory"
-    cast[ptr UncheckedArray[T]](p)
+  let p = cCreateArrayU(T, size)
+  zeroMem(p, size * sizeof(T))
+  p
 
 when defined(windows):
   proc c_aligned_malloc(
