@@ -374,6 +374,13 @@ type
       desc: "Skip checking that the genesis block matches the selected network"
       name: "debug-rewrite-datadir-id".}: bool
 
+    migrateCode* {.
+      hidden
+      defaultValue: true
+      desc: "Rewrite legacy contract code records at startup so that they " &
+        "include the jump destination bitmap"
+      name: "debug-migrate-code".}: bool
+
     aristoDbMaxSnapshots* {.
       hidden
       defaultValue: defaultMaxSnapshots
