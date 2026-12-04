@@ -77,6 +77,7 @@ type
     protected* : Opt[bool]
     secretKey* : Opt[seq[byte]]
     maxPriorityFeePerGas*: Opt[UInt256]
+    maxFee*              : Opt[UInt256]
     maxFeePerGas*        : Opt[UInt256]
     maxFeePerBlobGas*    : Opt[UInt256]
     blobVersionedHashes* : Opt[seq[Hash32]]

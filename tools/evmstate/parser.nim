@@ -51,6 +51,7 @@ type
     value*   : seq[UInt256]
     data*    : seq[seq[byte]]
 
+    maxFee*              : Opt[UInt256]
     maxFeePerGas*        : Opt[UInt256]
     accessLists*         : Opt[seq[AccessList]]
     maxPriorityFeePerGas*: Opt[UInt256]
