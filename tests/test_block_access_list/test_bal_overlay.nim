@@ -24,7 +24,7 @@ proc ledgerWithOverlay(
 ): LedgerRef =
   ## A fresh ledger over `coreDb`'s base frame with the BAL overlay at `balIndex`.
   result = LedgerRef.init(coreDb.baseTxFrame())
-  result.balOverlay = Opt.some(BlockAccessListOverlay.init(bal[].addr, balIndex))
+  result.balOverlay = Opt.some(BlockAccessListOverlay.init(bal[].addr, nil, balIndex))
 
 suite "Block access list overlay":
   let
@@ -74,14 +74,14 @@ suite "Block access list overlay":
 
   test "Overlay account lookup returns the last write below the index":
     block:
-      var overlay = BlockAccessListOverlay.init(bal[].addr, 1)
+      var overlay = BlockAccessListOverlay.init(bal[].addr, nil, 1)
       check:
         not overlay.hasAccount(address1)
         overlay.getAccount(address3) == default(OverlayAccount)
         overlay.getAccount(address2).balance == Opt.some(100.u256)
 
     block:
-      var overlay = BlockAccessListOverlay.init(bal[].addr, 2)
+      var overlay = BlockAccessListOverlay.init(bal[].addr, nil, 2)
       let acc = overlay.getAccount(address1)
       check:
         acc.balance == Opt.some(11.u256)
@@ -89,7 +89,7 @@ suite "Block access list overlay":
         acc.code.isNone()
 
     block:
-      var overlay = BlockAccessListOverlay.init(bal[].addr, 4)
+      var overlay = BlockAccessListOverlay.init(bal[].addr, nil, 4)
       let acc = overlay.getAccount(address1)
       check:
         acc.balance == Opt.some(33.u256)
@@ -98,10 +98,10 @@ suite "Block access list overlay":
 
   test "Overlay storage lookup returns the last write below the index":
     var
-      overlay1 = BlockAccessListOverlay.init(bal[].addr, 1)
-      overlay2 = BlockAccessListOverlay.init(bal[].addr, 2)
-      overlay3 = BlockAccessListOverlay.init(bal[].addr, 3)
-      overlay4 = BlockAccessListOverlay.init(bal[].addr, 4)
+      overlay1 = BlockAccessListOverlay.init(bal[].addr, nil, 1)
+      overlay2 = BlockAccessListOverlay.init(bal[].addr, nil, 2)
+      overlay3 = BlockAccessListOverlay.init(bal[].addr, nil, 3)
+      overlay4 = BlockAccessListOverlay.init(bal[].addr, nil, 4)
 
     check:
       overlay1.getStorage(address1, slot1).isNone()
