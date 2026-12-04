@@ -710,6 +710,44 @@ suite "Tx propagation":
 
     waitFor runTest()
 
+  test "transactions already in the pool are not queued":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # Keep queued packets in the queue.
+      for fut in env1.wire.actionHeartbeat:
+        await fut.cancelAndWait()
+
+      let
+        known = env1.makeSignedTx(0)
+        knownHash = known.tx.computeRlpHash
+        fresh = env1.makeSignedTx(1).tx
+      check env1.txPool.addTx(known).isOk
+
+      let onlyKnown = TransactionsPacket(transactions: @[known.tx])
+      await env1.wire.handleTransactionsBroadcast(
+        onlyKnown, peer, getEncodedLength(onlyKnown.transactions))
+      check:
+        env1.wire.actionQueue.len == 0
+        # Not sent back to the peer it came from.
+        peer.id in env1.wire.seenTransactions[knownHash].peers
+
+      let mixed = TransactionsPacket(transactions: @[known.tx, fresh])
+      await env1.wire.handleTransactionsBroadcast(
+        mixed, peer, getEncodedLength(mixed.transactions))
+      check env1.wire.actionQueue.len == 1
+
+      let action = await env1.wire.actionQueue.popFirst()
+      await action()
+      check fresh.computeRlpHash in env1.txPool
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
   test "blob tx propagates via hash announce, never 0x02":
     proc runTest() {.async.} =
       let genesisPath = writeRecentGenesis()

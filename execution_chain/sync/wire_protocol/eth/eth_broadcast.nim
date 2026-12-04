@@ -66,6 +66,8 @@ declareGauge nec_txgossip_queued_actions_peer_max,
 declareCounter nec_txgossip_add_tx_rejected,
   "Transactions received from peers that txPool.addTx rejected",
   labels = ["error"]
+declareCounter nec_txgossip_known_txs_skipped,
+  "Received transactions skipped before import as already in the pool"
 
 const
   maxOperationQuota = 1000000
@@ -251,6 +253,31 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
   trace "Received new transactions",
     number = packet.transactions.len
 
+  # Most transactions arrive from several peers. Skip the ones the pool has
+  # already before queuing anything, recording the sender so the transaction
+  # is not sent back to it.
+  let peerId = peer.id
+  var fresh: seq[(int, Hash32)]
+    ## Index into `packet.transactions` and hash of each transaction not in
+    ## the pool. Indices rather than copies of the transactions.
+  for txIndex, tx in packet.transactions:
+    if tx.txType == TxEip4844:
+      # Disallow blob transaction broadcast
+      debug "Protocol Breach: Peer broadcast blob transaction",
+        remote=peer.remote, clientId=peer.clientId
+      await peer.disconnect(BreachOfProtocol, notifyRemote = true)
+      return
+    let txHash = computeRlpHash(tx)
+    if txHash in wire.txPool:
+      wire.markSeen(txHash, peerId)
+    else:
+      fresh.add (txIndex, txHash)
+
+  if fresh.len < packet.transactions.len:
+    nec_txgossip_known_txs_skipped.inc(packet.transactions.len - fresh.len)
+  if fresh.len == 0:
+    return
+
   if wire.actionQueue.full:
     debug "Action queue full, dropping transaction broadcast",
       number = packet.transactions.len
@@ -258,27 +285,20 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
     return
 
   # Decoded objects plus their variable size parts, which take about as much
-  # as their encoding.
+  # as their encoding. The whole packet stays alive while queued.
   let memory = packet.transactions.len * sizeof(Transaction) + msgSize
   wire.queuedTxBytes += memory
   nec_txgossip_queued_tx_bytes.set(wire.queuedTxBytes.int64)
 
-  wire.reqisterPeerAction(peer.id, "TxPool consume incoming transactions"):
+  wire.reqisterPeerAction(peerId, "TxPool consume incoming transactions"):
     try:
-      for tx in packet.transactions:
-        if tx.txType == TxEip4844:
-          # Disallow blob transaction broadcast
-          debug "Protocol Breach: Peer broadcast blob transaction",
-            remote=peer.remote, clientId=peer.clientId
-          await peer.disconnect(BreachOfProtocol, notifyRemote = true)
-          return
-
+      for (txIndex, txHash) in fresh:
         # Mark the sender before addTx: the pool's onAddedTx callback fires
         # synchronously inside addTx and the sender must already be excluded
         # from the rebroadcast.
-        wire.markSeen(computeRlpHash(tx), peer.id)
+        wire.markSeen(txHash, peerId)
 
-        wire.timedAddTx(tx).isOkOr:
+        wire.timedAddTx(packet.transactions[txIndex]).isOkOr:
           await sleepAsync(ZeroDuration)
           continue
 
