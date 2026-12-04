@@ -560,7 +560,7 @@ proc validateBlock(
     parentTxFrame = cast[uint](parentFrame)
 
   # Validate the header before acquiring the vmState / txFrame
-  c.com.validateHeaderAndKinship(
+  c.com.validateHeaderAndBlock(
     blockHash,
     blk,
     blockAccessList,

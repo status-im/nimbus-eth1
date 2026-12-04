@@ -32,7 +32,7 @@ export
 # ------------------------------------------------------------------------------
 
 # https://eips.ethereum.org/EIPS/eip-7928
-func validateBlockAccessList*(
+func validateBlockAccessList(
     com: CommonRef,
     header: Header,
     blockAccessList: Opt[BlockAccessListRef],
@@ -63,6 +63,11 @@ proc validateHeader*(
 ): Result[void, string] =
   ## Validate that the header is structurally sound: all checks that do not
   ## require block bodies, blobs etc
+  if header.isGenesis:
+    if header.extraData.len > 32:
+      return err("Header.extraData larger than 32 bytes")
+    return ok()
+
   template inDAOExtraRange(blockNumber: BlockNumber): bool =
     # EIP-799
     # Blocks with block numbers in the range [1_920_000, 1_920_009]
@@ -123,37 +128,7 @@ proc validateHeader*(
     if header.requestsHash.isSome:
       return err("Pre-Prague block header must not have requestsHash")
 
-  ? com.validateGasLimitOrBaseFee(header, parentHeader)
-
-  ok()
-
-proc validateBlock*(
-    com: CommonRef,
-    blk: Block,
-    blockAccessList: Opt[BlockAccessListRef],
-    skipPreExecBalCheck: bool,
-    parentHeader: Header,
-): Result[void, string] =
-  ## Validate that the block body conforms to the header: txRoot, withdrawals,
-  ## blob gas, RLP size, and structural consistency. Assumes `validateHeader`
-  ## has already passed.
-  template header(): Header =
-    blk.header
-
-  if header.gasUsed == 0 and 0 < blk.transactions.len:
-    return err("zero gasUsed but transactions present")
-
-  if blk.transactions.calcTxRoot != header.txRoot:
-    return err("Mismatched txRoot")
-
-  ?com.validateWithdrawals(header, blk.withdrawals)
-  ?com.validateEip4844Header(header, parentHeader, blk.transactions)
-
-  if com.isOsakaOrLater(header.timestamp):
-    if rlp.getEncodedLength(blk) > MAX_RLP_BLOCK_SIZE:
-      return err("Post-Osaka block exceeded MAX_RLP_BLOCK_SIZE")
-
-  ?com.validateBlockAccessList(header, blockAccessList, skipPreExecBalCheck)
+  ?com.validateGasLimitOrBaseFee(header, parentHeader)
 
   ok()
 
@@ -202,7 +177,7 @@ proc validateUncles(
     # ensure that the uncle was built off of one of the canonical chain
     # blocks.
     if (uncle.parentHash notin recentAncestorHashes) or
-       (uncle.parentHash == header.parentHash):
+        (uncle.parentHash == header.parentHash):
       return err("Uncle's parent is not an ancestor")
 
     if uncle.number >= header.number:
@@ -218,6 +193,39 @@ proc validateUncles(
 
   if uncles.computeRlpHash() != header.ommersHash:
     return err("Uncles do not match ommersHash")
+
+  ok()
+
+proc validateBlock*(
+    com: CommonRef,
+    blockHash: Hash32,
+    blk: Block,
+    blockAccessList: Opt[BlockAccessListRef],
+    skipPreExecBalCheck: bool,
+    parentHeader: Header,
+    txFrame: CoreDbTxRef,
+): Result[void, string] =
+  ## Validate that the block body conforms to the header: txRoot, withdrawals,
+  ## blob gas, RLP size, and structural consistency. Assumes `validateHeader`
+  ## has already passed.
+  template header(): Header =
+    blk.header
+
+  if header.gasUsed == 0 and 0 < blk.transactions.len:
+    return err("zero gasUsed but transactions present")
+
+  if blk.transactions.calcTxRoot != header.txRoot:
+    return err("Mismatched txRoot")
+
+  ?com.validateUncles(blockHash, header, txFrame, blk.uncles)
+  ?com.validateWithdrawals(header, blk.withdrawals)
+  ?com.validateEip4844Header(header, parentHeader, blk.transactions)
+
+  if com.isOsakaOrLater(header.timestamp):
+    if rlp.getEncodedLength(blk) > MAX_RLP_BLOCK_SIZE:
+      return err("Post-Osaka block exceeded MAX_RLP_BLOCK_SIZE")
+
+  ?com.validateBlockAccessList(header, blockAccessList, skipPreExecBalCheck)
 
   ok()
 
@@ -474,7 +482,7 @@ proc validateTransaction*(
 
   ok()
 
-proc validateHeaderAndKinship*(
+proc validateHeaderAndBlock*(
     com: CommonRef,
     blockHash: Hash32,
     blk: Block,
@@ -483,16 +491,10 @@ proc validateHeaderAndKinship*(
     parent: Header,
     txFrame: CoreDbTxRef,
 ): Result[void, string] =
-  template header: Header = blk.header
-
-  if header.isGenesis:
-    if header.extraData.len > 32:
-      return err("Header.extraData larger than 32 bytes")
-    return ok()
-
-  ?com.validateHeader(header, parent, txFrame)
-  ?com.validateBlock(blk, blockAccessList, skipPreExecBalCheck, parent)
-  ?com.validateUncles(blockHash, header, txFrame, blk.uncles)
+  ?com.validateHeader(blk.header, parent, txFrame)
+  ?com.validateBlock(
+    blockHash, blk, blockAccessList, skipPreExecBalCheck, parent, txFrame
+  )
 
   ok()
 

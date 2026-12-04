@@ -147,7 +147,7 @@ proc persistBlock*(p: var Persister, blk: Block): Result[void, string] =
   #      sanity checks should be performed early in the processing pipeline no
   #      matter their provenance.
   if FullValidation in p.flags:
-    ?com.validateHeaderAndKinship(
+    ?com.validateHeaderAndBlock(
       blockHash,
       blk,
       Opt.none(BlockAccessListRef),
