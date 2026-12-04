@@ -75,9 +75,6 @@ proc validateHeader*(
   if header.extraData.len > 32:
     return err("Header.extraData larger than 32 bytes")
 
-  if header.gasUsed == 0 and header.txRoot != EMPTY_ROOT_HASH:
-    return err("zero gasUsed but transactions present")
-
   if header.gasUsed < 0 or header.gasUsed > header.gasLimit:
     return err("gasUsed should be non negative and smaller or equal gasLimit")
 
