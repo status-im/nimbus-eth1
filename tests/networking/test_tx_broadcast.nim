@@ -1126,3 +1126,122 @@ suite "Stalled peer":
       await env1.close()
 
     waitFor runTest()
+
+proc waitDisconnected(peer: Peer): Future[bool] {.async.} =
+  var tries = 0
+  while peer.connectionState notin {Disconnecting, Disconnected} and
+      tries < 300:
+    await sleepAsync(chronos.milliseconds(10))
+    inc tries
+  peer.connectionState in {Disconnecting, Disconnected}
+
+suite "Tx gossip message limits":
+
+  test "Transactions with too many transactions disconnect the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # At the limit the message is processed: the transactions are marked
+      # as seen, then rejected by the pool.
+      await peer.transactions(newSeq[Transaction](MAX_TXS_BROADCAST))
+      let txHash = computeRlpHash(Transaction())
+      var tries = 0
+      while txHash notin env2.wire.seenTransactions and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check:
+        txHash in env2.wire.seenTransactions
+        peer.connectionState == Connected
+
+      await peer.transactions(newSeq[Transaction](MAX_TXS_BROADCAST + 1))
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "NewPooledTransactionHashes with too many hashes disconnects the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      const n = MAX_TX_HASH_ANNOUNCE + 1
+      var hashes = newSeq[Hash32](n)
+      for i in 0 ..< n:
+        hashes[i] = keccak256([byte(i and 0xff), byte(i shr 8)])
+      await peer.newPooledTransactionHashes(
+        newSeq[byte](n), newSeq[uint64](n), hashes)
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "NewPooledTransactionHashes with differing list lengths disconnects the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      await peer.newPooledTransactionHashes(
+        @[0'u8], @[100'u64, 100], @[keccak256([byte 1])])
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "PooledTransactions with too many transactions disconnects the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      await Responder(peer: peer, reqId: 1).pooledTransactions(
+        newSeq[PooledTransaction](MAX_POOLED_TXS_REQUEST + 1))
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "announced transactions are fetched in requests of limited size":
+    ## The responder serves at most 256 transactions per request, so a
+    ## larger request leaves the rest unfetched.
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # env2 serves the transactions but must not push them itself.
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let packet = NewPooledTransactionHashesPacket()
+      for acc in 0 ..< 10:
+        for nonce in 0 ..< 30:
+          let ptx = env2.makeSignedTx(AccountNonce(nonce), acc)
+          check env2.txPool.addTx(ptx).isOk
+          packet.txTypes.add ptx.tx.txType.byte
+          packet.txSizes.add uint64(getEncodedLength(ptx))
+          packet.txHashes.add ptx.tx.computeRlpHash
+      check packet.txHashes.len > MAX_POOLED_TXS_REQUEST
+
+      await env1.wire.handleTxHashesBroadcast(packet, peer)
+
+      var tries = 0
+      while env1.txPool.len < packet.txHashes.len and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check env1.txPool.len == packet.txHashes.len
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
