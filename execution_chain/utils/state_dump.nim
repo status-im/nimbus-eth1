@@ -66,7 +66,7 @@ proc `%`*(x: DumpAccount, extra: bool = false): JsonNode =
     "nonce"   : %(x.nonce),
     "balance" : %(x.balance),
     "code"    : %(x.code),
-    "storage" : %(x.storage),    
+    "storage" : %(x.storage),
   }
   if extra:
     result["root"]    = %(x.root)
@@ -110,3 +110,13 @@ proc dumpAccounts*(ledger: LedgerRef, addresses: openArray[Address]): JsonNode =
   result = newJObject()
   for address in addresses:
     result[address.toHex] = %dumpAccount(ledger, address)
+
+proc dumpAccountsOfAddresses(ledger: LedgerRef, addresses: openArray[Address]): Table[Address, DumpAccount] =
+  for acc in addresses:
+    result[acc] = dumpAccount(ledger, acc)
+
+proc dumpStateOfAddresses*(ledger: LedgerRef, addresses: openArray[Address]): StateDump =
+  StateDump(
+    root: ledger.getStateRoot(),
+    accounts: dumpAccountsOfAddresses(ledger, addresses)
+  )

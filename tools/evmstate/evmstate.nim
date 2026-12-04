@@ -212,6 +212,15 @@ func sanitizeHeader(com: CommonRef, h: Header): Header =
     result.blockAccessListHash = Opt.none(Hash32)
     result.slotNumber = Opt.none(uint64)
 
+proc dumpState(ledger: LedgerRef, post: JsonNode): StateDump =
+  var addresses: seq[Address]
+  try:
+    for k, _ in post:
+      addresses.add Address.fromHex(k)
+  except ValueError as exc:
+    raiseAssert(exc.msg)
+  dumpStateOfAddresses(ledger, addresses)
+
 proc runExecution(ctx: var StateContext,
                   conf: StateConf,
                   pre: GenesisAlloc,
@@ -275,7 +284,7 @@ proc runExecution(ctx: var StateContext,
   )
 
   if conf.dumpEnabled:
-    res.state = dumpState(vmState.ledger)
+    res.state = dumpState(vmState.ledger, ctx.postState)
   if conf.postState:
     res.postState = ctx.postState
   if conf.jsonEnabled:

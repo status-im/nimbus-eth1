@@ -328,7 +328,9 @@ proc runTest(bcdata: BCData, filePath: string, unitIndex: int): Result[void, str
       )
 
     var
-      res = ctx.transitionAction(conf, Opt.some(bcdata.config.blobSchedule)).valueOr:
+      res = ctx.transitionAction(conf,
+            Opt.some(bcdata.config.blobSchedule),
+            Opt.some(bcdata.config.zeroNonceStorageAccounts)).valueOr:
         return err(error.msg)
 
     ? compareResult(res,
@@ -344,6 +346,12 @@ proc runTest(bcdata: BCData, filePath: string, unitIndex: int): Result[void, str
   ok()
 
 proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = false, skipFiles: seq[string] = @[]) =
+  for folder in skipFiles:
+    if folder in filePath:
+      test filePath:
+        skip()
+      return
+
   let
     BCFile = try:
                Fixture.loadFile(filePath, BCFile, allowUnknownFields = true)
