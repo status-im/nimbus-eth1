@@ -490,11 +490,9 @@ proc validateHeaderAndKinship*(
       return err("Header.extraData larger than 32 bytes")
     return ok()
 
-  ? com.validateHeader(header, parent, txFrame)
-  ? com.validateBlock(blk, blockAccessList, skipPreExecBalCheck, parent)
-
-  if not com.proofOfStake(header, txFrame):
-    ? com.validateUncles(blockHash, header, txFrame, blk.uncles)
+  ?com.validateHeader(header, parent, txFrame)
+  ?com.validateBlock(blk, blockAccessList, skipPreExecBalCheck, parent)
+  ?com.validateUncles(blockHash, header, txFrame, blk.uncles)
 
   ok()
 
