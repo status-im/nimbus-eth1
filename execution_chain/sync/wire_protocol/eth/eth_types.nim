@@ -126,6 +126,12 @@ type
 
   ActionHandler* = proc(): Future[void] {.async: (raises: [CancelledError]).}
 
+  PeerFetchRef* = ref object
+    ## Pooled transactions fetch of one peer, one request at a time.
+    pending*: NewPooledTransactionHashesPacket
+      ## Announced hashes not requested yet
+    loop*: Future[void].Raising([CancelledError])
+
   EthWireRef* = ref object of RootRef
     chain* : ForkedChainRef
     txPool*: TxPoolRef
@@ -148,6 +154,8 @@ type
     queuedActions*: Table[NodeId, int]
       ## Transactions imports and pooled transactions fetches per peer waiting
       ## for or in the action queue
+    peerFetches*: Table[NodeId, PeerFetchRef]
+      ## Running pooled transactions fetches per peer
 
 proc append*(w: var RlpWriter, x: RawBlockAccessList) =
   w.appendRawBytes(distinctBase(x))

@@ -68,6 +68,11 @@ declareCounter nec_txgossip_add_tx_rejected,
   labels = ["error"]
 declareCounter nec_txgossip_known_txs_skipped,
   "Received transactions skipped before import as already in the pool"
+declareHistogram nec_txgossip_fetch_seconds,
+  "Time a pooled transactions fetch of the announcements of a peer ran",
+  buckets = [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0]
+declareGauge nec_txgossip_active_fetches,
+  "Peers with a running pooled transactions fetch"
 
 const
   maxOperationQuota = 1000000
@@ -82,6 +87,9 @@ const
   PENDING_TX_GOSSIP_MAX* = 2048
   txGossipDebounce = chronos.milliseconds(250)
   maxTxsPerFlush* = 256
+  MAX_PENDING_ANNOUNCED_PER_PEER* = 4096
+    ## Announced hashes of one peer that may wait for or be in a fetch.
+    ## Further announced hashes are ignored until the pending ones resolve.
 
 func toSeconds(d: chronos.Duration): float64 =
   d.nanoseconds.float64 / 1_000_000_000.0
@@ -564,6 +572,44 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
         wire.seenTransactions.del(h)
       awaitQuota(wire, hashLookupCost, "check transaction exists in pool")
 
+proc fetchLoop(wire: EthWireRef, peer: Peer, fetch: PeerFetchRef)
+    {.async: (raises: [CancelledError]).} =
+  ## Fetch the transactions `peer` announced. Hashes it announces while a
+  ## request is running are requested together after it.
+  let peerId = peer.id
+  try:
+    while fetch.pending.txHashes.len > 0:
+      let batch = fetch.pending
+      fetch.pending = NewPooledTransactionHashesPacket()
+      let start = Moment.now()
+      try:
+        await wire.fetchPooledTxs(peer, batch)
+      finally:
+        nec_txgossip_fetch_seconds.observe((Moment.now() - start).toSeconds())
+        wire.updatePendingAnnounced(peerId, -batch.txHashes.len)
+  finally:
+    if wire.peerFetches.getOrDefault(peerId) == fetch:
+      wire.peerFetches.del(peerId)
+    nec_txgossip_active_fetches.set(wire.peerFetches.len.int64)
+
+proc queueFetch(wire: EthWireRef, peer: Peer,
+                packet: NewPooledTransactionHashesPacket) =
+  ## Add announced hashes to the fetch of `peer`, starting it if needed.
+  ## Fetches run per peer, not in the action queue: they mostly wait for the
+  ## peer to answer.
+  let peerId = peer.id
+  var fetch = wire.peerFetches.getOrDefault(peerId)
+  if fetch.isNil:
+    fetch = PeerFetchRef(pending: NewPooledTransactionHashesPacket())
+    wire.peerFetches[peerId] = fetch
+  fetch.pending.txTypes.add packet.txTypes
+  fetch.pending.txSizes.add packet.txSizes
+  fetch.pending.txHashes.add packet.txHashes
+  wire.updatePendingAnnounced(peerId, packet.txHashes.len)
+  if fetch.loop.isNil or fetch.loop.finished():
+    fetch.loop = wire.fetchLoop(peer, fetch)
+  nec_txgossip_active_fetches.set(wire.peerFetches.len.int64)
+
 proc handleTxHashesBroadcast*(wire: EthWireRef,
                               packet: NewPooledTransactionHashesPacket,
                               peer: Peer) {.async: (raises: [CancelledError]).} =
@@ -587,16 +633,19 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
     await peer.disconnect(BreachOfProtocol, notifyRemote = true)
     return
 
-  # Cross-peer dedupe: drop hashes already in the pool or being fetched by
-  # another in-flight action. The remaining (novel) hashes are the ones we
-  # actually need to schedule a fetch for.
+  # Cross-peer dedupe: drop hashes already in the pool or being fetched
+  # already. The remaining (novel) hashes are the ones we
+  # actually need to schedule a fetch for, up to the peer's limit.
   let
     nowTime = getTime()
     peerId = peer.id
+    room = MAX_PENDING_ANNOUNCED_PER_PEER -
+      wire.pendingAnnounced.getOrDefault(peerId)
   var
     novelTypes: seq[byte]
     novelSizes: seq[uint64]
     novelHashes: seq[Hash32]
+    overCap = 0
   for i in 0 ..< packet.txHashes.len:
     let h = packet.txHashes[i]
     if h in wire.txPool:
@@ -606,6 +655,10 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
       seen[].peers.addSeenPeer(peerId)
       continue
     do:
+      if novelHashes.len >= room:
+        # Not recorded as seen, so a later announcement can still fetch it.
+        inc overCap
+        continue
       wire.seenTransactions[h] =
         SeenObject(lastSeen: nowTime, peers: @[peerId])
       novelTypes.add packet.txTypes[i]
@@ -613,32 +666,19 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
       novelHashes.add h
 
   wire.updateSeenMetric()
+  if overCap > 0:
+    debug "Peer has too many pending announced hashes, ignoring some",
+      ignored = overCap, remote = peer.remote
+    nec_txgossip_dropped.inc(labelValues = ["announcement_peer_cap"])
 
   if novelHashes.len == 0:
     return
 
-  if wire.actionQueue.full:
-    debug "Action queue full, dropping tx hash announcement",
-      hashes = novelHashes.len
-    nec_txgossip_dropped.inc(labelValues = ["announcement_queue_full"])
-    # Release dedupe slots so a later retry can proceed.
-    for h in novelHashes:
-      wire.seenTransactions.del(h)
-    wire.updateSeenMetric()
-    return
-
-  let novelPacket = NewPooledTransactionHashesPacket(
+  wire.queueFetch(peer, NewPooledTransactionHashesPacket(
     txTypes: novelTypes,
     txSizes: novelSizes,
     txHashes: novelHashes,
-  )
-
-  wire.updatePendingAnnounced(peerId, novelHashes.len)
-  wire.reqisterPeerAction(peerId, "Handle broadcast transactions hashes"):
-    try:
-      await wire.fetchPooledTxs(peer, novelPacket)
-    finally:
-      wire.updatePendingAnnounced(peerId, -novelPacket.txHashes.len)
+  ))
 
 proc cleanupSeenTransactions*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
   # Collect expired keys in a single synchronous pass. Do NOT await while
@@ -865,6 +905,9 @@ proc stop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
     waitedFutures.add wire.txGossipHeartbeat.cancelAndWait()
   for fut in wire.actionHeartbeat:
     waitedFutures.add fut.cancelAndWait()
+  for fetch in wire.peerFetches.values:
+    if not fetch.loop.isNil:
+      waitedFutures.add fetch.loop.cancelAndWait()
 
   let
     timeout = chronos.seconds(5)
