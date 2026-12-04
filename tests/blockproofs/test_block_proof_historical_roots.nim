@@ -84,3 +84,9 @@ suite "History Block Proofs - Historical Roots":
       let proof = proofRes.get()
 
       check verifyProof(historical_roots, proof, blockHash)
+
+      # A slot past the last historical root must fail
+      var proofPastLastRoot = proof
+      proofPastLastRoot.slot =
+        Slot(historical_roots.len().uint64 * SLOTS_PER_HISTORICAL_ROOT)
+      check verifyProof(historical_roots, proofPastLastRoot, blockHash) == false

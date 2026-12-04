@@ -121,6 +121,9 @@ func verifyProof*(
     historicalRootsIndex = getHistoricalRootsIndex(proof.slot)
     blockRootIndex = getBlockRootsIndex(proof.slot)
 
+  if historical_roots.len().uint64 <= historicalRootsIndex:
+    return false
+
   blockHash.verifyProof(proof.executionBlockProof, proof.beaconBlockRoot) and
     proof.beaconBlockRoot.verifyProof(
       proof.beaconBlockProof, historical_roots[historicalRootsIndex], blockRootIndex
