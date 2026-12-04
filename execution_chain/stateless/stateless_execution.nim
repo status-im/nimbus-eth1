@@ -96,6 +96,7 @@ proc statelessProcessBlock*(
     blk,
     blockAccessList = Opt.none(BlockAccessListRef),
     skipPreExecBalCheck = true,
+    skipUncles = true, # No uncle history available
     parent = parent,
     txFrame = memoryTxFrame,
   )

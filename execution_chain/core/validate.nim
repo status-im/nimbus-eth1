@@ -58,8 +58,8 @@ func validateBlockAccessList(
 
   return ok()
 
-proc validateHeader*(
-    com: CommonRef, header: Header, parentHeader: Header, txFrame: CoreDbTxRef
+proc validateHeader(
+    com: CommonRef, header: Header, parent: Header, txFrame: CoreDbTxRef
 ): Result[void, string] =
   ## Validate that the header is structurally sound: all checks that do not
   ## require block bodies, blobs etc
@@ -83,10 +83,10 @@ proc validateHeader*(
   if header.gasUsed < 0 or header.gasUsed > header.gasLimit:
     return err("gasUsed should be non negative and smaller or equal gasLimit")
 
-  if header.number != parentHeader.number + 1:
+  if header.number != parent.number + 1:
     return err("Blocks must be numbered consecutively")
 
-  if header.timestamp <= parentHeader.timestamp:
+  if header.timestamp <= parent.timestamp:
     return err("timestamp must be strictly later than parent")
 
   if header.gasLimit > GAS_LIMIT_MAXIMUM:
@@ -110,7 +110,7 @@ proc validateHeader*(
     if header.ommersHash != EMPTY_UNCLE_HASH:
       return err("Invalid ommers hash in a post-merge block")
   else:
-    let calcDiffc = com.calcDifficulty(header.timestamp, parentHeader)
+    let calcDiffc = com.calcDifficulty(header.timestamp, parent)
     if header.difficulty < calcDiffc:
       return err("provided header difficulty is too low")
 
@@ -128,7 +128,7 @@ proc validateHeader*(
     if header.requestsHash.isSome:
       return err("Pre-Prague block header must not have requestsHash")
 
-  ?com.validateGasLimitOrBaseFee(header, parentHeader)
+  ?com.validateGasLimitOrBaseFee(header, parent)
 
   ok()
 
@@ -196,13 +196,14 @@ proc validateUncles(
 
   ok()
 
-proc validateBlock*(
+proc validateBlock(
     com: CommonRef,
     blockHash: Hash32,
     blk: Block,
     blockAccessList: Opt[BlockAccessListRef],
     skipPreExecBalCheck: bool,
-    parentHeader: Header,
+    skipUncles: bool,
+    parent: Header,
     txFrame: CoreDbTxRef,
 ): Result[void, string] =
   ## Validate that the block body conforms to the header: txRoot, withdrawals,
@@ -217,9 +218,11 @@ proc validateBlock*(
   if blk.transactions.calcTxRoot != header.txRoot:
     return err("Mismatched txRoot")
 
-  ?com.validateUncles(blockHash, header, txFrame, blk.uncles)
+  if not skipUncles: # Uncles check needs access to parent history of uncles
+    ?com.validateUncles(blockHash, header, txFrame, blk.uncles)
+
   ?com.validateWithdrawals(header, blk.withdrawals)
-  ?com.validateEip4844Header(header, parentHeader, blk.transactions)
+  ?com.validateEip4844Header(header, parent, blk.transactions)
 
   if com.isOsakaOrLater(header.timestamp):
     if rlp.getEncodedLength(blk) > MAX_RLP_BLOCK_SIZE:
@@ -503,12 +506,13 @@ proc validateHeaderAndBlock*(
     blk: Block,
     blockAccessList: Opt[BlockAccessListRef],
     skipPreExecBalCheck: bool,
+    skipUncles: bool,
     parent: Header,
     txFrame: CoreDbTxRef,
 ): Result[void, string] =
   ?com.validateHeader(blk.header, parent, txFrame)
   ?com.validateBlock(
-    blockHash, blk, blockAccessList, skipPreExecBalCheck, parent, txFrame
+    blockHash, blk, blockAccessList, skipPreExecBalCheck, skipUncles, parent, txFrame
   )
 
   ok()

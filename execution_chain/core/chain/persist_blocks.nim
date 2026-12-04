@@ -152,6 +152,7 @@ proc persistBlock*(p: var Persister, blk: Block): Result[void, string] =
       blk,
       Opt.none(BlockAccessListRef),
       skipPreExecBalCheck = true,
+      skipUncles = false,
       vmState.parent,
       txFrame
     )

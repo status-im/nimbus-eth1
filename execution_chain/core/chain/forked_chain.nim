@@ -568,6 +568,7 @@ proc validateBlock(
     # be received without a BAL. In this case we skip checking the BAL against
     # the header bal hash.
     skipPreExecBalCheck = blockAccessList.isNone(),
+    skipUncles = false,
     parent.header,
     parentFrame,
   ).isOkOr:
@@ -1415,7 +1416,7 @@ proc generateExecutionWitness*(
   ## long as the parent state is available, else the state root check errors.
   template header(): Header = blk.header
 
-  let parentHeader = ?c.headerByHash(header.parentHash)
+  let parent = ?c.headerByHash(header.parentHash)
 
   # Execute on a throwaway frame so the shared parent state is never modified.
   let
@@ -1425,7 +1426,7 @@ proc generateExecutionWitness*(
     txFrame.dispose()
 
   let vmState = BaseVMState()
-  vmState.init(parentHeader, header, c.com, txFrame, collectWitness = true)
+  vmState.init(parent, header, c.com, txFrame, collectWitness = true)
 
   # No block access list keeps execution sequential (parallel skips witness keys).
   ?vmState.processBlock(
@@ -1436,6 +1437,6 @@ proc generateExecutionWitness*(
 
   let
     preStateLedger = LedgerRef.init(parentFrame)
-    witness = Witness.build(preStateLedger, vmState.ledger, parentHeader, header)
+    witness = Witness.build(preStateLedger, vmState.ledger, parent, header)
 
   ok(ExecutionWitnessWithKeys.build(witness, txFrame))
