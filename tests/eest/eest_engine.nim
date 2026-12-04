@@ -122,6 +122,12 @@ proc runTest(env: RpcTestEnv, unit: EngineUnitEnv): Result[void, string] =
   ok()
 
 proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = false, skipFiles: seq[string] = @[]) =
+  for folder in skipFiles:
+    if folder in filePath:
+      test filePath:
+        skip()
+      return
+
   let fixture = parseFixture(filePath, EngineFixture)
   let fileName = filePath.splitPath().tail
 

@@ -170,6 +170,12 @@ proc runTest(env: TestEnv, unit: BlockchainUnitEnv, statelessEnabled = false): R
   ok()
 
 proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = false, skipFiles: seq[string] = @[]) =
+  for folder in skipFiles:
+    if folder in filePath:
+      test filePath:
+        skip()
+      return
+
   let fixture = parseFixture(filePath, BlockchainFixture)
   let fileName = filePath.splitPath().tail
 

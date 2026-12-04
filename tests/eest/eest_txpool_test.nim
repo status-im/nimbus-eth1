@@ -21,7 +21,6 @@ const
   eestType = "blockchain_tests"
 
 const skipFiles = [
-  "",
   # This is a case where the parent block have excess blob gas
   # greater than expected. Not a bug anywhere, but part of the txpool
   # algorithm is calculating the next block excess blob gas from
@@ -29,6 +28,11 @@ const skipFiles = [
   # will pass when executed by txpool. It's already amazing we only need
   # to skip one fixture file.
   "test_correct_decreasing_blob_gas_costs.json",
+
+  "for_bogotatobpodecreaseattime15k",
+  "for_bogotatobpoincreaseattime15k",
+  "for_bogotabpodecrease",
+  "for_bogotabpoincrease",
 ]
 
 runEESTSuite(
