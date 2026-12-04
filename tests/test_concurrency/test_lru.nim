@@ -419,8 +419,6 @@ suite "ConcurrentLruCache Tests":
       check (cast[uint](lru.shards) and uint(CACHE_LINE_SIZE - 1)) == 0
       for i in 0 ..< lru.numShards():
         check (cast[uint](addr lru.shards[i].lock) and uint(CACHE_LINE_SIZE - 1)) == 0
-        check (cast[uint](addr lru.shards[i].usedCount) and uint(CACHE_LINE_SIZE - 1)) ==
-          0
       lru.dispose()
 
   test "defaultShardBits":

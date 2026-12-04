@@ -697,7 +697,7 @@ type
   Shard[K, V] = object
     lock {.align: CACHE_LINE_SIZE.}: ReadWriteLock
     cache: LruCache[K, V]
-    usedCount {.align: CACHE_LINE_SIZE.}: Atomic[int]
+    usedCount: Atomic[int]
 
   ConcurrentLruCache*[K, V] = object
     state: State
