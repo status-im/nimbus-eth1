@@ -11,7 +11,7 @@
 # The LruCache type below is a modified copy of the minilru cache. It is not
 # thread-safe but has been modified to remove the usage of the seq type and
 # replaces the nodes and buckets lists with UncheckedArrays which are allocated
-# on the shared heap. This is needed to support multi-threaded use cases when
+# with malloc. This is needed to support multi-threaded use cases when
 # using refc.
 
 {.push raises: [], gcsafe.}
@@ -19,6 +19,7 @@
 import
   std/[atomics, cpuinfo, hashes, math, typetraits],
   results,
+  ./allocs,
   ./readwritelock,
   ./type_traits
 
@@ -277,20 +278,14 @@ proc grow[K, V](v: var LruCache[K, V], newSize: uint32) =
     # Grow by powers of two, but cap at capacity + 1 so the allocation never
     # exceeds what the cache can actually use.
     let allocSize = min(nextPowerOfTwo(newSize.int), v.capacity + 1)
-    if v.nodes.isNil():
-      v.nodes =
-        cast[ptr UncheckedArray[LruNode[K, V]]](createShared(LruNode[K, V], allocSize))
-    else:
-      v.nodes = cast[ptr UncheckedArray[LruNode[K, V]]](resizeShared(
-        v.nodes[0].addr, allocSize
-      ))
+    v.nodes = cResizeU(v.nodes, allocSize)
     v.nodesLen = newSize.int
     v.nodesAllocatedLen = allocSize
   else:
     v.nodesLen = newSize.int
 
-  # `resizeShared` leaves the extension uninitialized - zero the newly usable
-  # slots so that storing a value into a fresh node never overwrites garbage
+  # The nodes are allocated uninitialized - zero the newly usable slots so
+  # that storing a value into a fresh node never overwrites garbage
   zeroMem(addr v.nodes[oldSize], (newSize - oldSize).int * sizeof(LruNode[K, V]))
 
   # Create fully linked list of items - this keeps the move logic free of
@@ -310,7 +305,7 @@ proc grow[K, V](v: var LruCache[K, V], newSize: uint32) =
     return
 
   let buckets = v.buckets
-  v.buckets = cast[ptr UncheckedArray[LruBucket]](createShared(LruBucket, newTableSize))
+  v.buckets = cCreateArray(LruBucket, newTableSize)
 
   for i in 0 ..< v.bucketsLen:
     let b = buckets[i]
@@ -318,7 +313,7 @@ proc grow[K, V](v: var LruCache[K, V], newSize: uint32) =
       toOpenArray(v.buckets, 0, newTableSize - 1).tablePut(b.subhash, b.index)
 
   if v.bucketsLen > 0:
-    deallocShared(buckets)
+    cDealloc(buckets)
 
   v.bucketsLen = newTableSize
 
@@ -340,14 +335,14 @@ proc dispose(s: var LruCache) =
   ## without being disposed - if V owns manually allocated memory, dispose each
   ## value first (via the `mvalues` iterator), otherwise that memory is leaked.
   if s.nodesLen > 0:
-    deallocShared(s.nodes)
+    cDealloc(s.nodes)
     s.nodes = nil
     s.nodesLen = 0
     s.nodesAllocatedLen = 0
     s.used = 0
 
   if s.bucketsLen > 0:
-    deallocShared(s.buckets)
+    cDealloc(s.buckets)
     s.buckets = nil
     s.bucketsLen = 0
 
@@ -702,7 +697,7 @@ type
   Shard[K, V] = object
     lock {.align: CACHE_LINE_SIZE.}: ReadWriteLock
     cache: LruCache[K, V]
-    usedCount {.align: CACHE_LINE_SIZE.}: Atomic[int]
+    usedCount: Atomic[int]
 
   ConcurrentLruCache*[K, V] = object
     state: State
@@ -758,8 +753,7 @@ proc init*[K, V](
     # per-shard capacity (ceiling div); total effective capacity is shardCapacity * shardCount
     let shardCapacity = (capacity + shardCount - 1) div shardCount
     let shardInitialSize = (initialSize + shardCount - 1) div shardCount
-    let shards =
-      cast[ptr UncheckedArray[Shard[K, V]]](createShared(Shard[K, V], shardCount))
+    let shards = cCreateArrayAligned(Shard[K, V], shardCount)
     for i in 0 ..< shardCount:
       shards[i].cache = LruCache[K, V].init(shardCapacity, shardInitialSize)
       shards[i].lock.init()
@@ -801,7 +795,7 @@ proc dispose*[K, V](lru: var ConcurrentLruCache[K, V]) =
       for i in 0 ..< lru.numShards():
         lru.shards[i].cache.dispose()
         lru.shards[i].lock.dispose()
-      deallocShared(lru.shards)
+      cDeallocAligned(lru.shards)
       lru.shards = nil
     else:
       lru.cache.dispose()

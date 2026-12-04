@@ -27,7 +27,7 @@ import
   std/[algorithm, math],
   eth/common/[block_access_lists, block_access_lists_rlp],
   stint,
-  ../concurrency/shared_types
+  ../concurrency/[allocs, shared_types]
 
 export block_access_lists
 
@@ -71,7 +71,7 @@ proc init*(builder: var BlockAccessListBuilder) =
   discard
 
 proc newShared*(T: type BlockAccessListBuilder): ptr BlockAccessListBuilder =
-  let builderPtr = createShared(BlockAccessListBuilder)
+  let builderPtr = cCreate(BlockAccessListBuilder)
   builderPtr[].init()
   builderPtr
 
@@ -83,7 +83,7 @@ proc dispose*(builder: var BlockAccessListBuilder) =
 proc dispose*(builderPtr: ptr BlockAccessListBuilder) =
   if not builderPtr.isNil():
     builderPtr[].dispose()
-    deallocShared(builderPtr)
+    cDealloc(builderPtr)
 
 proc `=copy`(
     dest: var BlockAccessListBuilder, src: BlockAccessListBuilder

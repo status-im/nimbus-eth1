@@ -351,21 +351,6 @@ suite "SharedTable with move-only values Tests":
       dispose(v)
     t.dispose()
 
-  test "pop does not leak move-only values":
-    # Removing an owning value via pop (and disposing the result) must return all
-    # shared memory; via del the value would be abandoned and leaked instead.
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var t = SharedTable[int, SharedBytes].init()
-      t[1] = SharedBytes.init([1'u8, 2, 3, 4, 5, 6, 7, 8])
-      t[2] = SharedBytes.init([9'u8, 9])
-      var popped = t.pop(1)
-      popped.unsafeGet().dispose()
-      for v in t.mvalues():
-        v.dispose()
-      t.dispose()
-    check getOccupiedSharedMem() == before
-
   test "holds nested SharedTable values":
     var outer = SharedTable[CollKey, SharedTable[int, int]].init()
 
@@ -656,18 +641,6 @@ suite "SharedSeq with object element Tests":
     dispose(b)
     dispose(a) # safe no-op on the moved-from value
 
-  test "init/dispose does not leak shared memory":
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var ss = SharedSeq[Elem].init(
-        @[
-          Elem(id: 1'u32, tag: 'a', score: 1'i64),
-          Elem(id: 2'u32, tag: 'b', score: 2'i64),
-        ]
-      )
-      dispose(ss)
-    check getOccupiedSharedMem() == before
-
 suite "SharedSeq growth Tests":
   test "add, index and len on a growing SharedSeq":
     var s: SharedSeq[int]
@@ -838,28 +811,6 @@ suite "SharedSeq growth Tests":
 
     dispose(b)
     dispose(a) # safe no-op on the moved-from value
-
-  test "grow/dispose does not leak shared memory":
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var s: SharedSeq[int]
-      for i in 0 ..< 50: # forces several growth doublings
-        s.add(i)
-      s.dispose()
-    check getOccupiedSharedMem() == before
-
-  test "grown SharedSeq of move-only SharedBytes values does not leak":
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var s: SharedSeq[SharedBytes]
-      s.add(SharedBytes.init(@[1.byte, 2, 3]))
-      s.add(SharedBytes.init(@[4.byte, 5, 6, 7]))
-      # The outer SharedSeq does not own its elements' memory: dispose each
-      # element before disposing the backing storage.
-      for e in s.mitems():
-        e.dispose()
-      s.dispose()
-    check getOccupiedSharedMem() == before
 
 type
   PosEntry = object

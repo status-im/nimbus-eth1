@@ -10,14 +10,13 @@
 
 # This module contains "shared" variants of standard library container types
 # which, unlike their standard library counterparts, do not use any GC memory
-# and instead store their data in memory allocated on the shared heap. This is
+# and instead store their data in memory allocated with malloc. This is
 # needed to support multi-threaded use cases when using refc. None of these
 # types are thread-safe.
 
 {.push raises: [], gcsafe.}
 
-import std/[hashes, math, typetraits], results, ./type_traits
-from system/ansi_c import c_realloc, c_free
+import std/[hashes, math, typetraits], results, ./[allocs, type_traits]
 
 export hashes, results
 
@@ -34,7 +33,7 @@ type
 const seqInitialCapacity = 16
 
 proc reallocTo[E](s: var SharedSeq[E], newCap: int) =
-  s.data = cast[ptr UncheckedArray[E]](c_realloc(s.data, csize_t(newCap * sizeof(E))))
+  s.data = cResizeU(s.data, newCap)
   s.cap = newCap
 
 proc init*[E](T: type SharedSeq[E], len: int, zeroed = true): SharedSeq[E] =
@@ -57,7 +56,7 @@ proc init*[E](T: type SharedSeq[E], values: openArray[E]): SharedSeq[E] =
 
 proc dispose*[E](s: var SharedSeq[E]) =
   if not s.data.isNil():
-    c_free(s.data)
+    cDealloc(s.data)
     s.data = nil
   s.count = 0
   s.cap = 0
@@ -256,10 +255,8 @@ proc grow[K, V](s: var SharedTable[K, V], newAllocated: int) =
     old = s.entries
     oldAllocated = s.allocated
 
-  # createShared zero-initializes the memory so every slot starts out unused.
-  s.entries = cast[ptr UncheckedArray[SharedTableEntry[K, V]]](createShared(
-    SharedTableEntry[K, V], newAllocated
-  ))
+  # cCreateArray zero-initializes the memory so every slot starts out unused.
+  s.entries = cCreateArray(SharedTableEntry[K, V], newAllocated)
   s.allocated = newAllocated
 
   for i in 0 ..< oldAllocated:
@@ -267,7 +264,7 @@ proc grow[K, V](s: var SharedTable[K, V], newAllocated: int) =
       s.rawInsert(old[i].subhash, old[i].key, old[i].value)
 
   if oldAllocated > 0:
-    deallocShared(old)
+    cDealloc(old)
 
 proc init*[K, V](T: type SharedTable[K, V], initialSize: int = 0): T =
   ## Create an empty table. If `initialSize` > 0, eagerly allocate enough slots
@@ -279,15 +276,13 @@ proc init*[K, V](T: type SharedTable[K, V], initialSize: int = 0): T =
   if initialSize > 0:
     let allocated =
       max(initialCapacity, nextPowerOfTwo(int(ceil(initialSize.float / fillRatio))))
-    result.entries = cast[ptr UncheckedArray[SharedTableEntry[K, V]]](createShared(
-      SharedTableEntry[K, V], allocated
-    ))
+    result.entries = cCreateArray(SharedTableEntry[K, V], allocated)
     result.allocated = allocated
 
 proc dispose*[K, V](s: var SharedTable[K, V]) =
   ## Free the shared memory held by the table. Safe to call more than once.
   if s.allocated > 0:
-    deallocShared(s.entries)
+    cDealloc(s.entries)
     s.entries = nil
     s.allocated = 0
     s.used = 0
