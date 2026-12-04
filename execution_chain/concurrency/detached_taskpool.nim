@@ -22,7 +22,7 @@
 import
   std/typedthreads,
   taskpools,
-  ./[semaphore, shared_types]
+  ./[allocs, semaphore, shared_types]
 
 type
   DetachedTaskpoolObj = object
@@ -50,14 +50,14 @@ proc dispose(p: DetachedTaskpool) =
   p[].error.dispose()
   p[].started.dispose()
   p[].stop.dispose()
-  deallocShared(p)
+  cDealloc(p)
 
 proc new*(
     T: type DetachedTaskpool, numWorkers: int
 ): T {.raises: [ResourceExhaustedError].} =
   doAssert numWorkers > 0
 
-  let p = createShared(DetachedTaskpoolObj)
+  let p = cCreate(DetachedTaskpoolObj)
   p[].started.init()
   p[].stop.init()
   try:
