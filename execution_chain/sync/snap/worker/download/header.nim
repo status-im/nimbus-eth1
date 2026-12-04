@@ -78,17 +78,13 @@ proc headerDownloadTrigger*(
       ): Result[void,TriggerRunError] =
   ## Tell beacon syncer to download headers and collect the result
   ## afterwards.
+  # Check whether there is an ongoing header download, already.
+  if ctx.beaconServerMode != standBy:
+    return ok()                                     # nothing to do
+
   let
     bcSync = ctx.pool.beaconSync
     firstNum = ctx.stateNum() + 1                   # discard smaller ones
-
-  # Check whether there is an ongoing header download, already.
-  if ctx.beaconState in
-       {BeaconState.headers, BeaconState.headersFinish, BeaconState.linger}:
-    # Note: The `linger` state is active when waiting for the
-    #       `storeTopHeaderCB()` event handler (see below) to
-    #       clean up.
-    return ok()                                     # nothing to do
 
   # Check whether the finalised hash has changed, at all. There is no point
   # fetching headers, otherwise.
@@ -130,7 +126,7 @@ proc headerDownloadTrigger*(
         chronicles.info info & ": Waiting for CL to send updates",
           syncState=($ctx.syncState), nSyncPeers=ctx.nSyncPeers(),
           nEthPeers=ctx.nEthPeers()
-    elif ctx.pool.headersSynced:                    # otherwise ongoing download
+    else:                                           # something went wrong
       chronicles.error info & ": Unable to trigger ref headers download",
         syncState=($ctx.syncState), nSyncPeers=ctx.nSyncPeers(),
         nEthPeers=ctx.nEthPeers(), `error`=error

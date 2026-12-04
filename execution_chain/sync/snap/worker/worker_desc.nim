@@ -26,10 +26,10 @@ from ./cache_db/db_desc
 from ../../beacon
   import BeaconPeerRef, BeaconSyncRef
 from ../../beacon/worker/worker_const as beacon_const
-  import BeaconState
+  import BeaconServerMode
 
 export
-  BeaconState,
+  BeaconServerMode,
   chain, common, results, extra_types, sync_desc, wire_types, worker_const
 
 type
@@ -176,9 +176,9 @@ func beaconInitTarget*(ctx: SnapCtxRef): bool =
   ## Getter
   ctx.pool.beaconSync.ctx.pool.initTarget.isSome()
 
-func beaconState*(ctx: SnapCtxRef): BeaconState =
+func beaconServerMode*(ctx: SnapCtxRef): BeaconServerMode =
   ## Getter
-  ctx.pool.beaconSync.ctx.pool.syncState
+  ctx.pool.beaconSync.ctx.pool.standByMode
 
 func nErrors*(buddy: SnapPeerRef): var PeerErrors =
   ## Shortcut

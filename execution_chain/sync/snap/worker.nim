@@ -181,14 +181,14 @@ template runDaemon*(ctx: SnapCtxRef; info: static[string]): Duration =
         notice info & ": Snap sync will terminate"
         ctx.pool.newCoreDb.waitSync = true
         ctx.headerDownloadCancel()
-      elif ctx.beaconState == BeaconState.idle:
+      elif ctx.beaconServerMode == standBy:
         ctx.daemon = false                          # all done, stop
         ctx.pool.newCoreDb.waitSync = false
         ctx.pool.newCoreDb.snapSyncStop = true
       else:
         ctx.pool.lastBcSyncLog.logCtrl(beaconSyncIdleLogWaitInterval):
           debug info & ": Waiting for beacon sync to terminate",
-            beaconState=ctx.beaconState
+            beaconServer=ctx.beaconServerMode
         bodyRc = daemonWaitHeaderStopInterval       # wait for beacon sync
 
     # End block: `body`
