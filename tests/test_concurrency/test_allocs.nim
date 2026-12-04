@@ -23,6 +23,13 @@ suite "Malloc allocation helpers":
       check p[i] == default(Item)
     cDealloc(p)
 
+  test "cCreateArray zeroes large arrays":
+    const len = 16 * 1024
+    let p = cCreateArray(Item, len)
+    for i in 0 ..< len:
+      check p[i] == default(Item)
+    cDealloc(p)
+
   test "cCreate zeroes a single value":
     let p = cCreate(Item)
     check p[] == default(Item)

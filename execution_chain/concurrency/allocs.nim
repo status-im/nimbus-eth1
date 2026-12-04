@@ -27,10 +27,17 @@ proc cCreateArrayU*(T: typedesc, size: Positive): ptr UncheckedArray[T] {.inline
   doAssert not p.isNil(), "out of memory"
   cast[ptr UncheckedArray[T]](p)
 
+const callocMinBytes = 128 * 1024
+
 proc cCreateArray*(T: typedesc, size: Positive): ptr UncheckedArray[T] {.inline.} =
-  let p = c_calloc(csize_t(size), csize_t(sizeof(T)))
-  doAssert not p.isNil(), "out of memory"
-  cast[ptr UncheckedArray[T]](p)
+  if size * sizeof(T) < callocMinBytes:
+    let p = cCreateArrayU(T, size)
+    zeroMem(p, size * sizeof(T))
+    p
+  else:
+    let p = c_calloc(csize_t(size), csize_t(sizeof(T)))
+    doAssert not p.isNil(), "out of memory"
+    cast[ptr UncheckedArray[T]](p)
 
 proc cResizeU*[T](
     p: ptr UncheckedArray[T], newSize: Positive
