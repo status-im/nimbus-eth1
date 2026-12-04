@@ -147,8 +147,10 @@ pipeline {
     }
     always {
       archiveArtifacts artifacts: 'hive/workspace/logs/**', allowEmptyArchive: true
-      sshagent(credentials: ['jenkins-ssh']) {
-        sh './scripts/hive-upload-logs.sh'
+      catchError(buildResult: null, stageResult: 'UNSTABLE', message: 'Hive log upload failed') {
+        withCredentials([sshUserPrivateKey(credentialsId: 'hive-logs-upload-ssh', keyFileVariable: 'HIVE_SSH_KEY')]) {
+          sh './scripts/hive-upload-logs.sh'
+        }
       }
     }
     cleanup {

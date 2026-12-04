@@ -11,7 +11,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[atomics, strformat],
+  std/[atomics, locks, strformat],
   chronicles,
   results,
   eth/common/[base_rlp, hashes_rlp],
@@ -30,19 +30,40 @@ type
     tasksCompleted*: int
     tasksTotal*: int
 
-  ConcurrentVertexBufQueue* = ConcurrentQueue[3, (RootedVertexID, VertexBuf)]
+  ConcurrentVertexBufQueue* = object
+    queue: ConcurrentQueue[3, (RootedVertexID, VertexBuf)]
+    pushLock: Lock
 
   KeyWriteBuf* = SharedSeq[(RootedVertexID, HashKey, uint32)]
 
 proc `=copy`(
     dest: var WriteBatch, src: WriteBatch
-) {.error: "Copying WriteBatch is forbidden".} =
-  discard
+) {.error: "Copying WriteBatch is forbidden".}
 
 # Keep write batch size _around_ 1mb, give or take some overhead - this is a
 # tradeoff between efficiency and memory usage with diminishing returns the
 # larger it is..
 const batchSize = 32 * 1024 * 1024 div (sizeof(RootedVertexID) + sizeof(VertexBuf))
+
+proc init(q: var ConcurrentVertexBufQueue) =
+  q.queue.init()
+  q.pushLock.initLock()
+
+proc dispose(q: var ConcurrentVertexBufQueue) =
+  q.queue.dispose()
+  q.pushLock.deinitLock()
+
+template isEmpty(q: var ConcurrentVertexBufQueue): bool =
+  q.queue.isEmpty()
+
+template tryPop(
+    q: var ConcurrentVertexBufQueue, v: var (RootedVertexID, VertexBuf)
+): bool =
+  q.queue.tryPop(v)
+
+proc push(q: var ConcurrentVertexBufQueue, v: (RootedVertexID, VertexBuf)) =
+  withLock(q.pushLock):
+    q.queue.push(v)
 
 func progress(batch: WriteBatch, parallel: static bool): string =
   when parallel:
@@ -124,10 +145,11 @@ proc putKeyAtLevel(
 
   if level >= txRef.db.baseTxFrame().level:
     var frame = txRef
-    while frame.level > level:
+    while frame.level > level and frame.parent.level != disposedLevel:
       frame = frame.parent
 
-    frame.layersMergeKey(rvid, key)
+    if frame.level == level:
+      frame.layersMergeKey(rvid, key)
     # A snapshot frame at or below the merge level must not be patched - the
     # equal-level case is already covered by layersMergeKey updating its own
     # frame's snapshot.
@@ -235,6 +257,9 @@ template childVid(vp: VertexRef): VertexID =
   of BoundaryNode, StoLeaf:
     default(VertexID)
 
+template isStorageRoot(rvid: RootedVertexID): bool =
+  rvid.vid == rvid.root and rvid.root != STATE_ROOT_VID
+
 proc computeKeyImpl(
     txRef: AristoTxRef,
     rvid: RootedVertexID,
@@ -289,12 +314,14 @@ when compileOption("threads"):
         inc counts[level - baseLevel]
 
     for i, count in counts:
-      if count > 0:
+      if count > 0 and not frames[i].isNil:
         frames[i].layersReserveKeys(count)
 
     for buf in bufs:
       for item in buf:
-        frames[item[2].int - baseLevel].layersMergeKey(item[0], item[1])
+        let frame = frames[item[2].int - baseLevel]
+        if not frame.isNil:
+          frame.layersMergeKey(item[0], item[1])
         if not snapshotFrame.isNil and item[2].int < snapshotFrame.level:
           snapshotFrame.layersMergeKeyInSnapshot(item[0], item[1])
 
@@ -347,6 +374,53 @@ when compileOption("threads"):
         vtxBufQueue,
       )
 
+  func allChildBranchesPending(
+      vtx: BranchRef, keyvtxs: array[16, ((HashKey, VertexRef), int)]
+  ): bool =
+    for nibble in 0'u8 ..< 16:
+      if not vtx.bVid(nibble).isValid or keyvtxs[nibble][0][0].isValid or
+          not keyvtxs[nibble][0][1].childVid.isValid:
+        return false
+    true
+
+  proc spawnStoChildren(
+      txRef: AristoTxRef,
+      root: VertexID,
+      vtx: BranchRef,
+      keyvtxs: var array[16, ((HashKey, VertexRef), int)],
+      batch: var WriteBatch,
+      skipLayers: bool,
+      keyBuf: ptr KeyWriteBuf,
+      vtxBufQueue: ptr ConcurrentVertexBufQueue,
+  ): Result[void, AristoError] =
+    var
+      futs: array[16, Flowvar[Result[(HashKey, int), AristoError]]]
+      keyBufs: array[16, KeyWriteBuf]
+
+    for nibble in 0'u8 ..< 16:
+      futs[nibble] = txRef.db.taskpool.spawn computeKeyImplTask(
+        txRef.addr,
+        (root, vtx.bVid(nibble)),
+        batch.addr,
+        keyvtxs[nibble][0][1].addr,
+        keyvtxs[nibble][1],
+        skipLayers,
+        keyBufs[nibble].addr,
+        vtxBufQueue,
+      )
+
+    var res = Result[void, AristoError].ok()
+    for nibble in 0'u8 ..< 16:
+      let childRes = sync(futs[nibble])
+      if childRes.isOk:
+        (keyvtxs[nibble][0][0], keyvtxs[nibble][1]) = childRes[]
+      else:
+        res = Result[void, AristoError].err(childRes.error)
+      for item in keyBufs[nibble]:
+        keyBuf[].add(item)
+      keyBufs[nibble].dispose()
+    res
+
 proc computeKeyImpl(
     txRef: AristoTxRef,
     rvid: RootedVertexID,
@@ -385,7 +459,7 @@ proc computeKeyImpl(
                   keyvtxl[0][1],
                   keyvtxl[1],
                   skipLayers = skipLayers,
-                  spawnTpTasks = false,
+                  spawnTpTasks = spawnTpTasks,
                   parallel,
                   snapshotFrame,
                   keyBuf,
@@ -401,8 +475,8 @@ proc computeKeyImpl(
       rlpEncodeStoLeaf(vtx.pfx, vtx.stoData).digestTo(HashKey)
     of BoundaryNode:
       # Boundary node from a witness (no branch): pfx and childKey (absent branch
-      # hash) are sufficient to get the extension RLP. putSubtrie set the key
-      # so normally this branch is not reached.
+      # hash) are sufficient to get the extension RLP. putSubtrie sets the key,
+      # a branch collapse in deleteLeaf does not.
       let ev = BoundaryNodeRef(vtx)
       rlpEncodeExt(ev.pfx, ev.childKey).digestTo(HashKey)
     of Branches:
@@ -411,6 +485,12 @@ proc computeKeyImpl(
       let vtx = BranchRef(vtx)
       var keyvtxs: array[16, ((HashKey, VertexRef), int)]
       ?txRef.getKeys(rvid.root, vtx, keyvtxs, skipLayers, parallel)
+
+      when parallel and not spawnTpTasks:
+        if rvid.isStorageRoot and vtx.allChildBranchesPending(keyvtxs):
+          ?txRef.spawnStoChildren(
+            rvid.root, vtx, keyvtxs, batch, skipLayers, keyBuf, vtxBufQueue
+          )
 
       when spawnTpTasks:
         var

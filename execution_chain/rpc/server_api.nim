@@ -226,6 +226,9 @@ template sign(privateKey: PrivateKey, message: string): seq[byte] =
   let msgData = "\x19Ethereum Signed Message:\n" & $message.len & message
   @(sign(privateKey, msgData.toBytes()).toRaw())
 
+func newGenericException(msg: sink string): ref RpcResponseError =
+  new(RpcResponseError, SERVER_ERROR, msg)
+
 proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManager) =
   server.rpc(EthJson):
     proc eth_getBalance(data: Address, blockTag: Opt[BlockTag]): UInt256 {.raises: [ValueError].} =
@@ -395,7 +398,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
       txHash
 
-    proc eth_call(args: TransactionArgs, blockTag: Opt[BlockTag]): seq[byte] {.raises: [RpcResponseError, ValueError].} =
+    proc eth_call(args: TransactionArgs, blockTag: Opt[BlockTag]): seq[byte] {.raises: [RpcResponseError].} =
       ## Executes a new message call immediately without creating a transaction on the block chain.
       ##
       ## call: the transaction call object.
@@ -403,11 +406,11 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns the return value of executed contract.
       let
         header = api.headerFromTag(blockTag.get(defaultTag)).valueOr:
-          raise newException(ValueError, "Block not found")
+          raise newGenericException("Block not found")
         headerHash = header.computeBlockHash
         txFrame = api.chain.txFrame(headerHash)
-        res = rpcCallEvm(args, header, api.com, txFrame).valueOr:
-          raise newException(ValueError, "rpcCallEvm error: " & error)
+        res = rpcCallEvm(args, header, api.com, txFrame, DEFAULT_RPC_GAS_CAP).valueOr:
+          raise newGenericException("rpcCallEvm error: " & error)
       if res.isError:
         if res.status == StatusCode.Revert and res.output.len > 0:
           raise (ref RpcResponseError)(
@@ -415,7 +418,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
             msg: res.error,
             data: EthJson.encode(res.output.to0xHex()).JsonString,
           )
-        raise newException(ValueError, res.error)
+        raise newGenericException(res.error)
       res.output
 
     proc eth_getTransactionReceipt(data: Hash32): ReceiptObject =
@@ -431,22 +434,23 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           return nil
         tx = api.chain.txByBlockHashAndIndex(blockHash, txid).valueOr:
           return nil
-        receipt = api.chain.receiptByBlockHashAndIndex(blockHash, txid).valueOr:
+        receipts = api.chain.receiptsByBlockHash(blockHash).valueOr:
           return nil
-        prevGasUsed =
-          if txid == 0:
-            0'u64
-          else:
-            let prev = api.chain.receiptByBlockHashAndIndex(blockHash, txid - 1).valueOr:
-              return nil
-            prev.cumulativeGasUsed
 
-      return populateReceipt(receipt, receipt.cumulativeGasUsed - prevGasUsed,
-                            tx, txid, header, api.com)
+      if txid >= receipts.len.uint64:
+        return nil
+
+      var firstLogIndex = 0'u64
+      for i in 0'u64 ..< txid:
+        firstLogIndex += receipts[i].logs.len.uint64
+
+      let prevGasUsed = if txid == 0: 0'u64 else: receipts[txid - 1].cumulativeGasUsed
+      return populateReceipt(receipts[txid], receipts[txid].cumulativeGasUsed - prevGasUsed,
+                            tx, txid, firstLogIndex, header, api.com)
 
     proc eth_estimateGas(
         args: TransactionArgs, blockTag: Opt[BlockTag]
-    ): Quantity {.raises: [RpcResponseError, ValueError].} =
+    ): Quantity {.raises: [RpcResponseError].} =
       ## Generates and returns an estimate of how much gas is necessary to allow the transaction to complete.
       ## The transaction will not be added to the blockchain. Note that the estimate may be significantly more than
       ## the amount of gas actually used by the transaction, for a variety of reasons including EVM mechanics and node performance.
@@ -455,20 +459,22 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## blockTag: integer block number, block hash, or the string "latest", "earliest" or "pending", see the default block parameter.
       ## Returns the amount of gas used.
       let header = api.headerFromTag(blockTag.get(defaultTag)).valueOr:
-        raise newException(ValueError, "Block not found")
+        raise newGenericException("Block not found")
       if header.number < api.chain.baseNumber:
-        raise newException(ValueError, "Historical data not available")
+        raise newGenericException("Historical data not available")
       let
         headerHash = header.computeBlockHash
         txFrame = api.chain.txFrame(headerHash)
-        # TODO: change 0 to configureable gas cap
         gasUsed = rpcEstimateGas(args, header, api.com, txFrame, DEFAULT_RPC_GAS_CAP).valueOr:
-          let data = EthJson.encode(error.output.to0xHex()).JsonString
-          raise (ref RpcResponseError)(
-            code: 3,
-            msg: error.error,
-            data: data,
-          )
+          if error.output.len == 0:
+            raise newGenericException(error.error)
+          else:
+            let data = EthJson.encode(error.output.to0xHex()).JsonString
+            raise (ref RpcResponseError)(
+              code: 3,
+              msg: error.error,
+              data: data,
+            )
       Quantity(gasUsed)
 
     proc eth_gasPrice(): Quantity {.raises: [ValueError].} =
@@ -546,17 +552,16 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Signs a transaction that can be submitted to the network at a later time using with
       ## eth_sendRawTransaction
       let
-        address = data.`from`.get()
+        address = data.`from`.valueOr:
+          raise newException(ValueError, "Missing from address")
         acc = am[].getAccount(address).tryGet()
 
       if not acc.unlocked:
         raise newException(ValueError, "Account locked, please unlock it first")
 
       let
-        txFrame = api.frameFromTag(blockId("latest")).valueOr:
-          raise newException(ValueError, "Latest Block not found")
-        accRec = txFrame.fetchAccount(address.computeAccPath).valueOr(emptyDbAccount)
-        tx = unsignedTx(data, api.chain, accRec.nonce + 1, api.com.chainId).valueOr:
+        nonce = api.txPool.getPendingNonce(address)
+        tx = unsignedTx(data, api.chain, nonce, api.com.chainId).valueOr:
           raise newException(ValueError, error)
         eip155 = api.com.isEIP155(api.chain.latestNumber)
         signedTx = signTransaction(tx, acc.privateKey, eip155)
@@ -569,18 +574,16 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns the transaction hash, or the zero hash if the transaction is not yet available.
       ## Note: Use eth_getTransactionReceipt to get the contract address, after the transaction was mined, when you created a contract.
       let
-        address = data.`from`.get()
+        address = data.`from`.valueOr:
+          raise newException(ValueError, "Missing from address")
         acc = am[].getAccount(address).tryGet()
 
       if not acc.unlocked:
         raise newException(ValueError, "Account locked, please unlock it first")
 
       let
-        txFrame = api.frameFromTag(blockId("latest")).valueOr:
-          raise newException(ValueError, "Latest Block not found")
-        accRec = txFrame.fetchAccount(address.computeAccPath).valueOr(emptyDbAccount)
-
-        tx = unsignedTx(data, api.chain, accRec.nonce + 1, api.com.chainId).valueOr:
+        nonce = api.txPool.getPendingNonce(address)
+        tx = unsignedTx(data, api.chain, nonce, api.com.chainId).valueOr:
           raise newException(ValueError, error)
         eip155 = api.com.isEIP155(api.chain.latestNumber)
         signedTx = signTransaction(tx, acc.privateKey, eip155)
@@ -753,27 +756,28 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         prevGasUsed = GasInt(0)
         recs: seq[ReceiptObject]
         index = 0'u64
+        logIndex = 0'u64
 
       try:
         for receipt in receipts:
           let gasUsed = receipt.cumulativeGasUsed - prevGasUsed
           prevGasUsed = receipt.cumulativeGasUsed
-          recs.add populateReceipt(receipt, gasUsed, blk.transactions[index], index, blk.header, api.com)
+          recs.add populateReceipt(receipt, gasUsed, blk.transactions[index], index,
+                                   logIndex, blk.header, api.com)
           inc index
+          logIndex += receipt.logs.len.uint64
         return Opt.some(recs)
       except CatchableError:
         return Opt.none(seq[ReceiptObject])
 
     proc eth_createAccessList(
       args: TransactionArgs, quantityTag: Opt[BlockTag]
-    ): AccessListResult {.raises: [ValueError].} =
+    ): AccessListResult {.raises: [RpcResponseError].} =
       ## Generates an access list for a transaction.
-      try:
-        let header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
-          raise newException(ValueError, "Block not found")
-        return createAccessList(header, api.com, api.chain, args)
-      except CatchableError as exc:
-        return AccessListResult(error: Opt.some("createAccessList error: " & exc.msg))
+      let header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
+        raise newGenericException("Block not found")
+      result = createAccessList(header, api.com, api.chain, args).valueOr:
+        raise newGenericException(error)
 
     proc eth_baseFee(): UInt256 {.raises: [ValueError].} =
       ## Returns the base fee per gas of the next block in wei.
@@ -785,12 +789,12 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_blobBaseFee(): Quantity {.raises: [ValueError].} =
       ## Returns the base fee per blob gas in wei.
-      let header = api.headerFromTag(blockId("latest")).valueOr:
-        raise newException(ValueError, "Block not found")
-      if header.excessBlobGas.isNone:
-        raise newException(ValueError, "excessBlobGas missing from latest header")
-      let blobBaseFee =
-        getBlobBaseFee(header.excessBlobGas.get, api.com, api.com.toHardFork(header))
+      let
+        parent = api.headerFromTag(blockId("latest")).valueOr:
+          raise newException(ValueError, "Block not found")
+        fork = api.com.toHardFork(parent)
+        excessBlobGas = api.com.calcExcessBlobGas(parent, fork)
+        blobBaseFee = getBlobBaseFee(excessBlobGas, api.com, fork)
       if blobBaseFee > high(uint64).u256:
         raise newException(ValueError, "blobBaseFee is bigger than uint64.max")
       return w3Qty blobBaseFee.truncate(uint64)

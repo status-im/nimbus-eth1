@@ -39,6 +39,7 @@ type
   TxPacker = ref object
     # Packer state
     vmState: BaseVMState
+    extraData: seq[byte]
     numBlobPerBlock: int
     txsRlpSize: uint64
     withdrawalsRlpSize: uint64
@@ -50,11 +51,7 @@ type
     receiptsRoot: Hash32
     logsBloom: Bloom
     packedTxs: seq[TxItemRef]
-    withdrawalReqs: seq[byte]
-    consolidationReqs: seq[byte]
-    depositReqs: seq[byte]
-    builderDepositReqs: seq[byte]
-    builderExitReqs: seq[byte]
+    reqs: BlockRequests
 
 const
   receiptsExtensionSize = ##\
@@ -108,32 +105,36 @@ func rlpUintLen(v: uint64): uint64 =
   if v < 128: 1'u64
   else: 1'u64 + rlpLengthBytes(v)
 
-proc prospectiveHeaderFixedSize(xp: TxPoolRef): uint64 =
+func blockTxLen(item: TxItemRef): uint64 =
+  ## Encoded size inside the block body, where a typed tx (`type || payload`)
+  ## is wrapped in an RLP byte string
+  if item.tx.txType == TxLegacy: item.rlpSize
+  else: rlpListPrefixLen(item.rlpSize) + item.rlpSize
+
+proc prospectiveHeaderFixedSize(xp: TxPoolRef, extraData: seq[byte]): uint64 =
   ## RLP payload size of the post-Osaka header, minus `gasUsed` and
   ## `blobGasUsed` — the only fields whose encoded size depends on the packed
   ## txs. Everything else is either known before packing starts or fixed-width
   ## (hash roots, bloom).
-  let
-    vmState = xp.vmState
-    com = vmState.com
+  let vmState = xp.vmState
 
   var header = Header(
     number:        vmState.blockNumber,
     gasLimit:      vmState.blockCtx.gasLimit,
     gasUsed:       0,
     timestamp:     xp.timestamp,
-    extraData:     getExtraData(com),
+    extraData:     extraData,
     baseFeePerGas: Opt.some(xp.baseFee.u256),
   )
-  if com.isShanghaiOrLater(xp.timestamp):
+  if vmState.fork >= FkShanghai:
     header.withdrawalsRoot = Opt.some(default(Hash32))
-  if com.isCancunOrLater(xp.timestamp):
+  if vmState.fork >= FkCancun:
     header.parentBeaconBlockRoot = Opt.some(default(Hash32))
     header.blobGasUsed = Opt.some(0'u64)
     header.excessBlobGas = Opt.some(vmState.blockCtx.excessBlobGas)
-  if com.isPragueOrLater(xp.timestamp):
+  if vmState.fork >= FkPrague:
     header.requestsHash = Opt.some(default(Hash32))
-  if com.isAmsterdamOrLater(xp.timestamp):
+  if vmState.fork >= FkAmsterdam:
     header.blockAccessListHash = Opt.some(default(Hash32))
     header.slotNumber = Opt.some(xp.slotNumber)
 
@@ -150,7 +151,7 @@ func prospectiveBlockSize(pst: TxPacker, item: TxItemRef): uint64 =
     gasUsed = min(vmState.blockGasUsed + item.tx.gasLimit, vmState.blockCtx.gasLimit)
     blobGasUsed = vmState.blobGasUsed + item.tx.getTotalBlobGas
     headerLen = pst.headerFixedSize + rlpUintLen(gasUsed) + rlpUintLen(blobGasUsed)
-    txsLen = pst.txsRlpSize + item.rlpSize
+    txsLen = pst.txsRlpSize + item.blockTxLen
     bodyLen = rlpListPrefixLen(headerLen) + headerLen +
               rlpListPrefixLen(txsLen) + txsLen +
               1 +   # empty ommers list
@@ -170,11 +171,12 @@ func classifyPackedNext(vmState: BaseVMState): bool =
 # Private functions: packer packerVmExec() helpers
 # ------------------------------------------------------------------------------
 
-proc vmExecInit(xp: TxPoolRef): Result[TxPacker, string] =
+proc vmExecInit(xp: TxPoolRef, extraData: Opt[seq[byte]]): Result[TxPacker, string] =
   let
     vmState = xp.vmState
     packer = TxPacker(
       vmState: vmState,
+      extraData: extraData.get(getExtraData(vmState.com)),
       numBlobPerBlock: 0,
       blockValue: 0.u256,
       stateRoot: vmState.parent.stateRoot,
@@ -185,7 +187,7 @@ proc vmExecInit(xp: TxPoolRef): Result[TxPacker, string] =
   if xp.nextFork >= FkShanghai:
     packer.withdrawalsRlpSize = rlp.getEncodedLength(xp.withdrawals).uint64
   if xp.nextFork >= FkOsaka:
-    packer.headerFixedSize = xp.prospectiveHeaderFixedSize()
+    packer.headerFixedSize = xp.prospectiveHeaderFixedSize(packer.extraData)
 
   # Setup block access list tracker for pre‑execution system calls
   if vmState.balTrackerEnabled:
@@ -207,30 +209,24 @@ proc vmExecInit(xp: TxPoolRef): Result[TxPacker, string] =
 
   ok(packer)
 
-proc vmExecGrabItem(pst: var TxPacker; item: TxItemRef): bool =
-  ## Greedily collect & compact items as long as the accumulated `gasLimit`
-  ## values are below the maximum block size.
+template packItem(pst: var TxPacker; item: TxItemRef; skip, stop: untyped) =
   let
     vmState = pst.vmState
 
   # Nothing fits once less gas than the cheapest possible tx needs is left
   if vmState.blockCtx.gasLimit - vmState.blockGasUsed < vmState.fork.minTxGas:
-    return StopCollecting
+    stop("block gas limit reached")
 
-  # Same check `processTransaction` starts with, minus building its error
-  # message. The pool then skips the sender's later txs, as they can't fit
-  # without this one.
-  template doesNotFit(_: untyped) =
-    return ContinueWithNextAccount
-
+  # Same check `processTransaction` starts with. The pool then skips the
+  # sender's later txs, as they can't fit without this one.
   let intrinsic = item.tx.intrinsicGas(vmState.hardFork, item.sender)
-  checkBlockGasCapacity(vmState, item.tx, intrinsic, doesNotFit)
+  checkBlockGasCapacity(vmState, item.tx, intrinsic, skip)
 
   # EIP-4844
   if item.tx.txType == TxEip4844:
     # EIP-7594
     if vmState.fork >= FkOsaka and item.tx.versionedHashes.len.uint64 > MAX_BLOBS_PER_TX:
-      return ContinueWithNextAccount
+      skip("too many blobs in transaction: " & $item.tx.versionedHashes.len)
 
     let
       maxBlobs = vmState.com.maxBlobs
@@ -243,14 +239,14 @@ proc vmExecGrabItem(pst: var TxPacker; item: TxItemRef): bool =
         else:
           maxForkBlobsPerBlock
     if (pst.numBlobPerBlock + item.tx.versionedHashes.len).uint64 > maxBlobsPerBlock:
-      return ContinueWithNextAccount
+      skip("blobs per block exceed limit of " & $maxBlobsPerBlock)
 
   # EIP-7934: a tx that cannot fit within the block RLP size limit must not
   # be executed at all, otherwise the header gas values, receipts and the
   # EIP-7928 block access list would commit to a tx missing from the body
   if vmState.fork >= FkOsaka and
       pst.prospectiveBlockSize(item) > MAX_RLP_BLOCK_SIZE.uint64:
-    return ContinueWithNextAccount
+    skip("block would exceed MAX_RLP_BLOCK_SIZE")
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.setBlockAccessIndex(pst.packedTxs.len() + 1)
@@ -260,8 +256,8 @@ proc vmExecGrabItem(pst: var TxPacker; item: TxItemRef): bool =
             intrinsic = Opt.some(intrinsic))
   if rc.isErr:
     if vmState.classifyPackedNext():
-      return ContinueWithNextAccount
-    return StopCollecting
+      skip(rc.error)
+    stop(rc.error)
 
   # Finish book-keeping
   let inx = pst.packedTxs.len
@@ -271,16 +267,34 @@ proc vmExecGrabItem(pst: var TxPacker; item: TxItemRef): bool =
     vmState.receipts.setLen(inx + receiptsExtensionSize)
     vmState.receiptBlooms.setLen(inx + receiptsExtensionSize)
 
-  vmState.blockLogs.addDepositLogs(vmState.txLogs, vmState.com.depositContractAddress)
+  parseDepositLogs(
+    vmState.depositReqs, vmState.txLogs, vmState.com.depositContractAddress
+  ).isOkOr:
+    stop(error)
+  # calc logs bloom first, because makeReceipt will swallow vmState.txLogs
+  vmState.receiptBlooms[inx] = calcLogsBloom(vmState.txLogs)
   vmState.receipts[inx] = vmState.makeReceipt(item.tx.txType)
-  vmState.receiptBlooms[inx] = calcLogsBloom(vmState.receipts[inx].logs)
 
   pst.packedTxs.add item
   pst.numBlobPerBlock += item.tx.versionedHashes.len
   pst.blockValue += rc.value.txFee
-  pst.txsRlpSize += item.rlpSize
+  pst.txsRlpSize += item.blockTxLen
 
+proc vmExecGrabItem(pst: var TxPacker; item: TxItemRef): bool =
+  ## Greedily collect & compact items as long as the accumulated `gasLimit`
+  ## values are below the maximum block size.
+  template skip(_: untyped) =
+    return ContinueWithNextAccount
+  template stop(_: untyped) =
+    return StopCollecting
+  pst.packItem(item, skip, stop)
   ContinueWithNextAccount
+
+proc vmExecPackItem(pst: var TxPacker; item: TxItemRef): Result[void, string] =
+  template fail(msg: untyped) =
+    return err("transaction " & $item.id & " could not be included: " & msg)
+  pst.packItem(item, fail, fail)
+  ok()
 
 proc vmExecCommit(pst: var TxPacker, xp: TxPoolRef): Result[void, string] =
   let
@@ -304,18 +318,12 @@ proc vmExecCommit(pst: var TxPacker, xp: TxPoolRef): Result[void, string] =
 
   # EIP-6110, EIP-7002, EIP-7251
   if vmState.fork >= FkPrague:
-    pst.withdrawalReqs = ?processDequeueWithdrawalRequests(vmState)
-    pst.consolidationReqs = ?processDequeueConsolidationRequests(vmState)
-    pst.depositReqs = ?parseDepositLogs(vmState.blockLogs)
-
-    if vmState.fork >= FkAmsterdam:
-      # EIP-8282
-      pst.builderDepositReqs = ?processBuilderDepositRequests(vmState)
-      pst.builderExitReqs = ?processBuilderExitRequests(vmState)
+    pst.reqs.deposit = move vmState.depositReqs
+    ?processBlockRequests(vmState, pst.reqs)
 
 
   # Finish up, then vmState.ledger.stateRoot may be accessed
-  ledger.persist(clearEmptyAccount = vmState.fork >= FkSpurious)
+  ledger.persist(vmState.fork.clearEmptyAccounts())
 
   # Update flexi-array, set proper length
   vmState.receipts.setLen(pst.packedTxs.len)
@@ -335,12 +343,19 @@ proc vmExecCommit(pst: var TxPacker, xp: TxPoolRef): Result[void, string] =
 # Public functions
 # ------------------------------------------------------------------------------
 
-proc packerVmExec*(xp: TxPoolRef): Result[TxPacker, string] =
-  ## Execute as much transactions as possible.
-  var pst = xp.vmExecInit.valueOr:
+proc packerVmExec*(
+    xp: TxPoolRef,
+    txs = Opt.none(seq[TxItemRef]),
+    extraData = Opt.none(seq[byte])
+): Result[TxPacker, string] =
+  ## Execute as much transactions as possible, or exactly `txs` when given.
+  var pst = xp.vmExecInit(extraData).valueOr:
     return err(error)
 
-  if xp.isOrdered:
+  if txs.isSome:
+    for item in txs.get:
+      ?pst.vmExecPackItem(item)
+  elif xp.isOrdered:
     for item in xp.byOrder:
       let rc = pst.vmExecGrabItem(item)
       if rc == StopCollecting:
@@ -356,9 +371,7 @@ proc packerVmExec*(xp: TxPoolRef): Result[TxPacker, string] =
 
 func assembleHeader*(pst: TxPacker, xp: TxPoolRef): Header =
   ## Generate a new header, a child of the cached `head`
-  let
-    vmState = pst.vmState
-    com = vmState.com
+  let vmState = pst.vmState
 
   var header = Header(
     parentHash:    vmState.blockCtx.parentHash,
@@ -372,38 +385,24 @@ func assembleHeader*(pst: TxPacker, xp: TxPoolRef): Header =
     gasLimit:      vmState.blockCtx.gasLimit,
     gasUsed:       vmState.cumulativeGasUsed,
     timestamp:     xp.timestamp,
-    extraData:     getExtraData(com),
+    extraData:     pst.extraData,
     mixHash:       xp.prevRandao,
     nonce:         default(Bytes8),
     baseFeePerGas: Opt.some(xp.baseFee.u256),
     )
 
-  if com.isShanghaiOrLater(xp.timestamp):
+  if vmState.fork >= FkShanghai:
     header.withdrawalsRoot = Opt.some(calcWithdrawalsRoot(xp.withdrawals))
 
-  if com.isCancunOrLater(xp.timestamp):
+  if vmState.fork >= FkCancun:
     header.parentBeaconBlockRoot = Opt.some(xp.parentBeaconBlockRoot)
     header.blobGasUsed = Opt.some vmState.blobGasUsed
     header.excessBlobGas = Opt.some vmState.blockCtx.excessBlobGas
 
-  if com.isPragueOrLater(xp.timestamp):
-    let requestsHash = if com.isAmsterdamOrLater(xp.timestamp):
-        calcRequestsHash([
-          (DEPOSIT_REQUEST_TYPE, pst.depositReqs),
-          (WITHDRAWAL_REQUEST_TYPE, pst.withdrawalReqs),
-          (CONSOLIDATION_REQUEST_TYPE, pst.consolidationReqs),
-          (BUILDER_DEPOSIT_REQUEST_TYPE, pst.builderDepositReqs),
-          (BUILDER_EXIT_REQUEST_TYPE, pst.builderExitReqs),
-        ])
-      else:
-        calcRequestsHash([
-          (DEPOSIT_REQUEST_TYPE, pst.depositReqs),
-          (WITHDRAWAL_REQUEST_TYPE, pst.withdrawalReqs),
-          (CONSOLIDATION_REQUEST_TYPE, pst.consolidationReqs)
-        ])
-    header.requestsHash = Opt.some(requestsHash)
+  if vmState.fork >= FkPrague:
+    header.requestsHash = Opt.some(calcRequestsHash(pst.reqs, vmState.fork))
 
-  if com.isAmsterdamOrLater(xp.timestamp):
+  if vmState.fork >= FkAmsterdam:
     let bal = vmState.blockAccessList.expect("block access list exists")
     header.blockAccessListHash = Opt.some(bal[].computeBlockAccessListHash())
     header.slotNumber = Opt.some(xp.slotNumber)
@@ -415,23 +414,8 @@ func assembleHeader*(pst: TxPacker, xp: TxPoolRef): Header =
 func blockValue*(pst: TxPacker): UInt256 =
   pst.blockValue
 
-func executionRequests*(pst: var TxPacker): seq[seq[byte]] =
-  template append(dst, reqType, reqData) =
-    if reqData.len > 0:
-      reqData.insert(reqType)
-      dst.add(move(reqData))
-
-  result.append(DEPOSIT_REQUEST_TYPE, pst.depositReqs)
-  result.append(WITHDRAWAL_REQUEST_TYPE, pst.withdrawalReqs)
-  result.append(CONSOLIDATION_REQUEST_TYPE, pst.consolidationReqs)
-
-  # EIP-8282: must mirror `assembleHeader`, which folds these into
-  # `requestsHash`. Omitting them here yields a payload whose recomputed
-  # requestsHash disagrees with the committed header, i.e. a block hash
-  # mismatch on every `engine_newPayload` receiver -- including ourselves.
-  if pst.vmState.fork >= FkAmsterdam:
-    result.append(BUILDER_DEPOSIT_REQUEST_TYPE, pst.builderDepositReqs)
-    result.append(BUILDER_EXIT_REQUEST_TYPE, pst.builderExitReqs)
+func executionRequests*(pst: TxPacker): seq[seq[byte]] =
+  executionRequests(pst.reqs, pst.vmState.fork)
 
 iterator packedTxs*(pst: TxPacker): TxItemRef =
   for item in pst.packedTxs:

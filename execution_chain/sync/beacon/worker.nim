@@ -40,6 +40,9 @@ proc statusLog(ctx: BeaconCtxRef) =
   logScope:
     topics = "ticker"
 
+  if ctx.pool.standByMode != BeaconServerMode.none: # not in stand-by mode
+    return
+
   let now = Moment.now()
   if now < ctx.pool.lastStatusLog + statusLogInterval:
     return
@@ -50,6 +53,9 @@ proc statusLog(ctx: BeaconCtxRef) =
     # `latestConsHeadNumber` is only updated while there is something to sync,
     # otherwise it stays behind the chain head.
     target = max(ctx.hdrCache.latestConsHeadNumber, head)
+    eta = if ctx.pool.syncState == BeaconState.headers: ctx.hdrEta.toStr
+          elif ctx.pool.syncState == BeaconState.blocks: ctx.blkEta.toStr
+          else: "n/a"
 
   info "Execution chain status",
     head,
@@ -59,7 +65,7 @@ proc statusLog(ctx: BeaconCtxRef) =
     target,
     distance=(target - head),
     syncState=($ctx.pool.syncState),
-    eta=ctx.pool.syncEta.avg.toStr,
+    eta,
     nSyncPeers=ctx.nSyncPeers(),
     nPeers=ctx.node.numPeers,
     lastFcu=ctx.lastFcuStr()
@@ -177,7 +183,7 @@ proc runPool*(
 
 template runPeer*(
     buddy: BeaconPeerRef;
-    rank: PeerRanking;
+    peerRank: PeerRanking;
     info: static[string];
       ): Duration =
   ## Async/template
@@ -192,11 +198,12 @@ template runPeer*(
     if buddy.somethingToCollectOrUnstage():
 
       trace info & ": Start processing", peer=buddy.peer,
-        thPut=buddy.only.thPutStats.toMeanVar.toStr, rankInfo=($rank.assessed),
-        rank=(if rank.ranking < 0: "n/a" else: $rank.ranking),
+        thPut=buddy.only.thPutStats.toMeanVar.toStr,
+        rankInfo=($peerRank.assessed),
+        rank=(if peerRank.ranking < 0: "n/a" else: $peerRank.ranking),
         nSyncPeers=buddy.ctx.nSyncPeers(), state=($buddy.syncState)
 
-      if rank.assessed == rankingTooLow:
+      if peerRank.assessed == rankingTooLow:
         # Tell the scheduler to wait a bit longer before next invocation.
         # The reasoning is that in case of a low rank labelling, all slots
         # for peers downloading can be filled with higher ranking peers. And

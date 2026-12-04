@@ -171,6 +171,15 @@ proc get*(kvt: CoreDbTxRef; key: openArray[byte]): CoreDbRc[seq[byte]] =
   else:
     err(rc.error.toError(""))
 
+proc get*(kvt: CoreDbTxRef; key: openArray[byte]; onData: KvpDataProc): CoreDbRc[void] =
+  let rc = kvt.kvt.get(key, onData)
+  if rc.isOk:
+    ok()
+  elif rc.error == GetNotFound:
+    err(rc.error.toError("", KvtNotFound))
+  else:
+    err(rc.error.toError(""))
+
 proc getOrEmpty*(kvt: CoreDbTxRef; key: openArray[byte]): CoreDbRc[seq[byte]] =
   ## Variant of `get()` returning an empty `seq[byte]` if the key is not found
   ## on the database.
@@ -219,18 +228,6 @@ proc put*(
     val: openArray[byte];
       ): CoreDbRc[void] =
   kvt.kvt.put(key, val).isOkOr:
-    return err(error.toError(""))
-
-  ok()
-
-proc putMove*(
-    kvt: CoreDbTxRef;
-    key: openArray[byte];
-    val: var seq[byte];
-      ): CoreDbRc[void] =
-  ## Variant of `put()` that takes over ownership of `val` instead of
-  ## copying it - the caller must not use `val` after this call
-  kvt.kvt.putMove(key, val).isOkOr:
     return err(error.toError(""))
 
   ok()
@@ -287,27 +284,18 @@ proc deleteAccount*(
 
   ok()
 
-proc clearStorage*(
-    acc: CoreDbTxRef;
-    accPath: Hash32;
-      ): CoreDbRc[void] =
-  ## Delete all data slots from the storage area associated with the
-  ## particular account indexed by the key `accPath`.
-  ##
-  acc.aTx.clearStorage(accPath).isOkOr:
-    return err(error.toError(""))
-
-  ok()
-
 proc mergeAccount*(
     acc: CoreDbTxRef;
     accPath: Hash32;
     accRec: CoreDbAccount;
+    clearStorage: bool;
       ): CoreDbRc[void] =
   ## Add or update the argument account data record `account`. Note that the
   ## `account` argument uniquely idendifies the particular account address.
   ##
-  acc.aTx.mergeAccount(accPath, accRec).isOkOr:
+  ## With `clearStorage == true`, any existing storage trie will be deleted.
+  ##
+  acc.aTx.mergeAccount(accPath, accRec, clearStorage).isOkOr:
     return err(error.toError(""))
 
   ok()
@@ -374,16 +362,32 @@ proc proof*(
 proc multiProof*(
     acc: CoreDbTxRef;
     paths: Table[Hash32, seq[Hash32]];
+    topNodes: openArray[RootedVertexID];
     multiProof: var seq[seq[byte]]
       ): CoreDbRc[void] =
   ## Returns a multiproof for every account and storage path specified
-  ## in the paths table. All rlp-encoded trie nodes from all account
-  ## and storage proofs are returned in a single list.
+  ## in the paths table, plus the top node of each of the `topNodes`
+  ## vertices. All rlp-encoded trie nodes are returned in a single list.
 
-  acc.aTx.makeMultiProof(paths, multiProof).isOkOr:
+  acc.aTx.makeMultiProof(paths, topNodes, multiProof).isOkOr:
     return err(error.toError("", ProofCreate))
 
   ok()
+
+proc getCollapsedSiblings*(acc: CoreDbTxRef): seq[RootedVertexID] =
+  ## Top nodes the witness needs because a deletion collapsed their branch
+  acc.aTx.getCollapsedSiblings()
+
+proc clearCollapsedSiblings*(acc: CoreDbTxRef) =
+  acc.aTx.collapsedSiblings.setLen(0)
+
+proc hasUnprovenCollapse*(acc: CoreDbTxRef): bool =
+  ## Stateless only: true if the trie still has a branch that collapsed onto a
+  ## child absent from the witness.
+  acc.aTx.hasUnprovenCollapse()
+
+proc `collectWitness=`*(acc: CoreDbTxRef, collect: bool) =
+  acc.aTx.collectWitness = collect
 
 # ------------ storage ---------------
 
@@ -417,13 +421,28 @@ proc fetchSlot*(
     return err(error.toError(""))
   ok res
 
-proc deleteSlot*(
-    acc: CoreDbTxRef;
-    accPath: Hash32;
-    stoPath: Hash32;
-      ):  CoreDbRc[void] =
-  ## Like `delete()` but with cascaded index `(accPath,slot)`.
-  acc.aTx.deleteSlot(accPath, stoPath).isOkOr:
+template warmAccountPath*(acc: CoreDbTxRef; accPath: Hash32; warmForStateRoot: bool) =
+  acc.aTx.warmAccountPath(accPath, warmForStateRoot)
+
+proc warmStorageID*(acc: CoreDbTxRef; accPath: Hash32): Opt[VertexID] =
+  let stoID = acc.aTx.fetchStorageID(accPath).valueOr:
+    return Opt.none(VertexID)
+  if stoID.isValid:
+    Opt.some(stoID)
+  else:
+    Opt.none(VertexID)
+
+template warmSlotPath*(
+    acc: CoreDbTxRef; stoID: VertexID; stoPath: Hash32; warmForStateRoot: bool) =
+  acc.aTx.warmSlotPath(stoID, stoPath, warmForStateRoot)
+
+proc mergeSlots*(
+    acc: CoreDbTxRef,
+    accPath: Hash32,
+    slots: varargs[(Hash32, UInt256)]
+      ): CoreDbRc[void] =
+  ## Update the given storage slots - 0 removes the slot from the trie
+  acc.aTx.mergeSlots(accPath, slots).isOkOr:
     return err(error.toError(""))
 
   ok()
@@ -434,7 +453,7 @@ proc mergeSlot*(
     stoPath: Hash32;
     stoData: UInt256;
       ): CoreDbRc[void] =
-  ## Like `merge()` but with cascaded index `(accPath,slot)`.
+  ## Update the given storage slot - 0 removes the slot from the trie
   acc.aTx.mergeSlot(accPath, stoPath, stoData).isOkOr:
     return err(error.toError(""))
 
@@ -505,7 +524,10 @@ proc txFrameBegin*(
 proc parent*(tx: CoreDbTxRef): CoreDbTxRef =
   assert not tx.kvt.isNil()
   assert not tx.aTx.parent.isNil()
-  CoreDbTxRef(kvt: tx.kvt, aTx: tx.aTx.parent)
+  CoreDbTxRef(kvt: tx.kvt, aTx: tx.aTx.parent, blockHashFn: tx.blockHashFn)
+
+proc isChildOf*(tx, parent: CoreDbTxRef): bool =
+  tx.aTx.parent == parent.aTx
 
 proc checkpoint*(tx: CoreDbTxRef, blockNumber: BlockNumber, skipSnapshot = false) =
   tx.aTx.checkpoint(blockNumber, skipSnapshot)

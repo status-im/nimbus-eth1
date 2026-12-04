@@ -36,12 +36,18 @@ proc callVMState(
   let vmState = BaseVMState.new(Header(number: header.number - 1), header, com, txFrame)
 
   # A call without fees runs with a zero base fee, like geth with NoBaseFee.
-  if args.gasPrice.get(0.Quantity).uint64 == 0 and
-      args.maxFeePerGas.get(0.Quantity).uint64 == 0 and
-      args.maxPriorityFeePerGas.get(0.Quantity).uint64 == 0:
+  if args.gasPrice.get(0.u256).isZero and
+      args.maxFeePerGas.get(0.u256).isZero and
+      args.maxPriorityFeePerGas.get(0.u256).isZero:
     vmState.blockCtx.baseFeePerGas = 0
 
   vmState
+
+func checkGasLimit(tx: Transaction, intrinsic: IntrinsicGas): Result[void, string] =
+  if tx.gasLimit < intrinsic.minGasLimit:
+    return err("insufficient gas for intrinsic cost or calldata floor: have " &
+      $tx.gasLimit & ", want " & $intrinsic.minGasLimit)
+  ok()
 
 proc rpcCallEvm*(
     args: TransactionArgs,
@@ -61,9 +67,10 @@ proc rpcCallEvm*(
     vmState.dispose()
 
   let
-    tx = ? toTransaction(vmState, args, globalGasCap, header)
+    tx = ? toTransaction(vmState, args, globalGasCap)
     intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
-    params = tx.callParams(args.sender, vmState, intrinsic)
+  ? tx.checkGasLimit(intrinsic)
+  let params = tx.callParams(args.sender, vmState, intrinsic)
 
   ok(runComputation(params, CallResult))
 
@@ -72,9 +79,10 @@ proc rpcCallEvm*(
 ): Result[CallResult, string] =
   # TODO: globalGasCap should configurable by user
   let
-    tx = ? toTransaction(vmState, args, globalGasCap, header)
+    tx = ? toTransaction(vmState, args, globalGasCap)
     intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
-    params = tx.callParams(args.sender, vmState, intrinsic)
+  ? tx.checkGasLimit(intrinsic)
+  let params = tx.callParams(args.sender, vmState, intrinsic)
   ok(runComputation(params, CallResult))
 
 proc rpcEstimateGas*(
@@ -83,7 +91,7 @@ proc rpcEstimateGas*(
   # Binary search the gas requirement, as it may be higher than the amount used
   let
     fork = vmState.fork
-    tx = toTransaction(vmState, args, gasCap, header).valueOr:
+    tx = toTransaction(vmState, args, gasCap).valueOr:
       return err(OutputResult(error: error))
     intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
     params = tx.callParams(args.sender, vmState, intrinsic)
@@ -102,7 +110,7 @@ proc rpcEstimateGas*(
   let feeCap = params.effectiveGasPrice
 
   # Recap the highest gas limit with account's available balance.
-  if feeCap > 0:
+  if not feeCap.isZero:
     if args.source.isNone:
       return err(OutputResult(error: "source is none, expect some"))
 
@@ -115,7 +123,7 @@ proc rpcEstimateGas*(
           $available & ", expect: " & $value))
       available -= value
 
-    let allowance = available div feeCap.u256
+    let allowance = available div feeCap
     # If the allowance is larger than maximum GasInt, skip checking
     if allowance < high(GasInt).u256 and hi > allowance.truncate(GasInt):
       let transfer = args.value.get(0.u256)
@@ -133,7 +141,7 @@ proc rpcEstimateGas*(
     hi = gasCap
 
   let
-    minGasLimit = max(intrinsic.execution, intrinsic.floorDataGas)
+    minGasLimit = intrinsic.minGasLimit
 
   # Create a helper to check if a gas allowance results in an executable transaction
   proc executable(gasLimit: GasInt): Result[CallResult, OutputResult] =

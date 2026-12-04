@@ -98,6 +98,17 @@ when defined(metrics):
           timestamp = timestamp,
         )
 
+template cacheKeylessVtx(
+    rdb: var RdbInst, rvid: RootedVertexID, vtxBuf: VertexBuf, flags: set[GetVtxFlag]
+) =
+  # Key reads follow a different access pattern so they don't evict vertex
+  # cache entries, except to cache a leaf when `FillCache` is set
+  if (
+    GetVtxFlag.FillCache in flags and
+    vtxBuf.data().deblobifyType(VertexRef).expect("valid data in db") in Leaves
+  ) or rdb.rdVtxLru.len < rdb.rdVtxLru.capacity:
+    rdb.rdVtxLru.put(rvid, vtxBuf)
+
 # ------------------------------------------------------------------------------
 # Public functions
 # ------------------------------------------------------------------------------
@@ -123,15 +134,14 @@ proc getKey*(
 ): Result[(HashKey, VertexRef), (AristoError, string)] =
   block:
     # Try LRU cache first
-    let rc =
-      if GetVtxFlag.PeekCache in flags:
-        rdb.rdKeyLru.peek(rvid)
-      else:
-        rdb.rdKeyLru.get(rvid)
-
-    if rc.isOk:
-      rdbKeyLruStats[rvid.to(RdbStateType)].inc(true)
-      return ok((rc.value, nil))
+    if GetVtxFlag.PeekCache in flags:
+      rdb.rdKeyLru.withPeek(rvid, cached):
+        rdbKeyLruStats[rvid.to(RdbStateType)].inc(true)
+        return ok((cached.key, nil))
+    else:
+      rdb.rdKeyLru.withGet(rvid, cached):
+        rdbKeyLruStats[rvid.to(RdbStateType)].inc(true)
+        return ok((cached.key, nil))
 
     rdbKeyLruStats[rvid.to(RdbStateType)].inc(false)
 
@@ -165,10 +175,8 @@ proc getKey*(
       (GetVtxFlag.PeekCache notin flags or rdb.rdKeyLru.len < rdb.rdKeyLru.capacity):
     rdb.rdKeyLru.put(rvid, res.value())
 
-  if res.isNone() and rdb.rdVtxLru.len < rdb.rdVtxLru.capacity:
-    # Don't invalidate vertex cache entries because of key reads - the latter
-    # follow a different access pattern!
-    rdb.rdVtxLru.put(rvid, vtxBuf)
+  if res.isNone():
+    rdb.cacheKeylessVtx(rvid, vtxBuf, flags)
 
   let vtx =
     if res.isNone():
@@ -200,25 +208,24 @@ proc getKeys*(
   for i, rvid in rvids:
     block lookup:
       block:
-        let rc =
-          if GetVtxFlag.PeekCache in flags:
-            rdb.rdKeyLru.peek(rvid)
-          else:
-            rdb.rdKeyLru.get(rvid)
-
-        if rc.isOk:
-          rdbKeyLruStats[rvid.to(RdbStateType)].inc(true)
-          keyvtxs[i] = (rc.value, VertexRef(nil))
-          break lookup
+        if GetVtxFlag.PeekCache in flags:
+          rdb.rdKeyLru.withPeek(rvid, cached):
+            rdbKeyLruStats[rvid.to(RdbStateType)].inc(true)
+            keyvtxs[i] = (cached.key, VertexRef(nil))
+            break lookup
+        else:
+          rdb.rdKeyLru.withGet(rvid, cached):
+            rdbKeyLruStats[rvid.to(RdbStateType)].inc(true)
+            keyvtxs[i] = (cached.key, VertexRef(nil))
+            break lookup
 
         rdbKeyLruStats[rvid.to(RdbStateType)].inc(false)
 
       block:
         var leafVtx: VertexRef
         rdb.rdVtxLru.withPeek(rvid, cached):
-          let vtx = cached.data().deblobify(VertexRef).expect("valid data in db")
-          if vtx.vType in Leaves:
-            leafVtx = vtx
+          if cached.data().deblobifyType(VertexRef).expect("valid data in db") in Leaves:
+            leafVtx = cached.data().deblobify(VertexRef).expect("valid data in db")
 
         if not leafVtx.isNil:
           keyvtxs[i] = (VOID_HASH_KEY, leafVtx)
@@ -282,8 +289,8 @@ proc getKeys*(
         (GetVtxFlag.PeekCache notin flags or rdb.rdKeyLru.len < rdb.rdKeyLru.capacity):
       rdb.rdKeyLru.put(rvid, res.value())
 
-    if res.isNone() and rdb.rdVtxLru.len < rdb.rdVtxLru.capacity:
-      rdb.rdVtxLru.put(rvid, vtxBufs[j])
+    if res.isNone():
+      rdb.cacheKeylessVtx(rvid, vtxBufs[j], flags)
 
     keyvtxs[i] =
       if res.isSome():
@@ -301,14 +308,14 @@ proc getVtx*(
 ): Result[VertexRef, (AristoError, string)] =
   # Try LRU cache first
   block:
-    let rc =
-      if GetVtxFlag.PeekCache in flags:
-        rdb.rdBranchLru.peek(rvid)
-      else:
-        rdb.rdBranchLru.get(rvid)
-    if rc.isOk():
-      rdbBranchLruStats[rvid.to(RdbStateType)].inc(true)
-      return ok(BranchRef.init(rc[][0], rc[][1]))
+    if GetVtxFlag.PeekCache in flags:
+      rdb.rdBranchLru.withPeek(rvid, cached):
+        rdbBranchLruStats[rvid.to(RdbStateType)].inc(true)
+        return ok(BranchRef.init(cached.startVid, cached.used))
+    else:
+      rdb.rdBranchLru.withGet(rvid, cached):
+        rdbBranchLruStats[rvid.to(RdbStateType)].inc(true)
+        return ok(BranchRef.init(cached.startVid, cached.used))
 
   block:
     var vtx: VertexRef
@@ -358,7 +365,7 @@ proc getVtx*(
   if GetVtxFlag.PeekCache notin flags:
     if res.value.vType == Branch:
       let vtx = BranchRef(res.value())
-      rdb.rdBranchLru.put(rvid, (vtx.startVid, vtx.used))
+      rdb.rdBranchLru.put(rvid, vtx.startVid, vtx.used)
     else:
       rdb.rdVtxLru.put(rvid, vtxBuf)
 

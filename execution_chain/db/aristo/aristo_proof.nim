@@ -34,11 +34,6 @@ type
   NodesCache = Table[RootedVertexID, array[2, seq[byte]]]
     ## Caches up to two rlp encoded trie nodes in each value
 
-template appendNodes(chain: var seq[seq[byte]], nodePair: array[2, seq[byte]]) =
-  chain.add(nodePair[0])
-  if nodePair[1].len() > 0:
-    chain.add(nodePair[1])
-
 proc chainRlpNodes(
     db: AristoTxRef,
     rvid: RootedVertexID,
@@ -126,7 +121,7 @@ proc makeAccountProof*(
   var
     nodesCache: NodesCache
     proof: seq[seq[byte]]
-  let exists = ?db.makeProof(STATE_ROOT_VID, NibblesBuf.fromBytes accPath.data, nodesCache, proof)
+  let exists = ?db.makeProof(STATE_ROOT_VID, accPath.to(NibblesBuf), nodesCache, proof)
   ok((proof, exists))
 
 proc makeStorageProof*(
@@ -144,7 +139,7 @@ proc makeStorageProof*(
   var
     nodesCache: NodesCache
     proof: seq[seq[byte]]
-  let exists = ?db.makeProof(vid, NibblesBuf.fromBytes stoPath.data, nodesCache, proof)
+  let exists = ?db.makeProof(vid, stoPath.to(NibblesBuf), nodesCache, proof)
   ok((proof, exists))
 
 proc makeStorageProofs*(
@@ -162,9 +157,18 @@ proc makeStorageProofs*(
     var nodesCache: NodesCache
     for i, stoPath in stoPaths:
       discard
-        ?db.makeProof(vid, NibblesBuf.fromBytes stoPath.data, nodesCache, proofs[i])
+        ?db.makeProof(vid, stoPath.to(NibblesBuf), nodesCache, proofs[i])
 
   ok(proofs)
+
+template inclHashed(proofNodes: var HashSet[seq[byte]], node: seq[byte]) =
+  # Embedded (<32 byte) nodes are left out as in the spec, their parent holds
+  # them. The root nodes of the account and storage tries are always larger.
+  # TODO: Doing this in `chainRlpNodes` would also align eth_getProof with
+  # other clients, but the chain-based verifier then needs to decode
+  # embedded nodes from their parent.
+  if node.len >= 32:
+    proofNodes.incl(node)
 
 proc makeStorageMultiProof(
     db: AristoTxRef;
@@ -180,15 +184,16 @@ proc makeStorageMultiProof(
   if vid.isValid():
     for stoPath in stoPaths:
       var proof: seq[seq[byte]]
-      discard ?db.makeProof(vid, NibblesBuf.fromBytes stoPath.data, nodesCache, proof)
+      discard ?db.makeProof(vid, stoPath.to(NibblesBuf), nodesCache, proof)
       for node in proof:
-        multiProof.incl(node)
+        multiProof.inclHashed(node)
 
   ok()
 
 proc makeMultiProof*(
     db: AristoTxRef;
     paths: Table[Hash32, seq[Hash32]], # maps each account path to a list of storage paths
+    topNodes: openArray[RootedVertexID]; # vertices whose top node alone is added
     multiProof: var seq[seq[byte]]
       ): Result[void, AristoError] =
   # Short path for empty pre-state trie, no nodes exist
@@ -204,12 +209,20 @@ proc makeMultiProof*(
 
   for accPath, stoPaths in paths:
     var accProof: seq[seq[byte]]
-    let exists = ?db.makeProof(STATE_ROOT_VID, NibblesBuf.fromBytes accPath.data, nodesCache, accProof)
+    let exists = ?db.makeProof(STATE_ROOT_VID, accPath.to(NibblesBuf), nodesCache, accProof)
     for node in accProof:
-      proofNodes.incl(node)
+      proofNodes.inclHashed(node)
 
     if exists:
       ?db.makeStorageMultiProof(accPath, stoPaths, nodesCache, proofNodes)
+
+  for rvid in topNodes:
+    # The extension of an ExtBranch, or the node itself for other vertices
+    let vtx = db.getVtx(rvid)
+    if vtx.isValid:
+      let node = vtx.toNode(rvid.root, db).valueOr:
+        return err(PartChnNodeConvError)
+      proofNodes.inclHashed(node.to(array[2, seq[byte]])[0])
 
   multiProof = proofNodes.toSeq()
 
@@ -287,21 +300,24 @@ proc trackRlpNodes(
      ): Result[seq[byte], AristoError]
      {.gcsafe, raises: [RlpError]} =
   ## Verify rlp-encoded node chain created by `chainRlpNodes()`.
-  let nodeHash = topKey.to(Hash32)
-
-  if visitedNodes.contains(nodeHash):
-    return err(PartTrkFollowUpKeyMismatch)
-  if nodeHash notin nodes:
-    if start:
-      return err(PartTrkFollowUpKeyMismatch)
+  let nextNode =
+    if 0 < topKey.len and topKey.len < 32:
+      @(topKey.data) # embedded node, held by its parent
     else:
-      return err(PartTrkLinkExpected)
+      let nodeHash = topKey.to(Hash32)
+      if visitedNodes.contains(nodeHash):
+        return err(PartTrkFollowUpKeyMismatch)
+      if nodeHash notin nodes:
+        if start:
+          return err(PartTrkFollowUpKeyMismatch)
+        else:
+          return err(PartTrkLinkExpected)
+      visitedNodes.incl(nodeHash)
+      nodes.getOrDefault(nodeHash)
   if path.len == 0:
     return err(PartTrkEmptyPath)
-  visitedNodes.incl(nodeHash)
 
   # Verify key against rlp-node
-  let nextNode = nodes.getOrDefault(nodeHash)
   nextNode.verifyAgainstKey(topKey, start)
 
   let (nextKey, path) = nextNode.verifyRlp()
@@ -326,7 +342,7 @@ proc verifyProof*(
     return err(PartTrkEmptyProof)
 
   handleTrackRlpNodesResult():
-    let nibbles = NibblesBuf.fromBytes(path.data)
+    let nibbles = path.to(NibblesBuf)
     trackRlpNodes(chain, 0, root.to(HashKey), nibbles, start = true)
 
 proc verifyProof*(
@@ -339,7 +355,7 @@ proc verifyProof*(
     return err(PartTrkEmptyProof)
 
   handleTrackRlpNodesResult():
-    let nibbles = NibblesBuf.fromBytes(path.data)
+    let nibbles = path.to(NibblesBuf)
     trackRlpNodes(nodes, visitedNodes, root.to(HashKey), nibbles, start = true)
 
 proc verifyProof*(
@@ -375,45 +391,90 @@ proc convertLeaf(
 
   ok(node)
 
+const keyNibbles = 64 # account and storage trie keys are 32-byte hashes
+
+func hexPrefixLen(hexPrefix: openArray[byte]): int =
+  ## Path length in nibbles. 0 when empty.
+  if hexPrefix.len == 0:
+    0
+  else:
+    2 * (hexPrefix.len - 1) + int((hexPrefix[0] and 0x10) != 0)
+
+func childRef(elem: Rlp): Result[HashKey, AristoError] {.raises: [RlpError].} =
+  ## A child reference: empty, a 32-byte hash, or an embedded node.
+  if elem.isList:
+    if elem.rawData.len >= 32:
+      return err(PartTrkGarbledNode)
+  elif elem.blobLen notin [0, 32]:
+    return err(PartTrkLinkExpected)
+  HashKey.fromRlpItem(elem).mapErr(proc(_: void): AristoError = PartTrkLinkExpected)
+
 proc convertSubtrie(
-    key: Hash32,
+    key: HashKey,
     src: Table[Hash32, seq[byte]],
     dst: var Table[HashKey, NodeRef],
+    depth: int,
     isStorage: static bool): Result[void, AristoError] {.gcsafe, raises: [RlpError]} =
+  ## `depth`: number of key nibbles consumed above this node.
   # Precondition: trieNodes have already been validated using verifyProof
   # Does not allocate any vertex ids when creating the VertexRef types.
-  if key notin src:
-    # Since we are processing a subtrie some nodes are expected to be missing
-    return ok()
+  var nodeLen: int
+  var rlpNode =
+    if key.len < 32:
+      # Embedded node: decode it from its own bytes, the witness need not list it
+      nodeLen = key.len
+      rlpFromBytes(key.data)
+    else:
+      let h = key.to(Hash32)
+      if h notin src:
+        # Since we are processing a subtrie some nodes are expected to be missing
+        return ok()
+      let bytes = src.getOrDefault(h)
+      # A node shorter than a hash is embedded in its parent, so only a trie
+      # root is referenced by hash regardless of its length.
+      if depth > 0 and bytes.len < 32:
+        return err(PartTrkGarbledNode)
+      nodeLen = bytes.len
+      rlpFromBytes(bytes)
 
-  var rlpNode = rlpFromBytes(src.getOrDefault(key))
+  if rlpNode.currentElemEnd() != nodeLen:
+    return err(PartTrkRlpError) # trailing bytes after the node
 
   let node =
     case rlpNode.listLen()
     of 2:
+      rlpNode.tryEnterList()
       let
-        (isLeaf, segm) = NibblesBuf.fromHexPrefix(rlpNode.listElem(0).toBytes())
-        link = rlpNode.listElem(1).rlpNodeToBytes() # link or payload
+        (isLeaf, segm) = NibblesBuf.fromHexPrefix(rlpNode.blobView)
+        segmLen = hexPrefixLen(rlpNode.blobView)
+      rlpNode.skipElem() # now at the link or payload
+
       if isLeaf:
-        let n = ?convertLeaf(link, segm, isStorage)
+        if depth + segmLen != keyNibbles:
+          return err(PartTrkPathLength)
+        let n = ?convertLeaf(rlpNode.blobView, segm, isStorage)
         if not isStorage and AccLeafRef(n.vtx).stoID.isValid:
           # Convert the storage subtrie
-          ?convertSubtrie(n.key[0].to(Hash32), src, dst, isStorage = true)
+          ?convertSubtrie(n.key[0], src, dst, 0, isStorage = true)
         n
       else: # Extension node
-        let k = HashKey.fromBytes(link).valueOr:
-          return err(PartTrkLinkExpected)
+        # The branch below takes one more nibble
+        if segmLen == 0 or depth + segmLen >= keyNibbles:
+          return err(PartTrkPathLength)
+        let k = ?childRef(rlpNode)
+        if k.len == 0:
+          return err(PartTrkGarbledNode) # an extension's child is a branch
 
         # Convert the child branch node which will be merged with this extension node
-        ?convertSubtrie(k.to(Hash32), src, dst, isStorage)
+        ?convertSubtrie(k, src, dst, depth + segmLen, isStorage)
 
         if dst.contains(k):
-          let
-            childNode = dst.getOrDefault(k)
-            childBranch = BranchRef(childNode.vtx)
-
-          # Remove the childNode because it's branch was copied into this node
-          dst.del(k)
+          let childNode = dst.getOrDefault(k)
+          if childNode.vtx.vType != Branch:
+            return err(PartTrkGarbledNode)
+          # The child stays in `dst`: the same branch may also hang directly
+          # under another branch elsewhere in the witness.
+          let childBranch = BranchRef(childNode.vtx)
 
           NodeRef(
             key: childNode.key,
@@ -426,25 +487,33 @@ proc convertSubtrie(
             vtx: BoundaryNodeRef.init(segm, k))
 
     of 17: # Branch node
-      var key: array[16, HashKey]
+      if depth >= keyNibbles:
+        return err(PartTrkPathLength)
+      var
+        key: array[16, HashKey]
+        i = 0
       let branch = BranchRef.init(default(VertexID), 0)
-      for i in 0 ..< 16:
-        let
-          link = rlpNode.listElem(i).rlpNodeToBytes()
-          k = HashKey.fromBytes(link).valueOr:
-            return err(PartTrkLinkExpected)
+      for elem in rlpNode:
+        if i == 16:
+          # Value slot: always empty in account and storage tries
+          if not (elem.isBlob() and elem.isEmpty()):
+            return err(PartTrkGarbledNode)
+          break
+        let k = ?childRef(elem)
         if k.len() > 0:
           discard branch.setUsed(i.uint8, true)
-          ?convertSubtrie(k.to(Hash32), src, dst, isStorage)
+          ?convertSubtrie(k, src, dst, depth + 1, isStorage)
         key[i] = k
+        inc i
+      # Without a value, a branch needs at least two children
+      if branch.used.countOnes < 2:
+        return err(PartTrkGarbledNode)
       NodeRef(key: key, vtx: branch)
 
     else:
       return err(PartTrkGarbledNode)
 
-  let hashKey = HashKey.fromBytes(key.data).valueOr:
-    return err(PartTrkLinkExpected)
-  dst[hashKey] = node
+  dst[key] = node
 
   ok()
 
@@ -489,13 +558,7 @@ proc putSubtrie(
       for n, subvid in node.vtx.pairs():
         let
           r = (rvid.root, subvid)
-          k = if node.key[n].len() < 32:
-                # Embedded nodes are stored in the nodes map indexed by
-                # a HashKey containing a hash of the node data rather than
-                # a HashKey containing the embedded node itself
-                node.key[n].to(Hash32).to(HashKey)
-              else:
-                node.key[n]
+          k = node.key[n]
         if nodes.contains(k):
           ?db.putSubtrie(k, nodes, r)
         else:
@@ -509,6 +572,12 @@ proc putSubtrie(
     db.layersPutVtx(rvid, node.vtx.dup())
   else:
     db.layersPutVtx(rvid, node.vtx)
+
+  # `key` is the hash of this node's witness bytes, i.e. the key computeKey would
+  # derive, so keep it: otherwise the first state root re-encodes and re-hashes
+  # every branch just loaded. Leaf keys are not cached.
+  if key.len == 32 and node.vtx.vType in Branches:
+    db.layersMergeKey(rvid, key)
 
   ok()
 
@@ -535,7 +604,7 @@ proc putSubtrie*(
 
   try:
     var convertedNodes: Table[HashKey, NodeRef]
-    ?convertSubtrie(stateRoot, nodes, convertedNodes, isStorage = false)
+    ?convertSubtrie(key, nodes, convertedNodes, 0, isStorage = false)
     ?db.putSubtrie(key, convertedNodes)
   except RlpError:
     return err(PartTrkRlpError)

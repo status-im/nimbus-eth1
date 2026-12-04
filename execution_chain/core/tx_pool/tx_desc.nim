@@ -34,8 +34,6 @@ import
   ./tx_tabs,
   ./tx_item
 
-from eth/common/eth_types_rlp import rlpHash
-
 logScope:
   topics = "txpool"
 
@@ -47,7 +45,7 @@ declareCounter nec_txpool_rejected_total, "Transactions rejected on add",
   labels = ["reason"]
 
 type
-  PosPayloadAttr = object
+  PosPayloadAttr* = object
     feeRecipient: Address
     timestamp   : EthTime
     prevRandao  : Bytes32
@@ -60,6 +58,7 @@ type
     XP_ORDERED
     XP_SKIP_BLOB_WRAPPER_VALIDATION
     XP_SKIP_SIZE_VALIDATION
+    XP_SKIP_BALANCE_VALIDATION
 
   TxAddedObserver = proc(item: TxItemRef) {.gcsafe, raises: [].}
 
@@ -129,9 +128,6 @@ proc setupVMState(com: CommonRef;
     txFrame = parentFrame.txFrameBegin(),
     com     = com,
     enableBalTracker = com.isAmsterdamOrLater(pos.timestamp))
-  # A built block may never be imported. Import runs it again and stores the
-  # code then
-  result.ledger.holdCode = true
 
 template append(tab: var TxSenderTab, sn: TxSenderNonceRef) =
   tab[item.sender] = sn
@@ -194,7 +190,10 @@ func baseFee*(xp: TxPoolRef): GasInt =
 func excessBlobGas(xp: TxPoolRef): GasInt =
   xp.vmState.blockCtx.excessBlobGas
 
+proc followLatest(xp: TxPoolRef) {.raises: [], gcsafe.}
+
 proc getNonce*(xp: TxPoolRef; account: Address): AccountNonce =
+  xp.followLatest()
   xp.vmState.ledger.getNonce(account)
 
 proc getPendingNonce*(xp: TxPoolRef; account: Address): AccountNonce =
@@ -221,25 +220,17 @@ proc classifyValid(xp: TxPoolRef; tx: Transaction, sender: Address): bool =
         blobGasPrice = blobGasPrice
       return false
 
-  # For legacy transactions check whether minimum gas price and tip are
-  # high enough. These checks are optional.
-  if tx.txType < TxEip1559:
-    if tx.gasPrice < 0:
-      debug "Invalid transaction: Legacy transaction with invalid gas price",
-        gasPrice = tx.gasPrice
-      return false
-
   if tx.txType >= TxEip1559:
     # Ensure that the user was willing to at least pay the base fee
     # And to at least pay the current data gasprice
-    if tx.maxFeePerGas < xp.baseFee:
+    if tx.maxFeePerGas < xp.baseFee.u256:
       debug "Invalid transaction: maxFeePerGas lower than baseFee",
         maxFeePerGas = tx.maxFeePerGas,
         baseFee = xp.baseFee
       return false
 
     # No tip checking as tip is optional after EIP-1559
-    if tx.maxFeePerGas < 1.GasInt:
+    if tx.maxFeePerGas.isZero:
       debug "Invalid transaction: EIP-1559 transaction with maxFeePerGas lower than 1"
       return false
 
@@ -339,6 +330,15 @@ proc updateVmState*(xp: TxPoolRef) =
   ## Reset transaction environment on top of the latest block.
   xp.updateVmState(xp.chain.latestHeader, xp.chain.latestHash)
 
+proc followLatest(xp: TxPoolRef) =
+  if xp.chain.latestHash != xp.vmState.blockCtx.parentHash:
+    xp.pos.timestamp = max(xp.pos.timestamp, xp.chain.latestHeader.timestamp)
+    xp.updateVmState()
+  else:
+    # An evicted snapshot is loaded back into the same frame, which the pool's
+    # frame still sits on
+    discard xp.chain.txFrame(xp.chain.latestHash)
+
 # ------------------------------------------------------------------------------
 # Public functions
 # ------------------------------------------------------------------------------
@@ -386,8 +386,7 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     # and base fee. The context timestamp only moves forward so that an
     # in-flight build cycle's slot timestamp (always beyond the head's) is
     # preserved.
-    xp.pos.timestamp = max(xp.pos.timestamp, xp.chain.latestHeader.timestamp)
-    xp.updateVmState()
+    xp.followLatest()
   elif xp.pos.timestamp != xp.vmState.blockCtx.timestamp:
     xp.updateVmState()
 
@@ -430,15 +429,15 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       error = error
     return err(txErrorBasicValidation)
 
-  let
-    nonce = xp.getNonce(sender)
-
-  if ptx.tx.nonce < nonce:
-    debug "Transaction rejected: Nonce too small",
-      txNonce = ptx.tx.nonce,
-      nonce = nonce,
-      sender = sender
-    return err(txErrorNonceTooSmall)
+  if ptx.tx.txType != TxEip8141:
+    let
+      nonce = xp.getNonce(sender)
+    if ptx.tx.nonce < nonce:
+      debug "Transaction rejected: Nonce too small",
+        txNonce = ptx.tx.nonce,
+        nonce = nonce,
+        sender = sender
+      return err(txErrorNonceTooSmall)
 
   if ptx.tx.txType == TxEip4844 and XP_SKIP_BLOB_WRAPPER_VALIDATION notin xp.flags:
     ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
@@ -449,6 +448,20 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
 
   if not xp.classifyValid(ptx.tx, sender):
     return err(txErrorTxInvalid)
+
+  if XP_SKIP_BALANCE_VALIDATION notin xp.flags:
+    # A max gas fee of 2^256 or more cannot be covered by any balance
+    let cost = ptx.tx.gasCost().valueOr:
+      debug "Invalid transaction: max gas fee exceeds 256 bits",
+        txHash = id
+      return err(txErrorTxInvalid)
+
+    # The balance must cover the max gas fee and then the value
+    let balance = xp.vmState.ledger.getBalance(sender)
+    if balance < cost or balance - cost < ptx.tx.value:
+      debug "Invalid transaction: sender cannot pay for it",
+        txHash = id, sender, balance
+      return err(txErrorTxInvalid)
 
   if xp.idTab.len >= MAX_POOL_SIZE:
     xp.removeExpiredTxs()
@@ -592,6 +605,9 @@ proc getBlobCellAndProofV1*(xp: TxPoolRef, v: VersionedHash, indicesBitarray: Bi
 # PoS payload attributes getters
 # ------------------------------------------------------------------------------
 
+func posAttrs*(xp: TxPoolRef): PosPayloadAttr =
+  xp.pos
+
 func feeRecipient*(xp: TxPoolRef): Address =
   xp.pos.feeRecipient
 
@@ -613,6 +629,9 @@ func slotNumber*(xp: TxPoolRef): uint64 =
 # ------------------------------------------------------------------------------
 # PoS payload attributes setters
 # ------------------------------------------------------------------------------
+
+func `posAttrs=`*(xp: TxPoolRef, val: PosPayloadAttr) =
+  xp.pos = val
 
 func `feeRecipient=`*(xp: TxPoolRef, val: Address) =
   xp.pos.feeRecipient = val

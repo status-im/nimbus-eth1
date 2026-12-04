@@ -22,7 +22,8 @@ import
   ../execution_chain/db/ledger,
   ../execution_chain/db/storage_types,
   ../execution_chain/core/chain,
-  ../execution_chain/core/eip4844,
+  ../execution_chain/core/[eip4844, eip7702],
+  ../execution_chain/core/validate,
   ../execution_chain/[conf, transaction, constants],
   ../execution_chain/core/tx_pool,
   ../execution_chain/core/tx_pool/tx_desc {.all.},
@@ -53,6 +54,8 @@ const
   triggerCode = hexToSeqByte(
     "0x3373fffffffffffffffffffffffffffffffffffffffe1460cb5760115f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff146101f457600182026001905f5b5f82111560685781019083028483029004916001019190604d565b909390049250505036603814608857366101f457346101f4575f5260205ff35b34106101f457600154600101600155600354806003026004013381556001015f35815560010160203590553360601b5f5260385f601437604c5fa0600101600355005b6003546002548082038060101160df575060105b5f5b8181146101835782810160030260040181604c02815460601b8152601401816001015481526020019060020154807fffffffffffffffffffffffffffffffff00000000000000000000000000000000168252906010019060401c908160381c81600701538160301c81600601538160281c81600501538160201c81600401538160181c81600301538160101c81600201538160081c81600101535360010160e1565b910180921461019557906002556101a0565b90505f6002555f6003555b5f54807fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff14156101cd57505f5b6001546002828201116101e25750505f6101e8565b01600290035b5f555f600155604c025ff35b5f5ffd"
   )
+  AccountEOA = 28
+  AccountEOAInvalid = 17
 
 type
   TestEnv = object
@@ -63,7 +66,7 @@ type
 
   CustomTx = CustomTransactionData
 
-proc initState(params: NetworkParams, envFork: HardFork) =
+proc initState(sender: TxSender, params: NetworkParams, envFork: HardFork) =
   doAssert envFork >= MergeFork
 
   let cc = params.config
@@ -75,6 +78,15 @@ proc initState(params: NetworkParams, envFork: HardFork) =
 
   if envFork >= Cancun:
     cc.cancunTime = Opt.some(0.EthTime)
+    let
+      account = sender.getAccount(AccountEOA).address
+      delegated = address"000000000000000000000000000000000000aaaa"
+
+    params.genesis.alloc[account] = GenesisAccount(
+      balance: 1000000000000000000.u256, # 1 ether
+      nonce: 0,
+      code: @(addressToDelegation(delegated)),
+    )
 
   if envFork >= Prague:
     cc.pragueTime = Opt.some(0.EthTime)
@@ -87,6 +99,25 @@ proc initState(params: NetworkParams, envFork: HardFork) =
       code: triggerCode
     )
 
+    let
+      account = sender.getAccount(AccountEOA).address
+      delegated = address"000000000000000000000000000000000000aaaa"
+
+    params.genesis.alloc[account] = GenesisAccount(
+      balance: 1000000000000000000.u256, # 1 ether
+      nonce: 0,
+      code: @(addressToDelegation(delegated)),
+    )
+
+    let
+      invalidAccount = sender.getAccount(AccountEOAInvalid).address
+
+    params.genesis.alloc[invalidAccount] = GenesisAccount(
+      balance: 1000000000000000000.u256, # 1 ether
+      nonce: 0,
+      code: contractCode,
+    )
+
   if envFork >= Osaka:
     cc.osakaTime = Opt.some(0.EthTime)
 
@@ -97,10 +128,8 @@ proc initState(params: NetworkParams, envFork: HardFork) =
 
   params.genesis.alloc[recipient] = GenesisAccount(code: contractCode)
 
-proc initEnv(params: NetworkParams, flags: set[TxPoolFlags] = {}): TestEnv =
+proc initEnv(sender: TxSender, params: NetworkParams, flags: set[TxPoolFlags] = {}): TestEnv =
   let
-    # create the sender first, because it will modify networkParams
-    sender = TxSender.new(params, 30)
     com    = CommonRef.new(newCoreDbRef DefaultDbMemory, params)
     chain  = ForkedChainRef.init(com)
 
@@ -122,9 +151,10 @@ proc initParams(): NetworkParams =
 proc initEnv(envFork: HardFork, flags: set[TxPoolFlags] = {}): TestEnv =
   let
     params = initParams()
+    sender = TxSender.new(params, 30)
 
-  params.initState(envFork)
-  initEnv(params, flags)
+  initState(sender, params, envFork)
+  initEnv(sender, params, flags)
 
 template checkAddTx(xp, tx, errorCode) =
   let prevCount = xp.len
@@ -366,11 +396,11 @@ suite "TxPool test suite":
 
     let oldPrice = ptx.tx.gasPrice
     ptx.tx = mx.customizeTransaction(acc, ptx.tx,
-      CustomTx(gasPriceOrGasFeeCap: Opt.some(oldPrice*2)))
+      CustomTx(gasPriceOrGasFeeCap: Opt.some(oldPrice*2.u256)))
     xp.checkAddTxSupersede(ptx)
 
     let bundle = xp.checkAssembleBlock(1)
-    check bundle.blk.transactions[0].gasPrice == oldPrice*2
+    check bundle.blk.transactions[0].gasPrice == oldPrice*2.u256
     xp.checkImportBlock(bundle, 0)
 
   test "removeNewBlockTxs after two blocks":
@@ -423,7 +453,7 @@ suite "TxPool test suite":
     # superseding not hit sender max txs
     let oldPrice = ptx.tx.gasPrice
     ptx.tx = mx.customizeTransaction(acc, ptx.tx,
-      CustomTx(gasPriceOrGasFeeCap: Opt.some(oldPrice*2)))
+      CustomTx(gasPriceOrGasFeeCap: Opt.some(oldPrice*2.u256)))
     xp.checkAddTxSupersede(ptx)
 
     var numTxsPacked = 0
@@ -515,7 +545,7 @@ suite "TxPool test suite":
 
     var oldPrice = ptx0.tx.gasPrice
     ptx0.tx = mx.customizeTransaction(acc, ptx0.tx,
-      CustomTx(gasPriceOrGasFeeCap: Opt.some(oldPrice+1)
+      CustomTx(gasPriceOrGasFeeCap: Opt.some(oldPrice+1.u256)
     ))
     xp.checkAddTx(ptx0, txErrorReplacementGasTooLow)
 
@@ -524,8 +554,8 @@ suite "TxPool test suite":
     oldPrice = ptx1.tx.maxFeePerGas
     ptx1.tx = mx.customizeTransaction(acc, ptx1.tx,
       CustomTx(blobGas: Opt.some(oldGas+1),
-      gasTipCap: Opt.some(oldTip*2),
-      gasPriceOrGasFeeCap: Opt.some(oldPrice*2)
+      gasTipCap: Opt.some(oldTip*2.u256),
+      gasPriceOrGasFeeCap: Opt.some(oldPrice*2.u256)
     ))
     xp.checkAddTx(ptx1, txErrorReplacementBlobGasTooLow)
     xp.checkImportBlock(2, 0)
@@ -580,8 +610,8 @@ suite "TxPool test suite":
         gasUsed2 = xp.vmState.receipts[1].cumulativeGasUsed - gasUsed1
         totalBlobGasUsed = tx1.tx.getTotalBlobGas + tx2.tx.getTotalBlobGas
         blockValue =
-          gasUsed1.u256 * tx1.tx.effectiveGasTip(header.baseFeePerGas).u256 +
-          gasUsed2.u256 * tx2.tx.effectiveGasTip(header.baseFeePerGas).u256
+          gasUsed1.u256 * tx1.tx.effectiveGasTip(header.baseFeePerGas) +
+          gasUsed2.u256 * tx2.tx.effectiveGasTip(header.baseFeePerGas)
 
       check blockValue == bundle.blockValue
       check totalBlobGasUsed == header.blobGasUsed.get()
@@ -650,7 +680,7 @@ suite "TxPool test suite":
 
     xp.checkImportBlock(3, 0)
     let latestHash = chain.latestHash
-    check (waitFor env.chain.forkChoice(latestHash, latestHash)).isOk
+    check (env.chain.forkChoice(latestHash, latestHash)).isOk
 
     let hs = [
       computeRlpHash(tx1),
@@ -686,6 +716,23 @@ suite "TxPool test suite":
       tx = mx.makeTx(tc, 0)
 
     xp.checkAddTx(tx, txErrorBasicValidation)
+
+  test "EIP-8141 transaction before Bogota":
+    # Otherwise valid for validateTxBasic, so only the fork check rejects it
+    let
+      sender = mx.getAccount(25).address
+      tx = Transaction(
+        txType: TxEip8141,
+        chainId: mx.chainId,
+        gasLimit: 75000,
+        maxFeePerGas: 1000.gwei.u256,
+        maxPriorityFeePerGas: 1.gwei.u256,
+        S: 1.u256,
+        sender: sender,
+      )
+
+    check validateTxBasic(
+      env.com, tx, tx.intrinsicGas(Amsterdam, sender), Amsterdam).isErr
 
   test "good tx followed by oog tx, receipt status=[true, false]":
     let
@@ -914,13 +961,14 @@ suite "TxPool test suite":
     let
       params = initParams()
       timestamp = EthTime.now()
+      sender = TxSender.new(params, 30)
 
-    params.initState(Prague)
+    initState(sender, params, Prague)
     # set osaka transition time
     params.config.osakaTime = Opt.some(timestamp + 2)
 
     let
-      env = initEnv(params)
+      env = initEnv(sender, params)
       xp = env.xp
       mx = env.sender
       acc = mx.getAccount(0)
@@ -950,7 +998,7 @@ suite "TxPool test suite":
     # only allow 1 blob tx, the other one removed automatically
     xp.checkImportBlock(1, 0)
 
-    check xp.com.isOsakaOrLater(xp.timestamp)
+    check xp.vmState.fork >= FkOsaka
 
     # restore blobSchedule
     cc.blobSchedule[Prague] = bs
@@ -1101,6 +1149,125 @@ suite "TxPool test suite":
     check next.blk.transactions[0] == probe.tx
     xp.checkImportBlock(next, 0)
 
+  test "blob tx whose maximum cost does not fit in 256 bits is not packed":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(0)
+      # GAS_PER_BLOB * 2^239 = 2^256: the sender would need more than
+      # high(UInt256) wei to cover the maximum blob fee
+      ptx = MakeTxParams(chainId: mx.chainId, key: acc.key, nonce: 0).makeTx(
+        BlobTx(
+          recipient: Opt.some(recipient),
+          gasLimit: 75000,
+          blobGasFee: 1.u256 shl 239,
+          blobCount: 1,
+          blobID: 0.BlobID,
+        ))
+
+    xp.prevRandao = prevRandao
+    xp.feeRecipient = feeRecipient
+    xp.timestamp = EthTime.now()
+
+    check xp.vmState.validateTransaction(ptx.tx, acc.address).isErr
+    discard xp.addTx(ptx)
+    discard xp.checkAssembleBlock(0)
+
+  test "tx with a fee cap above 64 bits is packed, imported and pays the effective price":
+    # A fee cap only has to be covered by the balance, not paid, so a valid
+    # tx can carry one that doesn't fit in 64 bits. Test accounts hold
+    # 0x12345 * 2^64 wei, so 50000 gas at 2^64 per gas is covered.
+    let
+      env = initEnv(Prague)
+      xp = env.xp
+      mx = env.sender
+      chain = env.chain
+      acc = mx.getAccount(0)
+      feeCap = 1.u256 shl 64
+    var ptx = mx.makeTx(BaseTx(
+      txType: Opt.some(TxEip1559),
+      gasLimit: 50000,
+      recipient: Opt.some(recipient),
+      amount: amount,
+    ), acc, 0)
+    ptx.tx = mx.customizeTransaction(acc, ptx.tx,
+      CustomTx(gasPriceOrGasFeeCap: Opt.some(feeCap)))
+
+    xp.prevRandao = prevRandao
+    xp.feeRecipient = feeRecipient
+    xp.timestamp = EthTime.now()
+    xp.checkAddTx(ptx)
+
+    let
+      balanceBefore = LedgerRef.init(chain.latestTxFrame).getBalance(acc.address)
+      bundle = xp.checkAssembleBlock(1)
+      gasUsed = xp.vmState.receipts[0].cumulativeGasUsed
+      baseFee = bundle.blk.header.baseFeePerGas.get(0.u256).truncate(GasInt)
+      paid = gasUsed.u256 * ptx.tx.effectiveGasPrice(baseFee)
+    check bundle.blk.transactions[0].maxFeePerGas == feeCap
+    xp.checkImportBlock(bundle, 0)
+    check paid < feeCap
+    check LedgerRef.init(chain.latestTxFrame).getBalance(acc.address) ==
+      balanceBefore - paid - amount
+
+  test "Cancun EOA Check":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(AccountEOA)
+
+    let ptx = mx.makeTx(BaseTx(
+      txType: Opt.some(TxEip1559),
+      gasLimit: 55000,
+      recipient: Opt.none(Address),
+      amount: 0.u256,
+    ), acc, 0)
+
+    xp.checkAddTx(ptx)
+    xp.checkImportBlock(0, 1)
+
+  test "Prague EOA Check":
+    let
+      env = initEnv(Prague)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(AccountEOA)
+      accInvalid = mx.getAccount(AccountEOAInvalid)
+
+    let ptx = mx.makeTx(BaseTx(
+      txType: Opt.some(TxEip1559),
+      gasLimit: 55000,
+      recipient: Opt.none(Address),
+      amount: 0.u256,
+    ), acc, 0)
+
+    xp.checkAddTx(ptx)
+    xp.checkImportBlock(1, 0)
+
+    let ptxInvalid = mx.makeTx(BaseTx(
+      txType: Opt.some(TxEip1559),
+      gasLimit: 55000,
+      recipient: Opt.none(Address),
+      amount: 0.u256,
+    ), accInvalid, 0)
+
+    xp.checkAddTx(ptxInvalid)
+    xp.checkImportBlock(0, 1)
+
+  test "tx whose sender cannot pay for it is rejected":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      # `initEnv` funds accounts 0 ..< 30 only
+      unfunded = TxSender.new(initParams(), 31)
+      tc = BaseTx(txType: Opt.some(TxLegacy), gasLimit: 75000)
+
+    xp.checkAddTx(unfunded.makeTx(tc, unfunded.getAccount(30), 0), txErrorTxInvalid)
+    xp.checkAddTx(mx.makeTx(tc, mx.getAccount(0), 0))
+
 suite "TxPool BAL post-Amsterdam":
   # Regression test for PR #4148: tx_packer left an outer beginCallFrame in
   # vmExecGrabItem with no matching commit/rollback, so per-tx BAL changes
@@ -1168,15 +1335,16 @@ suite "TxPool EIP-7934 block RLP size limit":
 
   let
     params = initParams()
+    sender = TxSender.new(params, 30)
 
-  params.initState(Amsterdam)
+  initState(sender, params, Amsterdam)
   # The RLP cap (~8 MiB) only binds if the block gas limit allows more
   # calldata than fits; post-Amsterdam the EIP-7976 floor cost is
   # ~64 gas per calldata byte, so that takes ~540M+ block gas.
   params.genesis.gasLimit = 1_000_000_000
 
   let
-    env = initEnv(params)
+    env = initEnv(sender, params)
     xp = env.xp
     mx = env.sender
 
@@ -1222,6 +1390,48 @@ suite "TxPool EIP-7934 block RLP size limit":
     check ic.isOk
     if ic.isErr:
       debugEcho "IMPORT BLOCK: ", ic.error.msg
+
+  test "size-bound build of typed txs fits the cap":
+    let
+      params = initParams()
+      sender = TxSender.new(params, 30)
+    initState(sender, params, Osaka)
+    # Own Osaka env rather than the suite's: at 10 gas per zero calldata byte,
+    # about 84M gas of calldata reaches the cap
+    params.genesis.gasLimit = 200_000_000
+    let
+      env = initEnv(sender, params)
+      xp = env.xp
+      mx = env.sender
+
+    xp.prevRandao = prevRandao
+    xp.feeRecipient = feeRecipient
+    xp.timestamp = EthTime.now()
+
+    # Big txs are packed first (higher tip), small ones fill up the rest
+    var big = BaseTx(
+      recipient: Opt.some(recipient214),
+      gasLimit: 2_000_000,
+      txType: Opt.some(TxEip1559),
+      gasTip: 10.gwei,
+      gasFee: 40.gwei)
+    big.payload = newSeq[byte](130_048)
+    let small = BaseTx(
+      recipient: Opt.some(recipient214),
+      gasLimit: 21_000,
+      txType: Opt.some(TxEip1559),
+      gasTip: 1.gwei,
+      gasFee: 40.gwei)
+
+    for acc in 0 ..< 16:
+      for nonce in 0'u64 ..< 4'u64:
+        xp.checkAddTx(mx.makeTx(big, mx.getAccount(acc), nonce))
+    for acc in 16 ..< 30:
+      for nonce in 0'u64 ..< 40'u64:
+        xp.checkAddTx(mx.makeTx(small, mx.getAccount(acc), nonce))
+
+    xp.timestamp = xp.timestamp + 1
+    check xp.assembleBlock(xp.chain.latestHash).isOk
 
 suite "TxPool payload rebuild consistency":
   # Regression: forkchoiceUpdated rebuilds the payload for the same slot
@@ -1383,6 +1593,33 @@ suite "TxPool validation state follows chain head":
     # The add re-anchored the pool on the live head.
     check xp.baseFee == probe.baseFee
 
+  test "account nonce is read after latest's snapshot is evicted":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      builder = TxPoolRef.new(env.chain)
+      acc = mx.getAccount(22)
+      other = mx.getAccount(21)
+      tc = BaseTx(gasLimit: 75000, recipient: Opt.some(recipient), amount: amount)
+
+    builder.prevRandao = prevRandao
+    builder.feeRecipient = feeRecipient
+    builder.timestamp = EthTime.now()
+
+    builder.checkAddTx(mx.makeTx(tc, acc, 0))
+    builder.checkImportBlock(1, 0)
+    let older = env.chain.latestHash
+    builder.checkAddTx(mx.makeTx(tc, acc, 1))
+    builder.checkImportBlock(1, 0)
+    check xp.getNonce(acc.address) == 2
+    check xp.getPendingNonce(acc.address) == 2
+
+    # A state read on the older block takes the only snapshot slot from latest
+    env.chain.com.db.mpt.maxSnapshots = 1
+    check env.chain.txFrame(older).getStateRoot().isOk
+    check xp.getNonce(other.address) == 0
+
 suite "TxPool blob retention":
   ## A superseded blob tx must leave no reference behind. `blobTab` is not
   ## covered by MAX_POOL_SIZE or the expiry sweep, so a stale entry there
@@ -1514,7 +1751,7 @@ suite "TxPool contract code storage":
       # Store the runtime code in memory and return it
       initCode = hexToSeqByte("0x65602a600055006000526006601af3")
     let
-      codeKey = contractHashKey(keccak256(runtimeCode))
+      codeKey = contractCodeKey(keccak256(runtimeCode))
       tc = BaseTx(gasLimit: 200000, payload: initCode)
 
     xp.checkAddTx(mx.makeTx(tc, mx.getAccount(5), 0))

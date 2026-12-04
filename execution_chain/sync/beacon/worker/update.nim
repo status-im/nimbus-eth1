@@ -51,7 +51,7 @@ proc updateSuspendSyncer(ctx: BeaconCtxRef) =
   ctx.hibernate = true
 
   # Update metrics
-  ctx.pool.syncEta.lastUpdate = Moment.now()
+  ctx.blocksEtaInit()
   metrics.set(nec_sync_last_block_imported, 0)
   metrics.set(nec_sync_head, 0)
 
@@ -156,7 +156,6 @@ proc headersFinishNext(ctx: BeaconCtxRef; info: static[string]): BeaconState =
 
 proc lingerNext(ctx: BeaconCtxRef; info: static[string]): BeaconState =
   ## State transition handler
-  ctx.updateEtaHeadersDone()                        # update metrics
   let state = case ctx.hdrCache.state:              # get termination state
               of locked: BeaconNotifierState.ok
               of orphan: BeaconNotifierState.reset
@@ -218,7 +217,7 @@ proc singleRunStart*(
     # event has been irretrievably missed. So the header cache needs to be
     # cleared.
     ctx.hdrCache.clear()
-    ctx.pool.standByMode = false                    # leave stand-by mode
+    ctx.pool.standByMode = BeaconServerMode.singleRun # leave stand-by mode
     ctx.pool.stopBase = Opt.some(baseHeader)        # set stop header
     ctx.pool.stopNotifier = notify                  # register notifier
 
@@ -235,23 +234,30 @@ proc resetSingleRun*(ctx: BeaconCtxRef): Result[void,ResetLingerError] =
   ## has to be called again. If the system could be set to `idle` the function
   ## returns `true`, otherwise `false`.
   ##
-  if ctx.pool.stopBase.isSome():
-    case ctx.pool.syncState:
-    of idle:
-      return ok()
-    of BeaconState.headers:
-      ctx.subState.cancelRequest = true
-      return err(DownloadCancelled)
-    of headersCancel:
-      return err(DownloadCancelled)
-    of headersFinish:
-      return err(AboutFinishing)
-    of linger:
-      ctx.subState.cancelRequest = true
-      return ok()
-    else:
-      discard
-  err(NotApplicable)
+  if ctx.pool.stopBase.isNone():
+    return err(NotApplicable)
+
+  case ctx.pool.syncState:
+  of idle:
+    discard                                         # reset to stand-by mode
+  of BeaconState.headers:
+    ctx.subState.cancelRequest = true
+    return err(DownloadCancelled)
+  of headersCancel:
+    return err(DownloadCancelled)
+  of headersFinish:
+    return err(AboutFinishing)
+  of linger:
+    ctx.subState.cancelRequest = true
+    discard                                         # reset to stand-by mode
+  else:
+    return err(NotApplicable)
+
+  # Reset to stand-by mode
+  ctx.pool.standByMode = BeaconServerMode.standBy
+  ctx.pool.stopBase = Opt.none(Header)
+  ctx.pool.stopNotifier = BeaconNotifier(nil)
+  ok()
 
 proc updateBeaconState*(ctx: BeaconCtxRef; info: static[string]) =
   ## Update internal state when needed
@@ -305,7 +311,6 @@ proc updateBeaconState*(ctx: BeaconCtxRef; info: static[string]) =
 
   let prevState = ctx.pool.syncState
   ctx.pool.syncState = newState
-  ctx.subState.stateSince = Moment.now()
 
   case newState:
   of idle:
@@ -337,6 +342,7 @@ proc updateBeaconState*(ctx: BeaconCtxRef; info: static[string]) =
 proc updateLastBlockImported*(ctx: BeaconCtxRef; bn: BlockNumber) =
   ctx.subState.topNum = bn
   metrics.set(nec_sync_last_block_imported, bn.int64)
+  ctx.blocksEtaUpdate()                             # update ETA
 
 # ------------------------------------------------------------------------------
 # Public functions, call-back handlers
@@ -345,7 +351,7 @@ proc updateLastBlockImported*(ctx: BeaconCtxRef; bn: BlockNumber) =
 proc updateActivateSyncer*(ctx: BeaconCtxRef) =
   ## If in hibernate mode, accept a cache session and activate syncer
   ##
-  if ctx.pool.standByMode:                          # waiting for clear
+  if ctx.pool.standByMode == BeaconServerMode.standBy: # waiting for clear
     return
 
   if ctx.hibernate and                              # only in idle mode
@@ -370,7 +376,6 @@ proc updateActivateSyncer*(ctx: BeaconCtxRef) =
     if b+1 < t:
       ctx.pool.minInitBuddies = 0                   # reset
       ctx.pool.syncState = BeaconState.headers      # state transition
-      ctx.subState.stateSince = Moment.now()
       ctx.hibernate = false                         # wake up
 
       # Update range
@@ -379,7 +384,6 @@ proc updateActivateSyncer*(ctx: BeaconCtxRef) =
       ctx.subState.headHash = ctx.hdrCache.headHash
 
       # Update metrics
-      ctx.pool.syncEta.lastUpdate = ctx.subState.stateSince
       metrics.set(nec_sync_head, ctx.subState.headNum.int64)
 
       info "Activating syncer", base=b, head=ctx.chain.latestNumber,

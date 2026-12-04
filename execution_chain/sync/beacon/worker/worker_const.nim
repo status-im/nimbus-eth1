@@ -24,6 +24,11 @@ type
     blocksCancel                   ## stop this syncer scrum
     blocksFinish                   ## get ready for `idle`
 
+  BeaconServerMode* = enum
+    none = 0                       ## Normal processing
+    standBy                        ## Wait for single run
+    singleRun                      ## Download header chain
+
   PerfClass* = enum
     rankingTooLow = 0              ## Lower mean throughput than others
     rankingOk                      ## Better mean throughput than some others
@@ -43,7 +48,7 @@ type
     # The following symbols are not used in fetch functions (see below
     # the symbol set `EUnusedForFetch`.)
     ENoDataAvailable               ## Empty response (often ignored)
-    EValidationError               ## B ogus data
+    EValidationError               ## Bogus data
 
 const
   EUnusedForFetch* = {ENoDataAvailable .. EValidationError}
@@ -51,9 +56,6 @@ const
     ## for fetching data via the `snap` or `eth` wire protocol.
 
   # -----------------
-
-  twoHundredYears* = chronos.days(365 * 200 + 48)
-    ## Large Duration constant considered sort of infinite.
 
   metricsUpdateInterval* = chronos.seconds(10)
     ## Wait at least this time before next update
@@ -91,7 +93,7 @@ const
     ## reset and suspened (waiting for the next activation to restart a new
     ## session.)
 
-  nFetchHeadersRequest* = 800
+  nFetchHeadersRequest* = 1024
     ## Number of headers that will be requested with a single `eth/xx` message.
     ##
     ## On `Geth`, responses to larger requests are all truncted to 1024 header
@@ -159,33 +161,6 @@ const
 
   blocksStagedQueueLengthMax* = 2
     ## Similar to `headersStagedQueueLengthMax`.
-
-  # ----------------------
-
-  etaHeaderTimeDefault* = 25_000_000f
-    ## Nanoseconds per header used for early ETA estimate. When available,
-    ## this value will be replaced by the real one derived from calulating
-    ## elapsed time over the number of blocks.
-
-  etaBlockTimeDefault* = 2_000_000_000f
-    ## Similar to `etaHeaderTimeDefault`
-
-
-  etaIdleMaxDensity* = chronos.seconds(25)
-    ## Minimal time distance beween two ETA measurements while the syncer
-    ## is hibernating
-
-  etaHeaderMaxDensity* = chronos.seconds(20)
-    ## Minimal time distance beween two ETA measurements while the syncer
-    ## is downloading headers.
-
-  etaBlockMaxDensity* = chronos.seconds(10)
-    ## imilar to `etaHeaderMaxDensity`
-
-
-  etaAvgPoints* = 6
-    ## Number of sample points when calculating the ETA average. More ample
-    ## points tend to smoothen the resulting curve when plotting the average.
 
 static:
   doAssert 0 < nFetchHeadersRequest

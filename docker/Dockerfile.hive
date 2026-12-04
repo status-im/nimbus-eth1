@@ -33,7 +33,7 @@ RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" | tar -C /
 
 # Install Java (for Jenkins agent)
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends openjdk-17-jre-headless \
+  && apt-get install -y --no-install-recommends openjdk-17-jre-headless rsync openssh-client \
   && rm -rf /var/lib/apt/lists/*
 
 USER jenkins

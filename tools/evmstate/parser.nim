@@ -45,19 +45,23 @@ type
     chainId* : Opt[UInt256]
     nonce*   : Opt[AccountNonce]
     to*      : string
-    gasPrice*: Opt[GasInt]
+    gasPrice*: Opt[UInt256]
 
     gasLimit*: seq[GasInt]
     value*   : seq[UInt256]
     data*    : seq[seq[byte]]
 
-    maxFeePerGas*        : Opt[GasInt]
+    maxFeePerGas*        : Opt[UInt256]
     accessLists*         : Opt[seq[AccessList]]
-    maxPriorityFeePerGas*: Opt[GasInt]
+    maxPriorityFeePerGas*: Opt[UInt256]
     maxFeePerBlobGas*    : Opt[UInt256]
     blobVersionedHashes* : Opt[seq[Hash32]]
     authorizationList*   : Opt[seq[Authorization]]
     secretKey*           : Opt[PrivateKey]
+    sender*              : Opt[Address]
+    signatures*          : Opt[seq[FrameSignature]]
+    frames*              : Opt[seq[TransactionFrame]]
+    nonceKeys*           : Opt[seq[UInt256]]
 
   TxoReceipt* = object
     transactionHash*  : Hash32
@@ -68,6 +72,8 @@ type
     status*           : Opt[bool]
     postState*        : Opt[Hash32]
     rlp*              : seq[byte]
+    payer*            : Opt[Address]
+    frameReceipts*    : seq[FrameReceipt]
 
   Index* = object
     data* : int
@@ -81,6 +87,7 @@ type
     indexes*: Index
     state*  : JsonNode
     receipt*: Opt[TxoReceipt]
+    expectException*: string
 
   SubTests* = ref object
     subs*: seq[SubTest]

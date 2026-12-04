@@ -25,7 +25,7 @@ proc dumpCacheStats(keySize, vtxSize, branchSize: int) =
   block vtx:
     var misses, hits: uint64
     echo "vtxLru(", vtxSize, ")"
-    echo "   state    vtype       miss        hit      total hitrate"
+    echo "   state     vtype       miss        hit      total hitrate"
     for state in RdbStateType:
       for vtype in RdbVertexType:
         let
@@ -36,7 +36,7 @@ proc dumpCacheStats(keySize, vtxSize, branchSize: int) =
           hitRate = float64(hit * 100) / (float64(hit + miss))
         misses += miss
         hits += hit
-        echo &"{state:>8} {vtype:>8} {miss:>10} {hit:>10} {miss+hit:>10} {hitRate:>6.2f}%"
+        echo &"{state:>8} {vtype:>9} {miss:>10} {hit:>10} {miss+hit:>10} {hitRate:>6.2f}%"
     let hitRate = float64(hits * 100) / (float64(hits + misses))
     echo &"     all      all {misses:>10} {hits:>10} {misses+hits:>10} {hitRate:>6.2f}%"
 
@@ -88,7 +88,8 @@ proc init*(rdb: var RdbInst, opts: DbOptions, baseDb: RocksDbInstanceRef) =
 
   # bytes -> entries based on overhead estimates
   rdb.rdKeySize =
-    opts.rdbKeyCacheSize div (sizeof(RootedVertexID) + sizeof(HashKey) + lruOverhead)
+    opts.rdbKeyCacheSize div
+    (sizeof(RdbCacheKey) + sizeof(typeof(rdb.rdKeyLru).V) + lruOverhead)
 
   rdb.rdVtxSize =
     opts.rdbVtxCacheSize div
@@ -96,7 +97,7 @@ proc init*(rdb: var RdbInst, opts: DbOptions, baseDb: RocksDbInstanceRef) =
 
   rdb.rdBranchSize =
     opts.rdbBranchCacheSize div
-    (sizeof(RootedVertexID) + sizeof(typeof(rdb.rdBranchLru).V) + lruOverhead)
+    (sizeof(RdbCacheKey) + sizeof(typeof(rdb.rdBranchLru).V) + lruOverhead)
 
   if opts.threadSafeCaches:
     rdb.rdKeyLru.init(rdb.rdKeySize)

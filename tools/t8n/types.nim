@@ -71,16 +71,20 @@ type
     v*     : Opt[uint64]
     r*     : Opt[UInt256]
     s*     : Opt[UInt256]
-    gasPrice*  : Opt[GasInt]
+    gasPrice*  : Opt[UInt256]
     chainId*   : Opt[ChainId]
     accessList*: Opt[AccessList]
     protected* : Opt[bool]
     secretKey* : Opt[seq[byte]]
-    maxPriorityFeePerGas*: Opt[GasInt]
-    maxFeePerGas*        : Opt[GasInt]
+    maxPriorityFeePerGas*: Opt[UInt256]
+    maxFeePerGas*        : Opt[UInt256]
     maxFeePerBlobGas*    : Opt[UInt256]
     blobVersionedHashes* : Opt[seq[Hash32]]
     authorizationList*   : Opt[seq[Authorization]]
+    sender*    : Opt[Address]
+    frames*    : Opt[seq[TransactionFrame]]
+    signatures*: Opt[seq[FrameSignature]]
+    nonceKeys* : Opt[seq[UInt256]]
 
   TxList* = seq[Result[Transaction, string]]
 
@@ -107,6 +111,8 @@ type
     gasUsed*: GasInt
     blockHash*: Hash32
     transactionIndex*: int
+    payer*: Address
+    frameReceipts*: seq[FrameReceipt]
 
   # ExecutionResult contains the execution status after running a state test, any
   # error that might have occurred and a dump of the final state if requested.

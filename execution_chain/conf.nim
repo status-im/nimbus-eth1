@@ -57,6 +57,8 @@ const
   defaultOptimisticStatePrefetch* = false
   defaultBalStatePrefetch* = false
   defaultBalStatePrefetchWorkers* = 0
+  defaultBalStatePrefetchWarmWrites* = true
+  maxBalStatePrefetchWorkers* = 64
   defaultBalParallelExecution* = false
   defaultBalPruning* = true
 
@@ -76,6 +78,7 @@ type
     Eth                           ## enable eth_ set of RPC API
     Debug                         ## enable debug_ set of RPC API
     Admin                         ## enable admin_ set of RPC API
+    Testing                       ## enable testing_ set of RPC API
 
   ExecutionClientConf* = object
     ## Main configuration for the execution client - when updating, coordinate
@@ -355,6 +358,12 @@ type
       desc: "Number of entries in the storage leaf cache"
       name: "debug-sto-leaf-cache-size".}: int
 
+    stoStaticLookup {.
+      hidden
+      defaultValue: defaultStoStaticLookup
+      desc: "Resolve storage slot lookups through the storage trie's static vids"
+      name: "debug-sto-static-lookup".}: bool
+
     rdbPrintStats {.
       hidden
       desc: "Print RDB statistics at exit"
@@ -364,6 +373,13 @@ type
       hidden
       desc: "Skip checking that the genesis block matches the selected network"
       name: "debug-rewrite-datadir-id".}: bool
+
+    migrateCode* {.
+      hidden
+      defaultValue: true
+      desc: "Rewrite legacy contract code records at startup so that they " &
+        "include the jump destination bitmap"
+      name: "debug-migrate-code".}: bool
 
     aristoDbMaxSnapshots* {.
       hidden
@@ -406,9 +422,17 @@ type
     balStatePrefetchWorkers* {.
       hidden
       defaultValue: defaultBalStatePrefetchWorkers
-      desc: "Number of background worker tasks used for block access list " &
-        "state prefetching (0 = use number equal to the taskpool threads count)"
+      desc: "Number of threads in the dedicated block access list state " &
+        "prefetching thread pool (0 = twice the number of taskpool threads, " &
+        "at most 64)"
       name: "debug-bal-state-prefetch-workers".}: int
+
+    balStatePrefetchWarmWrites* {.
+      hidden
+      defaultValue: defaultBalStatePrefetchWarmWrites
+      desc: "Warm the trie paths that a block writes to in a second pass " &
+        "of the block access list state prefetch"
+      name: "debug-bal-state-prefetch-warm-writes".}: bool
 
     balParallelExecutionFlag* {.
       hidden
@@ -471,7 +495,7 @@ type
         name: "rpc" .}: bool
 
       rpcApi {.
-        desc: "Enable specific set of RPC API (available: eth, debug, admin)"
+        desc: "Enable specific set of RPC API (available: eth, debug, admin, testing)"
         defaultValue: @[]
         defaultValueDesc: $RpcFlag.Eth
         name: "rpc-api" .}: seq[string]
@@ -482,7 +506,7 @@ type
         name: "ws" .}: bool
 
       wsApi {.
-        desc: "Enable specific set of Websocket RPC API (available: eth, debug, admin)"
+        desc: "Enable specific set of Websocket RPC API (available: eth, debug, admin, testing)"
         defaultValue: @[]
         defaultValueDesc: $RpcFlag.Eth
         name: "ws-api" .}: seq[string]
@@ -782,6 +806,7 @@ proc getRpcFlags(api: openArray[string]): set[RpcFlag] =
     of "eth": result.incl RpcFlag.Eth
     of "debug": result.incl RpcFlag.Debug
     of "admin": result.incl RpcFlag.Admin
+    of "testing": result.incl RpcFlag.Testing
     else:
       error "Unknown RPC API: ", name=item
       quit QuitFailure
@@ -896,6 +921,7 @@ func dbOptions*(config: ExecutionClientConf, noKeyCache = false): DbOptions =
     parallelStateRootComputation = config.parallelStateRootComputation,
     threadSafeCaches = config.threadSafeCaches(),
     blockCacheType = config.rocksdbBlockCacheType,
+    stoStaticLookup = config.stoStaticLookup,
   )
 
 func jwtSecretOpt*(config: ExecutionClientConf): Opt[InputFile] =

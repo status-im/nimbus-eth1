@@ -34,8 +34,8 @@
 import
   eth/common/[accounts, addresses],
   eth/keccak/rapidhash,
-  stew/ptrops,
   stint,
+  ../concurrency/shared_types,
   ../db/ledger,
   ./bal_builder
 
@@ -94,15 +94,6 @@ type
     prev: UInt256 ## previous post value for storage and balance changes
     prevNonce: AccountNonce
 
-  # Entries in insertion order with an open addressing index over them, so
-  # that an entry can be referred to by its position. Keys live in the entries;
-  # a bucket holds a position + 1, 0 being empty. Entries are only ever removed
-  # from the end, which keeps every older entry's probe sequence intact under
-  # linear probing.
-  PosTable[K, E] = object
-    entries: seq[E]
-    buckets: seq[int32]
-
   # Tracks state changes during transaction execution for block access list
   # construction. This tracker coordinates with the BlockAccessListBuilder to
   # record all state changes made during block execution. It ensures that only
@@ -123,9 +114,6 @@ type
     frames: seq[int32] ## journal length at the start of each open frame
     blockAccessList: Opt[BlockAccessListRef]
       ## Created by the builder and cached for reuse.
-
-const
-  initialBuckets = 64
 
 func indexHash(address: Address): uint64 =
   cast[uint64](hash(address))
@@ -151,69 +139,6 @@ func init(T: type AccountEntry, address: Address, bucket: int32): T =
 
 func init(T: type StorageEntry, key: SlotKey, bucket: int32): T =
   StorageEntry(key: key, bucket: bucket, lastJournal: -1)
-
-# ------------------------------------------------------------------------------
-# Position table
-# ------------------------------------------------------------------------------
-
-template len(t: PosTable): int =
-  t.entries.len
-
-template `[]`(t: PosTable, pos: SomeInteger): untyped =
-  t.entries[pos]
-
-iterator items[K, E](t: PosTable[K, E]): lent E =
-  for i in 0 ..< t.entries.len:
-    yield t.entries[i]
-
-proc rehash[K, E](t: var PosTable[K, E], size: int) =
-  t.buckets = newSeq[int32](size)
-  let
-    mask = uint64(size - 1)
-    bk = makeUncheckedArray(baseAddr(t.buckets))
-  for i in 0 ..< t.entries.len:
-    var b = int(indexHash(t.entries[i].indexKey) and mask)
-    while bk[b] != 0:
-      b = int((uint64(b) + 1) and mask)
-    bk[b] = int32(i + 1)
-    t.entries[i].bucket = int32(b)
-
-proc getOrAdd[K, E](t: var PosTable[K, E], key: K): tuple[pos: int32, added: bool] {.inline.} =
-  ## Position of the key's entry, adding a fresh one if there is none. The
-  ## load stays below one half.
-  mixin init
-  if t.buckets.len == 0:
-    t.buckets = newSeq[int32](initialBuckets)
-
-  let h = indexHash(key)
-  var
-    mask = uint64(t.buckets.len - 1)
-    bk = makeUncheckedArray(baseAddr(t.buckets))
-    b = int(h and mask)
-  while true:
-    let e = bk[b]
-    if e == 0:
-      if (t.entries.len + 1) * 2 > t.buckets.len:
-        t.rehash(t.buckets.len * 2)
-        mask = uint64(t.buckets.len - 1)
-        bk = makeUncheckedArray(baseAddr(t.buckets))
-        b = int(h and mask)
-        while bk[b] != 0:
-          b = int((uint64(b) + 1) and mask)
-      let pos = int32(t.entries.len)
-      t.entries.add(E.init(key, int32(b)))
-      bk[b] = pos + 1
-      return (pos, true)
-    if t.entries[e - 1].indexKey == key:
-      return (e - 1, false)
-    b = int((uint64(b) + 1) and mask)
-
-proc truncate[K, E](t: var PosTable[K, E], len: int) =
-  ## Drop the entries after the first `len`, clearing their buckets.
-  assert len in 0 .. t.entries.len
-  for i in len ..< t.entries.len:
-    t.buckets[t.entries[i].bucket] = 0
-  t.entries.setLen(len)
 
 # ------------------------------------------------------------------------------
 # Account and storage entry lookup
@@ -264,6 +189,10 @@ proc init*(
     result.builderOwner = true
 
 proc dispose*(tracker: BlockAccessListTrackerRef) =
+  tracker.accounts.dispose()
+  tracker.lastAccount = -1
+  tracker.storage.dispose()
+  tracker.lastStorage = -1
   if tracker.builderOwner:
     assert not tracker.builder.isNil()
     tracker.builder.dispose()
@@ -301,7 +230,12 @@ proc beginCallFrame*(tracker: BlockAccessListTrackerRef) =
 proc capturePreCode(tracker: BlockAccessListTrackerRef, idx: int32) =
   if tracker.accounts[idx].preCode < 0:
     tracker.accounts[idx].preCode = int32(tracker.codeHashes.len)
-    tracker.codeHashes.add(tracker.ledger.getCodeHash(tracker.accounts[idx].address))
+    tracker.codeHashes.add(
+      if not tracker.ledger.isAccountEmpty(tracker.accounts[idx].address):
+        tracker.ledger.getCodeHash(tracker.accounts[idx].address)
+      else:
+        EMPTY_CODE_HASH
+    )
 
 proc capturePreStorage(tracker: BlockAccessListTrackerRef, idx: int32) =
   if not tracker.storage[idx].preKnown:

@@ -41,7 +41,7 @@ template validateVersion(attr, com, apiVersion) =
     if version != apiVersion:
       raise invalidAttr("forkChoiceUpdatedV3 expect PayloadAttributesV3" &
       " but got PayloadAttributes" & $version)
-    if not com.isCancunOrLater(timestamp):
+    if not com.isCancunOrLater(timestamp) or com.isAmsterdamOrLater(timestamp):
       raise unsupportedFork(
         "forkchoiceUpdatedV3 get invalid payloadAttributes timestamp")
   else:
@@ -131,7 +131,6 @@ proc forkchoiceUpdated*(ben: BeaconEngineRef,
       number = header.number,
       hash   = headHash.short,
       head   = chain.latestNumber,
-      distance = int64(header.number) - int64(chain.latestNumber),
       base   = chain.baseNumber,
       finHash= update.finalizedBlockHash.short,
       safe   = update.safeBlockHash.short,
@@ -146,8 +145,8 @@ proc forkchoiceUpdated*(ben: BeaconEngineRef,
 
   if custodyColumns.isSome:
     # https://github.com/ethereum/execution-apis/blob/742d45db810b31265c8d3c075af324953330d1ed/src/engine/amsterdam.md#engine_forkchoiceupdatedv4
-    if not com.isAmsterdamOrLater(header.timestamp):
-      raise invalidParams("custodyColumns must not appear before Amsterdam")
+    if apiVersion < Version.V4:
+      raise invalidParams("custodyColumns not supported by forkChoiceUpdated " & $apiVersion)
 
     if custodyColumns.value.len != 16:
       raise invalidParams("custodyColumns length must be 16 bytes")
@@ -222,8 +221,8 @@ proc forkchoiceUpdated*(ben: BeaconEngineRef,
       raise invalidForkChoiceState("safe block not in canonical tree")
     # similar to headHash, safeBlockHash is saved by FC module
 
-  (await chain.queueForkChoice(headHash, finalizedBlockHash, safeBlockHash)).isOkOr:
-    return invalidFCU(error.msg, chain, header)
+  chain.forkChoice(headHash, finalizedBlockHash, safeBlockHash).isOkOr:
+    return invalidFCU(error, chain, header)
 
   # If payload generation was requested, create a new block to be potentially
   # sealed by the beacon client. The payload will be requested later, and we

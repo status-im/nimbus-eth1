@@ -11,16 +11,20 @@
 {.push raises: [].}
 
 import
-  "."/[stack, memory, code_stream, evm_errors],
+  std/[hashes],
+  eth/common/addresses,
+  ./[stack, memory, code_stream, evm_errors],
   ./interpreter/[gas_costs, op_codes],
   ./transient_storage,
   ../db/ledger,
   ../common/[common, evmforks],
-  ../block_access_list/bal_tracker
+  ../block_access_list/bal_tracker,
+  ../concurrency/maybe_owned,
+  ./frame_transaction
 
 from ../common/hardforks import HardFork
 
-export stack, memory, transient_storage, bal_tracker
+export stack, memory, transient_storage, bal_tracker, hashes, frame_transaction
 
 type
   VMFlag* = enum
@@ -39,16 +43,17 @@ type
 
   TxContext* = object
     origin*           : Address
-    effectiveGasPrice*: GasInt
+    effectiveGasPrice*: UInt256
     blobBaseFee*      : UInt256
     tx*               : ptr Transaction
 
   BaseVMState* = ref object of RootObj
-    com*              : CommonRef
+    comRef            : MaybeOwned[CommonRef]
     ledger*           : LedgerRef
     parent*           : Header
     blockCtx*         : BlockContext
     txCtx*            : TxContext
+    frameCtx*         : FrameContext
     flags*            : set[VMFlag]
     fork*             : EVMFork
     hardFork*         : HardFork
@@ -62,8 +67,9 @@ type
     gasCosts*         : GasCosts
     blobGasUsed*      : uint64
     txLogs*           : seq[Log]
-    blockLogs*        : seq[Log] # EIP-6110
+    depositReqs*      : seq[byte] # EIP-6110
     refundCounter*    : int64    # Global refundCounter counter
+    transientStorage* : TransientStorage
     balTracker*       : BlockAccessListTrackerRef
 
   Computation* = ref object
@@ -77,9 +83,11 @@ type
     output*:                seq[byte]
     returnData*:            seq[byte]
     logEntries*:            seq[Log]
-    transientStorage*:      TransientStorage
+    transientSnapshot*:     TransientSnapshot
+    transientAddressHash*:  uint64
     error*:                 Error
     savePoint*:             LedgerSpRef
+    frameSnapshot*:         FrameSnapshotRef
     instr*:                 Op
     opIndex*:               int
     parent* {.cursor.}:     Computation  # non-owning back pointer
@@ -87,6 +95,7 @@ type
     continuation*:          proc(c: Computation): EvmResultVoid {.gcsafe, raises: [].}
     keepStack*:             bool
     finalStack*:            seq[UInt256]
+    finalMemory*:           seq[byte]
     balTrackerEnabled*:     bool
 
   StatusCode* {.pure.} = enum
@@ -133,7 +142,8 @@ type
     codeAddress*:      Address
     delegateTo*:       Address
     value*:            UInt256
-    data*:             seq[byte]
+    dataPtr:           ptr UncheckedArray[byte]
+    dataLen:           int
     flags*:            set[MsgFlags]
 
   TracerFlags* {.pure.} = enum
@@ -147,6 +157,29 @@ type
 
   TracerRef* = ref object of RootObj
     flags*: set[TracerFlags]
+
+template com*(vmState: BaseVMState): CommonRef =
+  vmState.comRef.get()
+
+func `com=`*(vmState: BaseVMState, com: CommonRef) =
+  vmState.comRef.own(com)
+
+func borrowCom*(vmState: BaseVMState, com: CommonRef) =
+  vmState.comRef.borrow(com)
+
+template data*(msg: Message): openArray[byte] =
+  msg.dataPtr.toOpenArray(0, msg.dataLen - 1)
+
+template borrowData*(msg: Message, bytes: openArray[byte]) =
+  ## Views `bytes` without copying, so `bytes` must outlive every read of `msg.data`.
+  msg.dataLen = bytes.len
+  msg.dataPtr =
+    if msg.dataLen > 0: cast[ptr UncheckedArray[byte]](unsafeAddr bytes[0])
+    else: nil
+
+template clearData*(msg: Message) =
+  msg.dataPtr = nil
+  msg.dataLen = 0
 
 # Transaction level
 # This is called once fo each transaction

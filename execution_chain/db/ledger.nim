@@ -15,16 +15,19 @@ import
   chronicles,
   results,
   minilru,
-  eth/common/[addresses, hashes],
+  eth/common/[addresses, hashes, block_access_lists],
   ../utils/[mergeutils, utils],
   ../evm/code_bytes,
+  ../concurrency/maybe_owned,
   ../constants,
-  ../block_access_list/bal_overlay,
+  ../block_access_list/[bal_overlay, bal_utils],
   ./[access_list as ac_access_list, core_db, storage_types],
-  ./aristo/[aristo_blobify, aristo_desc, aristo_get]
+  ./aristo/[aristo_blobify, aristo_desc]
 
-export
-  code_bytes, core_db.computeAccPath, core_Db.computeSlotKey
+logScope:
+  topics = "ledger"
+
+export code_bytes, core_db.computeAccPath, core_db.computeSlotKey
 
 const
   codeLruSize = 16*1024
@@ -49,41 +52,104 @@ type
   BlockHashesCache* = LruCache[BlockNumber, Hash32]
 
   AccountFlag = enum
-    LeafExists
     IsNew
     Dirty
-    Touched
     CodeChanged
     StorageChanged
+    StatementChanged
     NewlyCreated # EIP-6780: self destruct only in same transaction
-    ClearAccountPreserveBalance
+    SelfDestructed
+    SelfDestructed8246
 
   AccountFlags = set[AccountFlag]
 
-  # Store original value from the database
-  OriginalValueRef = ref object
+  AccountRef* = ref object
+    accPath: Hash32
+
     statement: CoreDbAccount
-    storage:   Table[UInt256, UInt256]
+      ## Account statement in the current save point which may be updated with
+      ## respect to originalStatement
+
+    flags: AccountFlags
+      ## Modification for what needs to be persisted, ie moved to original on
+      ## perstist
+
     code: CodeBytesRef
 
-  AccountRef* = ref object
-    statement: CoreDbAccount
-    accPath: Hash32
-    flags: AccountFlags
-    code: CodeBytesRef
-    original: OriginalValueRef
     overlayStorage: Table[UInt256, UInt256]
+      ## Storage overlay for the current transaction, ie top-level savepoint
+
+    originalStatement: CoreDbAccount
+      ## Original statement value at beginning of a transaction - when
+      ## values are persisted, this value gets updated meaning that it might
+      ## be different from what was loaded from the database
+
+    originalCode: CodeBytesRef
+
+    txStorage: Table[UInt256, UInt256]
+      ## Storage cache as read from txFrame - together with `heldStorage`,
+      ## this is a view into the pre-transaction storage state of the account.
+
+    heldStorage: Table[UInt256, UInt256]
+      ## Storage updates from committed transactions collected for writing
+      ## during `persist`.
+
+    writeStatement: bool
+      ## `statement` needs writing back to txFrame
+
+    clearStorage: bool
+      ## Existing storage should be cleared when updating statement
+
+  JournalKind = enum
+    Create # the account was added to the cache
+    Balance # statement.balance changed
+    Nonce # statement.nonce changed
+    Code # statement.codeHash and code changed
+    Storage # overlayStorage[slot] changed
+    NoStorage # slot was missing
+    Flags # only the flags changed (no field)
+
+  JournalEntry = object
+    ## Undo record for modifications to `AccountRef`, such that a rollback can
+    ## restore accounts to their pre-modification values
+    address: Address
+    flags: AccountFlags
+
+    case kind: JournalKind
+    of Create: discard
+    of Balance: balance: UInt256
+    of Nonce: nonce: AccountNonce
+    of Code:
+      codeHash: Hash32
+      code: CodeBytesRef
+    of Storage:
+      slot: UInt256
+      value: UInt256
+    of NoStorage:
+      noslot: UInt256
+    of Flags: discard
 
   LedgerRef* = ref object
-    txFrame*: CoreDbTxRef
+    txFrameRef: MaybeOwned[CoreDbTxRef]
     savePoint: LedgerSpRef
 
-    isDirty: bool
-    ripemdSpecial: bool
     storeSlotHash*: bool
     cache: Table[Address, AccountRef]
-      # Second-level cache for the ledger save point, which is cleared on every
-      # persist
+      ## Account cache with one one live `AccountRef` per address that's been
+      ## touched since the last `persist` that cleared the  cache, typically
+      ## once per block.
+    cache2: Table[Address, AccountRef]
+      ## Second-level account cache, swapped with `cache` on `persist` so the
+      ## just-persisted accounts don't have to be re-fetched from the database.
+    journal: seq[JournalEntry]
+      ## Undo buffer with modifications written but not yet persisted - in case
+      ## of a rollback, the journal is played backwards to restore state of
+      ## each touched account.
+    dirty: Table[Address, AccountRef]
+      ## Dirty accounts are those that were modified since the last `persist`
+      ## call - if a transaction is persisted, they are either written to the
+      ## txFrame or collected in `held` to be batch-saved later.
+    ripemdTouched: bool
     code: LruCache[Hash32, CodeBytesRef]
       ## The code cache provides two main benefits:
       ##
@@ -100,12 +166,13 @@ type
       ## over and over again to the database to avoid the WAL and compation
       ## write amplification that ensues
 
-    holdCode*: bool
-      ## Keep the code `persist` would write in `heldCode` until
-      ## `storeHeldCode`. Database writes are immediate and outlive the frame,
-      ## so callers set this when the block may still be dropped.
+    heldAccounts*: Table[Hash32, AccountRef]
+      ## Pending updates to accounts and storage that are collected and
+      ## coalesced in memory before writing them to `txFrame`
 
     heldCode: Table[Hash32, CodeBytesRef]
+      ## Code writes collected by `persist` when collecting, flushed to the
+      ## database by `storeHeldCode` once the block is accepted.
 
     collectWitness*: bool
 
@@ -145,40 +212,42 @@ type
 
   LedgerSpRef* = ref object
     parentSavePoint: LedgerSpRef
-    cache: Table[Address, AccountRef]
-    dirty: Table[Address, AccountRef]
+    journalIndex: int
+      ## The length of the ledger's undo journal at the moment this save point
+      ## began. `rollback` pops the journal back to this index (applying the
+      ## entries in reverse); `commit` leaves the entries in place.
     selfDestruct: HashSet[Address]
     accessList: ac_access_list.AccessList
-    deployedCodeHashes: HashSet[Hash32]
-      ## Caches codeHashes deployed via CREATE in this savepoint.
     pendingCode: Table[Hash32, CodeBytesRef]
       ## Executed initcode awaiting successful commit of all enclosing frames.
+    writtenCode: Table[Hash32, CodeBytesRef]
+      ## Code set in this savepoint, by code hash (stateless execution and
+      ## witness collection only). Reads of that hash later in the block are
+      ## served from it, so the witness omits that code.
 
 const
-  resetFlags = {
-    Dirty,
-    IsNew,
-    Touched,
-    CodeChanged,
-    StorageChanged,
-    NewlyCreated,
-    ClearAccountPreserveBalance
-    }
-
   EMPTY_STATEMENT = CoreDbAccount(
     nonce:    EMPTY_ACCOUNT.nonce,
     balance:  EMPTY_ACCOUNT.balance,
     codeHash: EMPTY_ACCOUNT.codeHash,
   )
 
-template logTxt(info: static[string]): static[string] =
-  "LedgerRef " & info
-
-const
   MissingNodeErrors = {HikeBranchUnresolvedEdge, HikeDanglingEdge}
     ## A trie node this read's path needs is missing locally, so unlike a
     ## proof of absence we can't tell if the account/slot exists. Covers an
     ## incomplete witness (stateless) or a not-yet-fetched trie (verified proxy).
+
+template txFrame*(ledger: LedgerRef): CoreDbTxRef =
+  ledger.txFrameRef.get()
+
+func `txFrame=`*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
+  ledger.txFrameRef.own(txFrame)
+
+func borrowTxFrame*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
+  ledger.txFrameRef.borrow(txFrame)
+
+template addJournal(ledger: LedgerRef, entry: JournalEntry) =
+  ledger.journal.add entry
 
 proc applyOverlay(ledger: LedgerRef, address: Address, acc: AccountRef) =
   let overlayAcc = ledger.balOverlay.expect("bal overlay enabled").getAccount(address)
@@ -191,113 +260,131 @@ proc applyOverlay(ledger: LedgerRef, address: Address, acc: AccountRef) =
     acc.code = CodeBytesRef.init(overlayAcc.code[])
     acc.flags.incl CodeChanged
 
-proc isEmpty(acc: AccountRef): bool =
-  acc.statement.nonce == 0 and
-    acc.statement.balance.isZero and
-    acc.statement.codeHash == EMPTY_CODE_HASH
+func isEmpty(statement: CoreDbAccount): bool =
+  # Check nonce first since it's the fastest to compare
+  statement.nonce == 0 and statement.balance.isZero and
+    statement.codeHash == EMPTY_CODE_HASH
 
-proc getAccount(
-    ledger: LedgerRef;
-    address: Address;
-    shouldCreate = true;
-      ): AccountRef =
+proc slotKey(ledger: LedgerRef, slot: UInt256): Hash32 =
+  ledger.slots.get(slot).valueOr:
+    let slotKey = computeSlotKey(slot)
+    ledger.slots.put(slot, slotKey)
+
+    if ledger.storeSlotHash:
+      # Write only if it was not cached to avoid writing the same data over and
+      # over..
+      let key = slotKey.slotHashToSlotKey
+      ledger.txFrame.put(key.toOpenArray, blobify(slot).data).isOkOr:
+        warn "Put slot key failed", slot, error = ($$error)
+
+    slotKey
+
+proc hasStorage(ledger: LedgerRef, acc: AccountRef): bool =
+  ## Like `txFrame.hasStorage`, but accounts for the pending writes of the
+  ## account collected by `persist`.
+  for v in acc.heldStorage.values():
+    if not v.isZero():
+      return true
+
+  if acc.clearStorage:
+    return false # heldStorage is empty, so the account has no storage
+
+  ledger.txFrame.hasStorage(acc.accPath).valueOr(false)
+
+proc getAccount(ledger: LedgerRef, address: Address, shouldCreate = true): AccountRef =
   if ledger.collectWitness:
     let lookupKey = (address, Opt.none(UInt256))
     if not ledger.witnessKeys.contains(lookupKey):
       ledger.witnessKeys[lookupKey] = false
 
-  # search account from layers of cache
-  var sp = ledger.savePoint
-  while sp != nil:
-    result = sp.cache.getOrDefault(address)
-    if not result.isNil:
-      return
-    sp = sp.parentSavePoint
-
-  if ledger.cache.pop(address, result):
-    # Check second-level cache
-    ledger.savePoint.cache[address] = result
+  # search the account cache shared by all active save points
+  result = ledger.cache.getOrDefault(address)
+  if not result.isNil:
     return
 
-  # not found in cache, look into state trie
-  let
-    accPath = address.computeAccPath
-    rc = ledger.txFrame.fetchAccount accPath
+  if ledger.cache2.pop(address, result):
+    # Check second-level cache
+    ledger.cache[address] = result
+    ledger.addJournal JournalEntry(kind: Create, address: address, flags: result.flags)
+    return
 
-  if rc.isErr and rc.error.isAristo and rc.error.aErr in MissingNodeErrors:
-    # Record a fatalError: never assert here, always fall through to the normal
-    # "not found" path. The async EVM (verified proxy) relies on that.
-    warn logTxt "getAccount()", address, error = ($$rc.error)
-    ledger.fatalError = Opt.some(
-      "getAccount(): witness missing an internal trie node required to resolve account " & $address)
+  var clearStorage = false
+  let accPath = address.computeAccPath
 
-  if rc.isOk:
-    # Acc found in the database
-    result = AccountRef(
-      statement: rc.value,
-      accPath:   accPath,
-      flags:     {LeafExists},
-    )
+  ledger.heldAccounts.withValue(accPath, acc):
+    doAssert acc[].isNil, "only removals are held without being cached"
+
+    # Make sure that if we write the account, we would write it afresh without
+    # the storage that would have happened with a delete first.
+    clearStorage = true
+
+  do:
+    # The account is not in the pending changes collected by `persist` - next
+    # stop is the database
+    let rc = ledger.txFrame.fetchAccount accPath
+
+    if rc.isErr and rc.error.isAristo and rc.error.aErr in MissingNodeErrors:
+      # Record a fatalError: never assert here, always fall through to the normal
+      # "not found" path. The async EVM (verified proxy) relies on that.
+      warn "Witness missing an internal trie node required to resolve account",
+        address, error = ($$rc.error)
+      ledger.fatalError = Opt.some(
+        "getAccount(): witness missing an internal trie node required to resolve account " & $address)
+
+    if rc.isOk:
+      # Acc found in the database
+      result = AccountRef(
+        accPath: accPath,
+        statement: rc.value,
+        originalStatement: rc.value,
+        clearStorage: clearStorage,
+      )
 
   if ledger.balOverlay.isSome() and ledger.balOverlay[].hasAccount(address):
     # Acc found in the BAL overlay
     if result.isNil():
       result = AccountRef(
+        accPath: accPath,
         statement: EMPTY_STATEMENT,
-        accPath:   accPath,
-        flags:    {LeafExists}
+        originalStatement: EMPTY_STATEMENT,
+        clearStorage: clearStorage,
       )
     ledger.applyOverlay(address, result)
     # If the account from the overlay is empty, it was self destructed
     # and so we treat it as such.
-    if result.isEmpty():
+    if result.statement.isEmpty():
       result = nil
+    else:
+      result.originalStatement = result.statement
+      result.originalCode = result.code
 
-  if not result.isNil:
-    result.original = OriginalValueRef(
-      statement: result.statement,
-      code: result.code,
-    )
-  elif shouldCreate:
+  if result.isNil:
+    if not shouldCreate:
+      return
+
     result = AccountRef(
+      accPath: accPath,
       statement: EMPTY_STATEMENT,
-      accPath:    accPath,
-      flags:      {LeafExists, IsNew},
-      original: OriginalValueRef(
-        statement: EMPTY_STATEMENT,
-      )
+      flags: {IsNew},
+      originalStatement: EMPTY_STATEMENT,
+      clearStorage: clearStorage,
     )
-  else:
-    return # ignore, don't cache
 
   # cache the account
-  ledger.savePoint.cache[address] = result
-  ledger.savePoint.dirty[address] = result
+  ledger.cache[address] = result
+  ledger.addJournal JournalEntry(kind: Create, address: address, flags: result.flags)
 
-proc clone(acc: AccountRef, cloneStorage: bool): AccountRef =
-  result = AccountRef(
-    statement: acc.statement,
-    accPath:   acc.accPath,
-    flags:     acc.flags,
-    code:      acc.code,
-    original:  acc.original,
-  )
-
-  if cloneStorage:
-    # it's ok to clone a table this way
-    result.overlayStorage = acc.overlayStorage
-
-template exists(acc: AccountRef): bool =
-  LeafExists in acc.flags
-
-template fetchSlotChecked(ledger: LedgerRef, accPath: Hash32, slotKey: Hash32): UInt256 =
+template fetchSlotChecked(ledger: LedgerRef, accPath: Hash32, slot: UInt256): UInt256 =
   ## Like `fetchSlot`, but a witness gap on the slot's path is a fatal
   ## condition rather than a silent `0`. Records the condition without an
   ## early return, same reasoning as `getAccount`.
+  let slotKey = ledger.slots.get(slot).valueOr:
+    computeSlotKey(slot)
+
   let slotRc = ledger.txFrame.fetchSlot(accPath, slotKey)
   if slotRc.isErr:
     if slotRc.error.isAristo and slotRc.error.aErr in MissingNodeErrors:
-      warn logTxt "fetchSlot()", error = ($$slotRc.error)
+      warn "fetchSlot failed", error = ($$slotRc.error)
       ledger.fatalError = Opt.some(
         "fetchSlot(): witness missing an internal trie node required to resolve storage slot")
     0'u256
@@ -312,23 +399,31 @@ proc originalStorageValue(
       ): UInt256 =
   # share the same original storage between multiple
   # versions of account
-  acc.original.storage.withValue(slot, val) do:
+  if acc.flags * {IsNew, NewlyCreated} != {}:
+    # New and newly created accounts have no original storage, so we can skip
+    # the database lookup / caching
+    return 0'u256
+
+  acc.heldStorage.withValue(slot, val):
     return val[]
 
-  # Not in the original values cache - go to the DB unless it's a new account
-  if acc.flags * {IsNew, NewlyCreated} == {}:
-    result =
-      if ledger.balOverlay.isNone():
-        let slotKey = ledger.slots.get(slot).valueOr:
-          computeSlotKey(slot)
-        ledger.fetchSlotChecked(acc.accPath, slotKey)
-      else:
-        ledger.balOverlay[].getStorage(address, slot).valueOr:
-          let slotKey = ledger.slots.get(slot).valueOr:
-            computeSlotKey(slot)
-          ledger.fetchSlotChecked(acc.accPath, slotKey)
+  # When `clearStorage` is set, all existing diffs are cleared so the the diffs
+  # above must have come after setting clearStorage (which is why we check them
+  # first)
+  if acc.clearStorage:
+    return 0'u256
 
-  acc.original.storage[slot] = result
+  acc.txStorage.withValue(slot, val):
+    return val[]
+
+  result =
+    if ledger.balOverlay.isNone():
+      ledger.fetchSlotChecked(acc.accPath, slot)
+    else:
+      ledger.balOverlay[].getStorage(address, slot).valueOr:
+        ledger.fetchSlotChecked(acc.accPath, slot)
+
+  acc.txStorage[slot] = result
 
 proc storageValue(
     acc: AccountRef;
@@ -336,50 +431,46 @@ proc storageValue(
     slot: UInt256;
     ledger: LedgerRef;
       ): UInt256 =
-  acc.overlayStorage.withValue(slot, val) do:
+  acc.overlayStorage.withValue(slot, val):
     return val[]
-  do:
-    result = acc.originalStorageValue(address, slot, ledger)
+  acc.originalStorageValue(address, slot, ledger)
 
-proc kill(ledger: LedgerRef, acc: AccountRef) =
-  acc.flags.excl LeafExists
-  acc.overlayStorage.clear()
-  acc.original.storage.clear()
-  acc.statement = EMPTY_STATEMENT
+proc destruct(acc: AccountRef) =
+  acc.flags.excl {CodeChanged, StorageChanged, StatementChanged}
+  acc.overlayStorage.reset() # free memory
+  acc.txStorage.reset()
+  acc.originalCode.reset()
   acc.code.reset()
 
-type
-  PersistMode = enum
-    DoNothing
-    Update
-    Remove
-
-proc persistMode(acc: AccountRef): PersistMode =
-  result = DoNothing
-  if LeafExists in acc.flags:
-    if IsNew in acc.flags or Dirty in acc.flags:
-      result = Update
-  else:
-    if IsNew notin acc.flags:
-      result = Remove
+func writtenCode(ledger: LedgerRef, codeHash: Hash32): Opt[CodeBytesRef] =
+  ## Code set earlier in the block in a save point that is still active. A
+  ## reverted write is dropped with its save point.
+  var sp = ledger.savePoint
+  while sp != nil:
+    sp.writtenCode.withValue(codeHash, code):
+      return Opt.some(code[])
+    sp = sp.parentSavePoint
+  Opt.none(CodeBytesRef)
 
 proc cachedCode(ledger: LedgerRef, codeHash: Hash32): Opt[CodeBytesRef] =
   ## Code from the cache, or code held back from the database
-  let code = ledger.code.get(codeHash)
-  if code.isSome() or ledger.heldCode.len == 0:
+  let code = ledger.code.get(codeHash) or ledger.writtenCode(codeHash)
+  if code.isSome():
     return code
   ledger.heldCode.withValue(codeHash, held):
     return Opt.some(held[])
   Opt.none(CodeBytesRef)
 
-proc persistCode(acc: AccountRef, ledger: LedgerRef) =
+proc persistCode(acc: AccountRef, ledger: LedgerRef, hold: bool) =
   if acc.code.len != 0 and not acc.code.persisted:
-    if ledger.holdCode:
+    if hold:
+      # Defer the write until the block is accepted, see `storeHeldCode`
       ledger.heldCode[acc.statement.codeHash] = acc.code
       return
-    let rc = ledger.txFrame.persistCodeByHash(acc.statement.codeHash, acc.code.bytes())
+    let rc = ledger.txFrame.persistCodeByHash(
+      acc.statement.codeHash, acc.code.bytes(), acc.code.storedJumpdests())
     if rc.isErr:
-      warn logTxt "persistCode()",
+      warn "persistCode failed",
        codeHash=acc.statement.codeHash, error=rc.error
     else:
       # If the ledger changes rolled back entirely from the database, the ledger
@@ -407,93 +498,102 @@ template abortOnFatalError*(ledger: LedgerRef) =
     else:
       raiseAssert ledger.fatalError.get()
 
-proc persistStorage(acc: AccountRef, ledger: LedgerRef): Result[void, string] =
+proc collectStorage(acc: AccountRef) =
+  ## Merge the account's pending storage writes into the block's held writes
+  if acc.heldStorage.len == 0:
+    acc.heldStorage = move acc.overlayStorage
+  else:
+    for slot, value in acc.overlayStorage:
+      acc.heldStorage[slot] = value
+    acc.overlayStorage.reset()
+
+proc persistStorage(
+    ledger: LedgerRef,
+    accPath: Hash32,
+    hasStorage: bool,
+    original: var Table[UInt256, UInt256],
+    overlay: Table[UInt256, UInt256],
+): Result[void, string] =
+  ## Persist the changes from `overlay` to txFrame, updating `original` with
+  ## the changes on the fly
   const info = "persistStorage(): "
 
-  if acc.overlayStorage.len == 0:
-    # TODO: remove the storage too if we figure out
-    # how to create 'virtual' storage room for each account
-    return ok()
-
-  # Make sure that there is an account entry on the database. This is needed by
-  # `Aristo` for updating the account's storage area reference. As a side effect,
-  # this action also updates the latest statement data.
-  ledger.txFrame.mergeAccount(acc.accPath, acc.statement).isOkOr:
-    return err(info & $$error)
-
-  # Save `overlayStorage[]` on database
-  let original = acc.original
-  for slot, value in acc.overlayStorage:
-    original.storage.withValue(slot, v):
-      if v[] == value:
-        continue # Avoid writing A-B-A updates
-
-    var cached = true
-    let slotKey = ledger.slots.get(slot).valueOr:
-      cached = false
-      let slotKey = computeSlotKey(slot)
-      ledger.slots.put(slot, slotKey)
-      slotKey
-
-    if value > 0:
-      ledger.txFrame.mergeSlot(acc.accPath, slotKey, value).isOkOr:
-        return err(info & $$error)
-
-      # move the overlayStorage to originalStorage, related to EIP2200, EIP1283
-      original.storage[slot] = value
-
+  template updated(slot, value): bool =
+    if not hasStorage:
+      if not value.isZero:
+        original[slot] = value
+        true
+      else:
+        false
     else:
-      ledger.txFrame.deleteSlot(acc.accPath, slotKey).isOkOr:
+      var same = false
+      original.withValue(slot, v):
+        same = v[] == value
+        if not same:
+          v[] = value
+      do:
+        original[slot] = value
+      not same
+
+  if overlay.len > 1:
+    var updates = newSeqOfCap[(Hash32, UInt256)](overlay.len())
+
+    for slot, value in overlay:
+      if updated(slot, value):
+        updates.add (ledger.slotKey(slot), value)
+
+    if updates.len > 0:
+      ledger.txFrame.mergeSlots(accPath, updates).isOkOr:
         return err(info & $$error)
-      original.storage.del(slot)
+  else: # Avoid seq allocation for single-slot update
+    for slot, value in overlay: # Only one iteration!
+      if updated(slot, value):
+        let slotKey = ledger.slotKey(slot)
+        ledger.txFrame.mergeSlots(accPath, (slotKey, value)).isOkOr:
+          return err(info & $$error)
+      break
 
-    if ledger.storeSlotHash and not cached:
-      # Write only if it was not cached to avoid writing the same data over and
-      # over..
-      let
-        key = slotKey.slotHashToSlotKey
-        rc = ledger.txFrame.put(key.toOpenArray, blobify(slot).data)
-      if rc.isErr:
-        warn logTxt "persistStorage()", slot, error=($$rc.error)
-
-  acc.overlayStorage.clear()
   ok()
 
-proc makeDirty(ledger: LedgerRef, address: Address, cloneStorage = true): AccountRef =
-  ledger.isDirty = true
-  result = ledger.getAccount(address)
-  if address in ledger.savePoint.cache:
-    # it's already in latest savePoint
-    result.flags.incl Dirty
-    ledger.savePoint.dirty[address] = result
-    return
+proc persistHeld(ledger: LedgerRef) =
+  ## Write the pending writes collected by `persist` to the frame.
+  for accPath, acc in ledger.heldAccounts:
+    if acc.isNil: # deleted
+      ledger.txFrame.deleteAccount(accPath).isOkOr:
+        if error.error != AccNotFound:
+          ledger.setFatalErrorOrAssert($$error)
+    else:
+      # Conservatively, we might have storage unless we're clearing the account
+      let hasStorage = not acc.clearStorage
 
-  # put a copy into latest savePoint
-  result = result.clone(cloneStorage)
-  result.flags.incl Dirty
-  ledger.savePoint.cache[address] = result
-  ledger.savePoint.dirty[address] = result
+      if acc.writeStatement or acc.clearStorage:
+        ledger.txFrame.mergeAccount(
+          accPath, acc.originalStatement, acc.clearStorage
+        ).isOkOr:
+          ledger.setFatalErrorOrAssert($$error)
+        # Both are one-shot flags: `writeStatement` marks a statement to write
+        # and `clearStorage` marks the pre-block storage as cleared (a newly
+        # created or deleted account). They are consumed here and must not leak
+        # into the next block, where the account is served from the warm cache.
+        acc.writeStatement = false
+        acc.clearStorage = false
 
-template getCodeSizeImpl(ledger: LedgerRef, acc: AccountRef): int =
-  if acc.code == nil:
-    if acc.statement.codeHash == EMPTY_CODE_HASH:
-      return 0
-    acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
-      # On a cache miss, we don't fetch the code - instead, we fetch just the
-      # length - should the code itself be needed, it will typically remain
-      # cached and easily accessible in the database layer - this is to prevent
-      # EXTCODESIZE calls from messing up the code cache and thus causing
-      # recomputation of the jump destination table
-      var rc = ledger.txFrame.getCodeLenByHash(acc.statement.codeHash)
+      ledger.persistStorage(
+        accPath, hasStorage, acc.txStorage, acc.heldStorage
+      ).isOkOr:
+        ledger.setFatalErrorOrAssert(error)
 
-      return rc.valueOr:
-        # A non-empty code hash whose length is missing from the database: record
-        # a fatalError but still return 0 so the async EVM continues.
-        warn logTxt "getCodeSize()", codeHash=acc.statement.codeHash, error=rc.error
-        ledger.fatalError = Opt.some("getCodeSize(): failed to fetch code length from database")
-        0
+      acc.heldStorage.reset()
 
-  acc.code.len()
+  ledger.heldAccounts.reset()
+
+proc makeDirty(ledger: LedgerRef, address: Address, acc: AccountRef): AccountRef =
+  # Collect the accounts to be processed by persist in a separate set since
+  # only a small part of the cached (per block) records actually get updated.
+  if Dirty notin acc.flags:
+    ledger.dirty[address] = acc
+    acc.flags.incl Dirty
+  acc
 
 # ------------------------------------------------------------------------------
 # Public methods
@@ -503,20 +603,22 @@ template getCodeSizeImpl(ledger: LedgerRef, acc: AccountRef): int =
 proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef): LedgerRef =
   init(x, db, false)
 
-proc getStateRoot*(ledger: LedgerRef): Hash32 =
-  # make sure all savePoint already committed
-  doAssert(ledger.savePoint.parentSavePoint.isNil)
-  # make sure all cache already committed
-  doAssert(ledger.isDirty == false)
-  ledger.txFrame.getStateRoot().expect("working database")
-
 proc isTopLevelClean*(ledger: LedgerRef): bool =
   ## Getter, returns `true` if all pending data have been commited.
-  not ledger.isDirty and ledger.savePoint.parentSavePoint.isNil
+  ledger.savePoint.parentSavePoint.isNil and ledger.dirty.len == 0 and
+    ledger.heldAccounts.len == 0
+
+proc getStateRoot*(ledger: LedgerRef): Hash32 =
+  # make sure all savePoint already committed
+  doAssert(ledger.isTopLevelClean())
+  # make sure all cache already committed
+  ledger.txFrame.getStateRoot().expect("working database")
+
 
 proc beginSavePoint*(ledger: LedgerRef): LedgerSpRef =
   let savePoint = LedgerSpRef(
-    parentSavePoint: ledger.savePoint
+    parentSavePoint: ledger.savePoint,
+    journalIndex: ledger.journal.len,
   )
 
   ledger.savePoint = savePoint
@@ -528,6 +630,50 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   # Any child transaction must be committed or rolled-back before
   # its parent transactions:
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
+
+  # Pop the undo journal back to this save point's index, applying the entries
+  # in reverse: restore each changed field and delete the accounts that were
+  # created. The cache lives on the ledger, so the restored state is visible
+  # immediately. Field entries are always replayed before the `Create` entry
+  # for the same account (which is earlier in the journal), so the account is
+  # still cached when its fields are restored.
+  while ledger.journal.len > savePoint.journalIndex:
+    let entry = ledger.journal.pop()
+    # The account is always cached for a non-`Create` entry: its `Create` entry
+    # (if any) is earlier in the journal and is replayed after this one.
+    let acc =
+      if entry.kind == Create:
+        nil
+      else:
+        let a = ledger.cache.getOrDefault(entry.address)
+        doAssert a != nil, "journal entry for an account missing from the cache"
+        a
+
+    if Dirty notin entry.flags:
+      ledger.dirty.del(entry.address)
+
+    case entry.kind:
+    of Create:
+      ledger.cache.del(entry.address)
+    of Balance:
+      acc.statement.balance = entry.balance
+      acc.flags = entry.flags
+    of Nonce:
+      acc.statement.nonce = entry.nonce
+      acc.flags = entry.flags
+    of Code:
+      acc.statement.codeHash = entry.codeHash
+      acc.code = entry.code
+      acc.flags = entry.flags
+    of Storage:
+      acc.overlayStorage[entry.slot] = entry.value
+      acc.flags = entry.flags
+    of NoStorage:
+      acc.overlayStorage.del(entry.noslot)
+      acc.flags = entry.flags
+    of Flags:
+      acc.flags = entry.flags
+
   ledger.savePoint = savePoint.parentSavePoint
 
   reset(savePoint[]) # Release memory
@@ -539,11 +685,9 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
 
   ledger.savePoint = savePoint.parentSavePoint
-  ledger.savePoint.cache.mergeAndReset(savePoint.cache)
-  ledger.savePoint.dirty.mergeAndReset(savePoint.dirty)
   ledger.savePoint.accessList.mergeAndReset(savePoint.accessList)
   ledger.savePoint.selfDestruct.mergeAndReset(savePoint.selfDestruct)
-  ledger.savePoint.deployedCodeHashes.mergeAndReset(savePoint.deployedCodeHashes)
+  ledger.savePoint.writtenCode.mergeAndReset(savePoint.writtenCode)
 
   if ledger.savePoint.parentSavePoint.isNil:
     for codeHash, code in savePoint.pendingCode:
@@ -555,8 +699,14 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   savePoint.parentSavePoint = nil # Release memory
 
 proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef) =
-  if savePoint.parentSavePoint != nil:
-    ledger.rollback(savePoint)
+  # Clear memory associated with the given savepoint - ledger cannot be used
+  # after this call, except to dispose of more savepoints
+  ledger.savePoint = savePoint.parentSavePoint
+  reset(savePoint[])
+  ledger.dirty.reset()
+  ledger.cache.reset()
+  ledger.cache2.reset()
+  ledger.journal.reset()
 
 proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef, storeSlotHash: bool, collectWitness = false, stateless = false): LedgerRef =
   new result
@@ -565,25 +715,29 @@ proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef, storeSlotHash: bool, collect
   result.code = typeof(result.code).init(codeLruSize)
   result.slots = typeof(result.slots).init(slotsLruSize)
   result.collectWitness = collectWitness
-  result.txFrame.aTx.collectWitness = collectWitness
+  result.txFrame.collectWitness = collectWitness
   result.stateless = stateless
   result.blockHashes = typeof(result.blockHashes).init(MAX_PREV_HEADER_DEPTH.int)
   discard result.beginSavePoint
 
 proc reinit*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
   doAssert ledger.isTopLevelClean
-  doAssert txFrame.aTx.parent == ledger.txFrame.aTx,
+  doAssert txFrame.isChildOf(ledger.txFrame),
     "reinit txFrame must be a direct child of the ledger's current frame"
   ledger.txFrame = txFrame
-  ledger.txFrame.aTx.collectWitness = ledger.collectWitness
-  ledger.ripemdSpecial = false
+  ledger.txFrame.collectWitness = ledger.collectWitness
+  ledger.ripemdTouched = false
   ledger.fatalError = Opt.none(string)
   ledger.balOverlay = Opt.none(BlockAccessListOverlay)
+  ledger.heldAccounts.reset()
+  ledger.heldCode.reset()
   ledger.witnessKeys.clear()
+  ledger.savePoint.writtenCode.clear()
 
 proc getCodeHash*(ledger: LedgerRef, address: Address): Hash32 =
+  const noCodeHash = default(Hash32)
   let acc = ledger.getAccount(address, false)
-  if acc.isNil: EMPTY_ACCOUNT.codeHash
+  if acc.isNil() or acc.statement.isEmpty(): noCodeHash
   else: acc.statement.codeHash
 
 proc getBalance*(ledger: LedgerRef, address: Address): UInt256 =
@@ -596,58 +750,51 @@ proc getNonce*(ledger: LedgerRef, address: Address): AccountNonce =
   if acc.isNil: EMPTY_ACCOUNT.nonce
   else: acc.statement.nonce
 
-func isDeployedCode(ledger: LedgerRef, codeHash: Hash32): bool =
-  ## Check if codeHash was deployed in any currently active save point.
-  ## A deployment only counts while every save point it lives in is still
-  ## active: reverted deployments are rolled back and must not suppress
-  ## witness entries.
-  var sp = ledger.savePoint
-  while sp != nil:
-    if codeHash in sp.deployedCodeHashes:
-      return true
-    sp = sp.parentSavePoint
-  false
-
-proc recordCodeRead(ledger: LedgerRef, address: Address, acc: AccountRef) =
-  ## Mark the code as touched in the witness keys, unless the code was
-  ## deployed earlier in this block.
+proc recordCodeRead(ledger: LedgerRef, address: Address, codeHash: Hash32) =
+  ## Mark the code as touched in the witness keys if the read is served from
+  ## the pre-state: the code is not empty and was not written earlier in this
+  ## block.
   ## We overwrite any existing false entry so codeTouched is set to true
   ## even if the account was previously accessed without touching the code.
-  if acc.isNil or acc.statement.codeHash == EMPTY_CODE_HASH or
-      not ledger.isDeployedCode(acc.statement.codeHash):
+  if ledger.collectWitness and ledger.writtenCode(codeHash).isNone():
     ledger.witnessKeys[(address, Opt.none(UInt256))] = true
+
+proc loadCode(ledger: LedgerRef, codeHash: Hash32): Result[CodeBytesRef, string] =
+  var
+    jumpdests: seq[byte]
+    rc = ledger.txFrame.getCodeByHash(codeHash, jumpdests)
+  if rc.isErr:
+    return err(rc.error)
+
+  if jumpdests.len > 0:
+    ok(CodeBytesRef.init(move(rc.value), move(jumpdests), persisted = true))
+  else:
+    ok(CodeBytesRef.init(move(rc.value), persisted = true))
 
 proc getCode*(ledger: LedgerRef,
               address: Address,
               returnHash: static[bool] = false): auto =
   let acc = ledger.getAccount(address, false)
-
-  if ledger.collectWitness:
-    ledger.recordCodeRead(address, acc)
-
-  if acc.isNil:
+  if acc.isNil or acc.statement.codeHash == EMPTY_CODE_HASH:
     when returnHash:
       return (EMPTY_CODE_HASH, CodeBytesRef())
     else:
       return CodeBytesRef()
 
+  ledger.recordCodeRead(address, acc.statement.codeHash)
+
   if acc.code.isNil:
-    acc.code =
-      if acc.statement.codeHash != EMPTY_CODE_HASH:
-        ledger.cachedCode(acc.statement.codeHash).valueOr:
-          var rc = ledger.txFrame.getCodeByHash(acc.statement.codeHash)
-          if rc.isErr:
-            # A non-empty code hash with no code in the database: record a fatalError
-            # but still return empty code so the async EVM continues.
-            warn logTxt "getCode()", codeHash=acc.statement.codeHash, error=rc.error
-            ledger.fatalError = Opt.some("getCode(): failed to fetch code from database")
-            CodeBytesRef()
-          else:
-            let newCode = CodeBytesRef.init(move(rc.value), persisted = true)
-            ledger.code.put(acc.statement.codeHash, newCode)
-            newCode
-      else:
+    acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
+      let rc = ledger.loadCode(acc.statement.codeHash)
+      if rc.isErr:
+        # A non-empty code hash with no code in the database: record a fatalError
+        # but still return empty code so the async EVM continues.
+        warn "getCodeByHash failed", codeHash = acc.statement.codeHash, error = rc.error
+        ledger.fatalError = Opt.some("getCode(): failed to fetch code from database")
         CodeBytesRef()
+      else:
+        ledger.code.put(acc.statement.codeHash, rc.value)
+        rc.value
 
   when returnHash:
     (acc.statement.codeHash, acc.code)
@@ -655,40 +802,51 @@ proc getCode*(ledger: LedgerRef,
     acc.code
 
 proc getOriginalCode*(ledger: LedgerRef, address: Address): CodeBytesRef =
-  if ledger.collectWitness:
-    let lookupKey = (address, Opt.none(UInt256))
-    ledger.witnessKeys[lookupKey] = true
-
   let acc = ledger.getAccount(address, false)
   if acc.isNil:
     return CodeBytesRef()
 
-  if acc.original.code.isNil:
-    acc.original.code =
-      if acc.original.statement.codeHash != EMPTY_CODE_HASH:
-        ledger.cachedCode(acc.original.statement.codeHash).valueOr:
-          var rc = ledger.txFrame.getCodeByHash(acc.original.statement.codeHash)
-          if rc.isErr:
-            warn logTxt "getCode()", codeHash=acc.original.statement.codeHash, error=rc.error
-            CodeBytesRef()
-          else:
-            let newCode = CodeBytesRef.init(move(rc.value), persisted = true)
-            ledger.code.put(acc.original.statement.codeHash, newCode)
-            newCode
-      else:
-        CodeBytesRef()
+  let codeHash = acc.originalStatement.codeHash
+  if codeHash == EMPTY_CODE_HASH:
+    return CodeBytesRef()
 
-  acc.original.code
+  ledger.recordCodeRead(address, codeHash)
+
+  if acc.originalCode.isNil:
+    acc.originalCode = ledger.cachedCode(codeHash).valueOr:
+      let rc = ledger.loadCode(codeHash)
+      if rc.isErr:
+        warn "getCodeByHash failed", codeHash, error = rc.error
+        CodeBytesRef()
+      else:
+        ledger.code.put(codeHash, rc.value)
+        rc.value
+
+  acc.originalCode
 
 proc getCodeSize*(ledger: LedgerRef, address: Address): int =
   let acc = ledger.getAccount(address, false)
 
-  if ledger.collectWitness:
-    ledger.recordCodeRead(address, acc)
-
-  if acc.isNil:
+  if acc.isNil or acc.statement.codeHash == EMPTY_CODE_HASH:
     return 0
-  getCodeSizeImpl(ledger, acc)
+
+  ledger.recordCodeRead(address, acc.statement.codeHash)
+
+  if acc.code.isNil:
+    acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
+      # On a cache miss, we don't fetch the code - instead, we fetch just the
+      # length - should the code itself be needed, it will typically remain
+      # cached and easily accessible in the database layer - this is to prevent
+      # EXTCODESIZE calls from messing up the code cache and thus causing
+      # recomputation of the jump destination table
+      return ledger.txFrame.getCodeLenByHash(acc.statement.codeHash).valueOr:
+        # A non-empty code hash whose length is missing from the database: record
+        # a fatalError but still return 0 so the async EVM continues.
+        warn "getCodeLenByHash failed", codeHash=acc.statement.codeHash, error
+        ledger.fatalError = Opt.some("getCodeSize(): failed to fetch code length from database")
+        return 0
+
+  acc.code.len()
 
 proc getCommittedStorage*(ledger: LedgerRef, address: Address, slot: UInt256): UInt256 =
   let acc = ledger.getAccount(address, false)
@@ -720,62 +878,70 @@ proc contractCollision*(ledger: LedgerRef, address: Address): bool =
     return
   acc.statement.nonce != 0 or
     acc.statement.codeHash != EMPTY_CODE_HASH or
-      ledger.txFrame.hasStorage(acc.accPath).valueOr(false)
+    ledger.hasStorage(acc)
 
 proc accountExists*(ledger: LedgerRef, address: Address): bool =
   let acc = ledger.getAccount(address, false)
-  if acc.isNil:
-    return
-  acc.exists()
+  acc.isNil.not
 
-proc isEmptyAccount*(ledger: LedgerRef, address: Address): bool =
-  let acc = ledger.getAccount(address, false)
-  doAssert not acc.isNil
-  doAssert acc.exists()
-  acc.isEmpty()
-
-proc isAccountAlive*(ledger: LedgerRef, address: Address): bool =
+proc isAccountEmpty*(ledger: LedgerRef, address: Address): bool =
   let acc = ledger.getAccount(address, false)
   if acc.isNil:
-    return false
-  if not acc.exists():
-    return false
-  not acc.isEmpty()
+    return true
+  acc.statement.isEmpty()
 
 proc originalAccountEmpty*(ledger: LedgerRef, address: Address): bool =
   let acc = ledger.getAccount(address, false)
   if acc.isNil:
     return true
-  acc.original.statement == EMPTY_STATEMENT
+  acc.originalStatement.isEmpty()
+
+proc touch*(ledger: LedgerRef, address: Address) =
+  ## Force an account to be written to the database on the next `persist` even
+  ## if it was not modified. Loading a pre-state (genesis alloc) must put every
+  ## account in the state trie, including empty accounts that no transaction
+  ## touches - `getAccount` alone no longer marks such accounts dirty.
+  let acc = ledger.getAccount(address)
+  if acc.isNil:
+    return
+  if Dirty notin acc.flags:
+    ledger.dirty[address] = acc
+    acc.flags.incl Dirty
 
 proc setBalance*(ledger: LedgerRef, address: Address, balance: UInt256) =
   let acc = ledger.getAccount(address)
-  acc.flags.incl {LeafExists}
   if acc.statement.balance != balance:
-    ledger.makeDirty(address).statement.balance = balance
+    ledger.addJournal JournalEntry(
+      kind: Balance, address: address, balance: acc.statement.balance, flags: acc.flags
+    )
+    let acc = ledger.makeDirty(address, acc)
+    acc.flags.incl StatementChanged
+    acc.statement.balance = balance
 
 proc addBalance*(
-    ledger: LedgerRef,
-    address: Address,
-    delta: UInt256,
-    checkEmptyAccount: bool = true,
+    ledger: LedgerRef, address: Address, delta: UInt256, checkEmptyAccount: bool
 ) =
-  # EIP161: We must check emptiness for the objects such that the account
-  # clearing (0,0,0 objects) can take effect. This is not required for hardforks
-  # starting at the merge because by then no empty accounts remain in the state,
-  # so callers in that regime can skip the lookup via checkEmptyAccount = false.
   if delta.isZero:
     if checkEmptyAccount:
       let acc = ledger.getAccount(address)
-      if acc.isEmpty:
-        ledger.makeDirty(address).flags.incl Touched
-    elif ledger.collectWitness:
+      if acc.statement.isEmpty():
+        ledger.addJournal JournalEntry(kind: Flags, address: address, flags: acc.flags)
+        discard ledger.makeDirty(address, acc)
+    elif ledger.collectWitness or ledger.stateless:
       # The reference implementation reads the account even for a zero-value
       # credit (e.g. zero-amount withdrawals, zero-fee coinbase payments), so
-      # the address must be part of the execution witness.
+      # the address must be part of the execution witness, and stateless
+      # execution must be able to fail when the witness lacks its proof.
       discard ledger.getAccount(address, shouldCreate = false)
     return
-  ledger.setBalance(address, ledger.getBalance(address) + delta)
+
+  let acc = ledger.getAccount(address)
+  ledger.addJournal JournalEntry(
+    kind: Balance, address: address, balance: acc.statement.balance, flags: acc.flags
+  )
+  discard ledger.makeDirty(address, acc)
+  acc.flags.incl StatementChanged
+  acc.statement.balance += delta
 
 proc subBalance*(ledger: LedgerRef, address: Address, delta: UInt256) =
   if delta.isZero:
@@ -784,16 +950,32 @@ proc subBalance*(ledger: LedgerRef, address: Address, delta: UInt256) =
     # But early exit will prevent the account creation.
     # In this case, the SYSTEM_ADDRESS
     return
-  ledger.setBalance(address, ledger.getBalance(address) - delta)
+  let acc = ledger.getAccount(address)
+  ledger.addJournal JournalEntry(
+    kind: Balance, address: address, balance: acc.statement.balance, flags: acc.flags
+  )
+  discard ledger.makeDirty(address, acc)
+  acc.flags.incl StatementChanged
+  acc.statement.balance -= delta
 
 proc setNonce*(ledger: LedgerRef, address: Address, nonce: AccountNonce) =
   let acc = ledger.getAccount(address)
-  acc.flags.incl {LeafExists}
   if acc.statement.nonce != nonce:
-    ledger.makeDirty(address).statement.nonce = nonce
+    ledger.addJournal JournalEntry(
+      kind: Nonce, address: address, nonce: acc.statement.nonce, flags: acc.flags
+    )
+    let acc = ledger.makeDirty(address, acc)
+    acc.flags.incl StatementChanged
+    acc.statement.nonce = nonce
 
 proc incNonce*(ledger: LedgerRef, address: Address) =
-  ledger.setNonce(address, ledger.getNonce(address) + 1)
+  let acc = ledger.getAccount(address)
+  ledger.addJournal JournalEntry(
+    kind: Nonce, address: address, nonce: acc.statement.nonce, flags: acc.flags
+  )
+  discard ledger.makeDirty(address, acc)
+  acc.flags.incl StatementChanged
+  acc.statement.nonce += 1
 
 func peekCode*(ledger: LedgerRef, codeHash: Hash32): Opt[CodeBytesRef] =
   ## Reuse executed code without updating cache membership or recency.
@@ -807,21 +989,33 @@ proc cacheCodeOnCommit*(ledger: LedgerRef, codeHash: Hash32, code: CodeBytesRef)
 
 proc setCode*(ledger: LedgerRef, address: Address, code: seq[byte]) =
   let acc = ledger.getAccount(address)
-  acc.flags.incl {LeafExists}
   let codeHash = keccak256(code)
   if acc.statement.codeHash != codeHash:
-    var acc = ledger.makeDirty(address)
+    ledger.addJournal JournalEntry(
+      kind: Code,
+      address: address,
+      codeHash: acc.statement.codeHash,
+      code: acc.code,
+      flags: acc.flags,
+    )
+    let acc = ledger.makeDirty(address, acc)
     acc.statement.codeHash = codeHash
+    acc.flags.incl StatementChanged
+
+    if code.len == 0:
+      acc.flags.excl CodeChanged
+      acc.code = nil # EMPTY_CODE_HASH
+      return
+
     # Try to reuse cache entry if it exists, but don't save the code - it's not
     # a given that it will be executed within LRU range
-    acc.code = ledger.code.get(codeHash).valueOr(CodeBytesRef.init(code))
     acc.flags.incl CodeChanged
-    if ledger.collectWitness and code.len > 0:
-      ledger.savePoint.deployedCodeHashes.incl(codeHash)
+    acc.code = ledger.cachedCode(codeHash).valueOr(CodeBytesRef.init(code))
+    if (ledger.collectWitness or ledger.stateless):
+      ledger.savePoint.writtenCode[codeHash] = acc.code
 
 proc setStorage*(ledger: LedgerRef, address: Address, slot, value: UInt256) =
   let acc = ledger.getAccount(address)
-  acc.flags.incl {LeafExists}
 
   if ledger.collectWitness:
     let lookupKey = (address, Opt.some(slot))
@@ -830,71 +1024,147 @@ proc setStorage*(ledger: LedgerRef, address: Address, slot, value: UInt256) =
 
   let oldValue = acc.storageValue(address, slot, ledger)
   if oldValue != value:
-    var acc = ledger.makeDirty(address)
+    acc.overlayStorage.withValue(slot, v):
+      ledger.addJournal JournalEntry(
+        kind: Storage, address: address, slot: slot, value: v[], flags: acc.flags
+      )
+    do:
+      ledger.addJournal JournalEntry(
+        kind: NoStorage, address: address, noslot: slot, flags: acc.flags
+      )
+    let acc = ledger.makeDirty(address, acc)
     acc.overlayStorage[slot] = value
     acc.flags.incl StorageChanged
 
+func collectClearStorage(acc: AccountRef) =
+  ## Clear the account's storage on the next `persist` even if it was not
+  ## modified. This is used to implement EIP-161's "clear empty accounts" rule.
+  acc.clearStorage = true
+  acc.heldStorage.reset()
+  acc.txStorage.reset()
+
 proc clearStorage*(ledger: LedgerRef, address: Address) =
-  # If there is an existing account with the given address, it is overwritten.
+  # If there is an existing account with the given address, its storage will get
+  # overwritten on persist
+
   let acc = ledger.getAccount(address)
-  acc.flags.incl {LeafExists, NewlyCreated}
+  ledger.addJournal JournalEntry(kind: Flags, address: address, flags: acc.flags)
+  discard ledger.makeDirty(address, acc)
+  acc.flags.incl NewlyCreated
 
-  if ledger.txFrame.hasStorage(acc.accPath).valueOr(false):
-    # need to clear the storage from the database first
-    let acc = ledger.makeDirty(address, cloneStorage = false)
-    # also clear originalStorage cache, otherwise
-    # both getStorage and getCommittedStorage will
-    # return wrong value
-    acc.original.storage.clear()
+proc applyBlockAccessList*(ledger: LedgerRef, bal: BlockAccessList, txCount: int) =
+  ## Set the block access list's final state for indices up to `txCount` on
+  ## the ledger's accounts, for the next persist to write.
+  let boundary = txCount + 1
+  for accChanges in bal:
+    let
+      address = accChanges.address
+      balancePos = accChanges.balanceChanges.findLastWriteBefore(boundary)
+      noncePos = accChanges.nonceChanges.findLastWriteBefore(boundary)
+      codePos = accChanges.codeChanges.findLastWriteBefore(boundary)
+    var acc: AccountRef
 
-proc deleteAccount(ledger: LedgerRef, address: Address) =
-  # make sure all savePoints already committed
-  doAssert(ledger.savePoint.parentSavePoint.isNil)
-  let acc = ledger.getAccount(address)
-  ledger.savePoint.dirty[address] = acc
-  if ClearAccountPreserveBalance in acc.flags:
-    if ledger.txFrame.hasStorage(acc.accPath).valueOr(false):
-      acc.original.storage.clear()
-      acc.overlayStorage.clear()
-    else:
-      acc.flags.excl StorageChanged
-      acc.overlayStorage.clear()
+    if balancePos >= 0 or noncePos >= 0 or codePos >= 0:
+      acc = ledger.getAccount(address)
+      if balancePos >= 0:
+        ledger.addJournal JournalEntry(
+          kind: Balance,
+          address: address,
+          balance: acc.statement.balance,
+          flags: acc.flags,
+        )
+      if noncePos >= 0:
+        ledger.addJournal JournalEntry(
+          kind: Nonce, address: address, nonce: acc.statement.nonce, flags: acc.flags
+        )
+      if codePos >= 0:
+        ledger.addJournal JournalEntry(
+          kind: Code,
+          address: address,
+          codeHash: acc.statement.codeHash,
+          code: acc.code,
+          flags: acc.flags,
+        )
 
-    acc.statement.nonce = 0
+      acc = ledger.makeDirty(address, acc)
+      if balancePos >= 0:
+        acc.statement.balance = accChanges.balanceChanges[balancePos].postBalance
+        acc.flags.incl {StatementChanged}
+      if noncePos >= 0:
+        acc.statement.nonce = accChanges.nonceChanges[noncePos].newNonce
+        acc.flags.incl {StatementChanged}
+      if codePos >= 0:
+        ledger.setCode(address, accChanges.codeChanges[codePos].newCode)
 
-    if acc.statement.codeHash != EMPTY_ACCOUNT.codeHash:
-      acc.flags.incl CodeChanged
-      acc.statement.codeHash = EMPTY_ACCOUNT.codeHash
-      acc.code = CodeBytesRef.init(@[])
+    for slotChanges in accChanges.storageChanges:
+      let changePos = slotChanges.changes.findLastWriteBefore(boundary)
+      if changePos < 0:
+        continue
+      if acc.isNil:
+        acc = ledger.getAccount(address)
 
-    if acc.isEmpty:
-      ledger.kill acc
-  else:
-    ledger.kill acc
+      acc.overlayStorage.withValue(slotChanges.slot, v):
+        ledger.addJournal JournalEntry(
+          kind: Storage,
+          address: address,
+          slot: slotChanges.slot,
+          value: v[],
+          flags: acc.flags,
+        )
+      do:
+        ledger.addJournal JournalEntry(
+          kind: NoStorage, address: address, noslot: slotChanges.slot, flags: acc.flags
+        )
+
+      acc = ledger.makeDirty(address, acc)
+      acc.overlayStorage[slotChanges.slot] = slotChanges.changes[changePos].newValue
+      acc.flags.incl StorageChanged
 
 proc selfDestruct*(ledger: LedgerRef, address: Address) =
-  ledger.setBalance(address, 0.u256)
+  # SELFDESTRUCT: burn balance now and remove account later
+  var acc = ledger.getAccount(address, false)
+  if acc.isNil:
+    return
+
+  ledger.addJournal JournalEntry(
+    kind: Balance, address: address, balance: acc.statement.balance, flags: acc.flags
+  )
+  acc = ledger.makeDirty(address, acc)
+  acc.statement.balance = 0'u256
+  acc.flags.incl SelfDestructed
   ledger.savePoint.selfDestruct.incl address
 
 proc selfDestruct6780*(ledger: LedgerRef, address: Address): bool =
+  # EIP-6780: SELFDESTRUCT, same but only if it's a newly created contract
   let acc = ledger.getAccount(address, false)
   if acc.isNil:
     return false
 
   if NewlyCreated in acc.flags:
-    ledger.selfDestruct(address)
+    ledger.addJournal JournalEntry(
+      kind: Balance, address: address, balance: acc.statement.balance, flags: acc.flags
+    )
+    let acc = ledger.makeDirty(address, acc)
+    acc.statement.balance = 0'u256
+    acc.flags.incl SelfDestructed
+    ledger.savePoint.selfDestruct.incl address
+
     true
   else:
     false
 
 proc selfDestruct8246*(ledger: LedgerRef, address: Address): bool =
+  # EIP-8246: SELFDESTRUCT same but keep the balance
   let acc = ledger.getAccount(address, false)
   if acc.isNil:
     return false
 
   if NewlyCreated in acc.flags:
-    acc.flags.incl ClearAccountPreserveBalance
+    ledger.addJournal JournalEntry(kind: Flags, address: address, flags: acc.flags)
+    let acc = ledger.makeDirty(address, acc)
+    acc.flags.incl SelfDestructed8246
     ledger.savePoint.selfDestruct.incl address
+
     true
   else:
     false
@@ -902,54 +1172,20 @@ proc selfDestruct8246*(ledger: LedgerRef, address: Address): bool =
 proc selfDestructLen*(ledger: LedgerRef): int =
   ledger.savePoint.selfDestruct.len
 
-proc ripemdSpecial*(ledger: LedgerRef) =
-  ledger.ripemdSpecial = true
-
-proc clearEmptyAccounts(ledger: LedgerRef) =
-  # https://github.com/ethereum/EIPs/blob/master/EIPS/eip-161.md
-  for acc in ledger.savePoint.dirty.values():
-    if Touched in acc.flags and
-        acc.isEmpty and acc.exists:
-      ledger.kill acc
-
-  # https://github.com/ethereum/EIPs/issues/716
-  if ledger.ripemdSpecial:
-    let acc = ledger.getAccount(RIPEMD_ADDR, false)
-    if not acc.isNil and acc.isEmpty and acc.exists:
-      ledger.savePoint.dirty[RIPEMD_ADDR] = acc
-      ledger.kill acc
-
-    ledger.ripemdSpecial = false
+template ripemdSpecial*(ledger: LedgerRef) =
+  ledger.ripemdTouched = true
 
 template getWitnessKeys*(ledger: LedgerRef): WitnessTable =
   ledger.witnessKeys
-
-proc getCollapsedSiblings*(
-    ledger: LedgerRef
-): seq[tuple[sibAccPath: Hash32, sibStoPath: Opt[Hash32]]] =
-  ## Collapsed siblings for witness generation. StoLeaf collapses (brVid
-  ## valid) are only included if brVid is still a StoLeaf in the final trie.
-  ## A branch there means a later insertion expanded it again, no auxiliary
-  ## needed.
-  let db = ledger.txFrame.aTx
-  var res: seq[tuple[sibAccPath: Hash32, sibStoPath: Opt[Hash32]]]
-  for (accPath, sibStoPath, stoRoot, brVid) in db.collapsedSiblings:
-    if brVid.isValid:
-      let vtx = db.getVtx((stoRoot, brVid))
-      if vtx.isValid and vtx.vType == StoLeaf:
-        res.add((accPath, sibStoPath))
-    else:
-      res.add((accPath, sibStoPath))
-  res
 
 template clearWitnessKeys*(ledger: LedgerRef) =
   ledger.witnessKeys.clear()
 
 template clearCollapsedSiblings*(ledger: LedgerRef) =
-  ledger.txFrame.aTx.collapsedSiblings.setLen(0)
+  ledger.txFrame.clearCollapsedSiblings()
 
-template clearDeployedCodeHashes*(ledger: LedgerRef) =
-  ledger.savePoint.deployedCodeHashes.clear()
+template clearWrittenCode*(ledger: LedgerRef) =
+  ledger.savePoint.writtenCode.clear()
 
 proc getBlockHash*(ledger: LedgerRef, blockNumber: BlockNumber): Hash32 =
   # Range checks must be done earlier, any miss here treated as an error:
@@ -972,84 +1208,131 @@ proc clearBlockHashesCache*(ledger: LedgerRef) =
   if ledger.blockHashes.len() > 0:
     ledger.blockHashes = BlockHashesCache.init(MAX_PREV_HEADER_DEPTH.int)
 
-proc persist*(ledger: LedgerRef,
-              clearEmptyAccount: bool = false,
-              clearCache = false,
-              clearWitness = false) =
+proc persist*(
+    ledger: LedgerRef,
+    clearEmptyAccounts: bool,
+    clearCache = false,
+    clearWitness = false,
+    hold = false,
+) =
   const info = "persist(): "
 
   # make sure all savePoint already committed
   doAssert(ledger.savePoint.parentSavePoint.isNil)
 
-  for address in ledger.savePoint.selfDestruct:
-    ledger.deleteAccount(address)
+  if ledger.ripemdTouched:
+    ledger.ripemdTouched = false
+    if clearEmptyAccounts:
+      let acc = ledger.getAccount(RIPEMD_ADDR, false)
+      if not acc.isNil and acc.statement.isEmpty():
+        discard ledger.makeDirty(RIPEMD_ADDR, acc)
 
-  if clearEmptyAccount:
-    ledger.clearEmptyAccounts()
+  let useDiff = hold or ledger.heldAccounts.len > 0
 
-  for (address, acc) in ledger.savePoint.dirty.pairs(): # This is a hotspot in block processing
-    case acc.persistMode()
-    of Update:
+  for address, acc in ledger.dirty: # This is a hotspot in block processing
+    # Self-destructed accounts must retain their values throughout transaction
+    # processing and only kill/clear themselves at the end
+    let exists =
+      if SelfDestructed8246 in acc.flags:
+        if acc.statement.balance.isZero():
+          acc.destruct()
+          false
+        else:
+          acc.overlayStorage.reset()
+          acc.statement.codeHash = EMPTY_CODE_HASH
+          acc.statement.nonce = 0
+          acc.code = nil
+          # Make sure storage gets cleared
+          doAssert NewlyCreated in acc.flags,
+            "SELFDESTRUCT only valid in newly created contracts"
+          acc.flags.incl {StatementChanged}
+          acc.flags.excl {CodeChanged, StorageChanged}
+          true
+      elif (SelfDestructed in acc.flags) or
+        (clearEmptyAccounts and acc.statement.isEmpty()):
+        # EIP-161: empty accounts get removed from the trie
+        # EIP-8246: before this, self-destructed balances are burned
+        acc.destruct()
+        false
+      else:
+        true
+
+    if exists:
       if CodeChanged in acc.flags:
-        acc.persistCode(ledger)
-      if NewlyCreated in acc.flags or ClearAccountPreserveBalance in acc.flags:
-        # TODO https://github.com/status-im/nimbus-eth1/issues/4024
-        # When overwriting an account, other clients clear storage - it seems
-        # however there's limited spec clarity on this point - in particular,
-        # conformance tests pass both with and without this line at the time of
-        # writing!
-        ledger.txFrame.clearStorage(acc.accPath).expect("can clear storage of account")
+        acc.persistCode(ledger, useDiff)
+        acc.originalCode = acc.code
+
+      let clearStorage = {IsNew, NewlyCreated} * acc.flags != {}
+      if clearStorage:
+        if useDiff:
+          ledger.heldAccounts[acc.accPath] = acc
+          acc.collectClearStorage()
+        else:
+          acc.txStorage.reset()
+
+      if {IsNew, StatementChanged} * acc.flags != {} or clearStorage:
+        # Update account before its storage, in case it's a new account
+        # `persistStorage` only works for accounts already in the database
+        if useDiff:
+          ledger.heldAccounts[acc.accPath] = acc
+          acc.writeStatement = true
+        else:
+          ledger.txFrame.mergeAccount(acc.accPath, acc.statement, clearStorage).isOkOr:
+            ledger.setFatalErrorOrAssert(info & $$error)
+        acc.originalStatement = acc.statement
 
       if StorageChanged in acc.flags:
-        acc.persistStorage(ledger).isOkOr:
-          ledger.setFatalErrorOrAssert(error)
-      else:
-        # This one is only necessary unless `persistStorage()` is run which needs
-        # to `merge()` the latest statement as well.
-        ledger.txFrame.mergeAccount(acc.accPath, acc.statement).isOkOr:
-          ledger.setFatalErrorOrAssert(info & $$error)
+        if useDiff:
+          ledger.heldAccounts[acc.accPath] = acc
+          acc.collectStorage()
+        else:
+          let hasStorage = not clearStorage
+          ledger.persistStorage(
+            acc.accPath, hasStorage, acc.txStorage, acc.overlayStorage
+          ).isOkOr:
+            ledger.setFatalErrorOrAssert(error)
+          acc.overlayStorage.reset()
 
-      acc.original.statement = acc.statement
-      acc.original.code = acc.code
-    of Remove:
-      ledger.txFrame.deleteAccount(acc.accPath).isOkOr:
-        if error.error != AccNotFound:
-          ledger.setFatalErrorOrAssert(info & $$error)
-      ledger.savePoint.cache.del address
-      acc.original.statement = EMPTY_STATEMENT
-      acc.original.code = nil
-    of DoNothing:
-      # dead man tell no tales
-      # remove touched dead account from cache
-      if LeafExists notin acc.flags:
-        ledger.savePoint.cache.del address
-
-    acc.flags = acc.flags - resetFlags
+      acc.flags.reset()
+    else:
+      ledger.cache.del address
+      if IsNew notin acc.flags:
+        # Only need to delete from the database what was there to begin with
+        if useDiff:
+          ledger.heldAccounts[acc.accPath] = nil
+        else:
+          ledger.txFrame.deleteAccount(acc.accPath).isOkOr:
+            if error.error != AccNotFound:
+              ledger.setFatalErrorOrAssert(info & $$error)
 
   if clearCache:
     # This overwrites the cache from the previous persist, providing a crude LRU
     # scheme with little overhead
     # TODO https://github.com/nim-lang/Nim/issues/23759
-    swap(ledger.cache, ledger.savePoint.cache)
-    ledger.savePoint.cache.reset()
+    swap(ledger.cache, ledger.cache2)
+    ledger.cache.reset()
 
-  ledger.savePoint.dirty.clear()
+  ledger.dirty.reset()
+  # The top-level save point is never rolled back, so its journal entries are
+  # permanent (already committed to the frame): discard them.
+  ledger.journal.setLen(0)
   ledger.savePoint.selfDestruct.clear()
   ledger.savePoint.accessList.clear() # EIP2929
-
-  ledger.isDirty = false
 
   if clearWitness:
     ledger.clearWitnessKeys()
     ledger.clearCollapsedSiblings()
-    ledger.clearDeployedCodeHashes()
+    ledger.clearWrittenCode()
     ledger.clearBlockHashesCache()
+
+  if not hold:
+    ledger.persistHeld()
 
 proc storeHeldCode*(ledger: LedgerRef): Result[void, string] =
   ## Write the code `holdCode` kept back, once its block is accepted.
   for codeHash, code in ledger.heldCode:
     if not code.persisted:
-      ledger.txFrame.persistCodeByHash(codeHash, code.bytes()).isOkOr:
+      ledger.txFrame.persistCodeByHash(codeHash, code.bytes(), code.storedJumpdests()).isOkOr:
         return err("storeHeldCode(): " & error)
       code.persisted = true
   ledger.heldCode.clear()
@@ -1058,7 +1341,7 @@ proc storeHeldCode*(ledger: LedgerRef): Result[void, string] =
 iterator addresses*(ledger: LedgerRef): Address =
   # make sure all savePoint already committed
   doAssert(ledger.savePoint.parentSavePoint.isNil)
-  for address, _ in ledger.savePoint.cache:
+  for address in ledger.cache.keys():
     yield address
 
 iterator storage*(
@@ -1067,21 +1350,22 @@ iterator storage*(
       ): (UInt256, UInt256) =
   # beware that if the account not persisted,
   # the storage root will not be updated
+  doAssert ledger.heldAccounts.len == 0, "cannot iterate while block writes are pending"
   for (slotHash, value) in ledger.txFrame.slotPairs address.computeAccPath:
     let rc = ledger.txFrame.get(slotHashToSlotKey(slotHash).toOpenArray)
     if rc.isErr:
-      warn logTxt "storage()", slotHash, error=($$rc.error)
+      warn "get storage failed", slotHash, error=($$rc.error)
       continue
     let r = deblobify(rc.value, UInt256)
     if r.isErr:
-      warn logTxt "storage.deblobify", slotHash, msg=r.error
+      warn "storage deblobify failed", slotHash, msg=r.error
       continue
     yield (r.value, value)
 
 iterator cachedStorage*(ledger: LedgerRef, address: Address): (UInt256, UInt256) =
   let acc = ledger.getAccount(address, false)
   if not acc.isNil:
-    for k, v in acc.original.storage:
+    for k, v in acc.txStorage:
       yield (k, v)
 
 proc getStorageRoot*(ledger: LedgerRef, address: Address): Hash32 =
@@ -1139,27 +1423,24 @@ proc getDirtyAccount*(ledger: LedgerRef, address: Address): AccountRef =
     return nil
 
 iterator dirtyAccounts*(ledger: LedgerRef): (Address, AccountRef) =
-  var sp = ledger.savePoint
-  while sp != nil:
-    for address, acc in sp.dirty:
-      yield (address, acc)
-    sp = sp.parentSavePoint
+  for address, acc in ledger.dirty:
+    yield (address, acc)
 
 # ------------------------------------------------------------------------------
 # Public AccountRef read-only methods
 # ------------------------------------------------------------------------------
 
 func originalStatement*(acc: AccountRef): lent CoreDbAccount =
-  acc.original.statement
+  acc.originalStatement
 
 func statement*(acc: AccountRef): lent CoreDbAccount =
   acc.statement
 
 func balanceChanged*(acc: AccountRef): bool =
-  acc.statement.balance != acc.original.statement.balance
+  acc.statement.balance != acc.originalStatement.balance
 
 func nonceChanged*(acc: AccountRef): bool =
-  acc.statement.nonce != acc.original.statement.nonce
+  acc.statement.nonce != acc.originalStatement.nonce
 
 func codeChanged*(acc: AccountRef): bool =
   CodeChanged in acc.flags
@@ -1168,7 +1449,7 @@ func storageChanged*(acc: AccountRef): bool =
   StorageChanged in acc.flags
 
 func codeChangedToSomething*(acc: AccountRef): bool =
-  acc.original.statement.codeHash == EMPTY_CODE_HASH and
+  acc.originalStatement.codeHash == EMPTY_CODE_HASH and
     acc.statement.codeHash != EMPTY_CODE_HASH
 
 func slots*(acc: AccountRef): seq[UInt256] =
@@ -1179,7 +1460,10 @@ func storage*(acc: AccountRef, slot: UInt256): UInt256 =
   acc.overlayStorage.getOrDefault(slot)
 
 func originalStorage*(acc: AccountRef, slot: UInt256): UInt256 =
-  acc.original.storage.getOrDefault(slot)
+  acc.heldStorage.withValue(slot, v):
+    return v[]
+
+  acc.txStorage.getOrDefault(slot)
 
 # ------------------------------------------------------------------------------
 # Public virtual read-only methods
@@ -1195,11 +1479,10 @@ proc getCode*(ledger: ReadOnlyLedger, address: Address): CodeBytesRef = getCode(
 proc getCodeSize*(ledger: ReadOnlyLedger, address: Address): int = getCodeSize(distinctBase ledger, address)
 proc contractCollision*(ledger: ReadOnlyLedger, address: Address): bool = contractCollision(distinctBase ledger, address)
 proc accountExists*(ledger: ReadOnlyLedger, address: Address): bool = accountExists(distinctBase ledger, address)
-proc isAccountAlive*(ledger: ReadOnlyLedger, address: Address): bool = isAccountAlive(distinctBase ledger, address)
-proc isEmptyAccount*(ledger: ReadOnlyLedger, address: Address): bool = isEmptyAccount(distinctBase ledger, address)
+proc isAccountEmpty*(ledger: ReadOnlyLedger, address: Address): bool = isAccountEmpty(distinctBase ledger, address)
 proc getCommittedStorage*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): UInt256 = getCommittedStorage(distinctBase ledger, address, slot)
 proc inAccessList*(ledger: ReadOnlyLedger, address: Address): bool = inAccessList(distinctBase ledger, address)
-proc inAccessList*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): bool = inAccessList(distinctBase ledger, address)
+proc inAccessList*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): bool = inAccessList(distinctBase ledger, address, slot)
 proc getLiveAccount*(ledger: ReadOnlyLedger, address: Address): AccountRef = getLiveAccount(distinctBase ledger, address)
 proc getDirtyAccount*(ledger: ReadOnlyLedger, address: Address): AccountRef = getDirtyAccount(distinctBase ledger, address)
 

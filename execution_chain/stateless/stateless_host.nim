@@ -83,13 +83,14 @@ func build_stateless_input*(
   # Encode transactions to bytes and collect the versioned hashes.
   var
     transactions = newSeqOfCap[gloas.Transaction](blk.transactions.len)
-    versioned_hashes: seq[Digest]
+    versioned_hashes: VersionedHashes
   for tx in blk.transactions:
     transactions.add(gloas.Transaction.init(rlp.encode(tx)))
 
     if tx.txType == TxEip4844:
       for versioned_hash in tx.versionedHashes:
-        versioned_hashes.add(Digest(data: versioned_hash.data))
+        if not versioned_hashes.add(Digest(data: versioned_hash.data)):
+          return err("Block has more versioned hashes than MAX_BLOB_COMMITMENTS_PER_BLOCK")
 
   var withdrawals = newSeqOfCap[capella.Withdrawal](blk.withdrawals.get.len)
   for withdrawal in blk.withdrawals.get:
@@ -113,7 +114,7 @@ func build_stateless_input*(
     gas_limit: header.gasLimit,
     gas_used: header.gasUsed,
     timestamp: uint64(header.timestamp),
-    extra_data: List[byte, MAX_EXTRA_DATA_BYTES].init(header.extraData),
+    extra_data: ByteList[MAX_EXTRA_DATA_BYTES].init(header.extraData),
     base_fee_per_gas: base_fee_per_gas,
     block_hash: Digest(data: block_hash.data),
     transactions: transactions,

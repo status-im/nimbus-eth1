@@ -346,9 +346,9 @@ proc toTransaction(tx: TransactionObject): Transaction =
     txType          : tx.`type`.get(0.Web3Quantity).TxType,
     chainId         : tx.chainId.get(0.u256),
     nonce           : tx.nonce.AccountNonce,
-    gasPrice        : tx.gasPrice.GasInt,
-    maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.Web3Quantity).GasInt,
-    maxFeePerGas    : tx.maxFeePerGas.get(0.Web3Quantity).GasInt,
+    gasPrice        : tx.gasPrice,
+    maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.u256),
+    maxFeePerGas    : tx.maxFeePerGas.get(0.u256),
     gasLimit        : tx.gas.GasInt,
     to              : tx.to,
     value           : tx.value,
@@ -360,6 +360,10 @@ proc toTransaction(tx: TransactionObject): Transaction =
     R               : tx.r,
     S               : tx.s,
     authorizationList: authList(tx.authorizationList),
+    sender          : tx.`from`,
+    frames          : tx.frames.get(@[]),
+    signatures      : tx.signatures.get(@[]),
+    nonceKeys       : tx.nonceKeys.get(@[]),
   )
 
 proc toTransactions*(txs: openArray[TxOrHash]): seq[Transaction] =
@@ -383,9 +387,11 @@ type
     recType*: ReceiptType
     stateRoot*: Opt[Hash32]
     status*: Opt[bool]
-    effectiveGasPrice*: GasInt
+    effectiveGasPrice*: UInt256
     blobGasUsed*: Opt[uint64]
     blobGasPrice*: Opt[UInt256]
+    payer*: Opt[Address]
+    frameReceipts*: Opt[seq[FrameReceipt]]
 
   RPCTx* = object
     txType*: TxType
@@ -393,9 +399,9 @@ type
     blockNumber*: Opt[uint64]
     sender*: Address
     gasLimit*: GasInt
-    gasPrice*: GasInt
-    maxFeePerGas*: GasInt
-    maxPriorityFeePerGas*: GasInt
+    gasPrice*: UInt256
+    maxFeePerGas*: UInt256
+    maxPriorityFeePerGas*: UInt256
     hash*: Hash32
     payload*: seq[byte]
     nonce*: AccountNonce
@@ -410,6 +416,9 @@ type
     maxFeePerBlobGas*: Opt[UInt256]
     versionedHashes*: Opt[seq[VersionedHash]]
     authorizationList*: Opt[seq[Authorization]]
+    frames*: seq[TransactionFrame]
+    signatures*: seq[FrameSignature]
+    nonceKeys*: seq[UInt256]
 
 proc toRPCReceipt(rec: ReceiptObject): RPCReceipt =
   RPCReceipt(
@@ -427,9 +436,11 @@ proc toRPCReceipt(rec: ReceiptObject): RPCReceipt =
     recType: rec.`type`.get(0.Web3Quantity).ReceiptType,
     stateRoot: rec.root,
     status: maybeBool(rec.status),
-    effectiveGasPrice: rec.effectiveGasPrice.GasInt,
+    effectiveGasPrice: rec.effectiveGasPrice,
     blobGasUsed: maybeU64(rec.blobGasUsed),
     blobGasPrice: rec.blobGasPrice,
+    payer: rec.payer,
+    frameReceipts: rec.frameReceipts,
   )
 
 proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
@@ -439,9 +450,9 @@ proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
     blockNumber: maybeU64 tx.blockNumber,
     sender: tx.`from`,
     gasLimit: tx.gas.GasInt,
-    gasPrice: tx.gasPrice.GasInt,
-    maxFeePerGas: tx.maxFeePerGas.get(0.Web3Quantity).GasInt,
-    maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.Web3Quantity).GasInt,
+    gasPrice: tx.gasPrice,
+    maxFeePerGas: tx.maxFeePerGas.get(0.u256),
+    maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.u256),
     hash: tx.hash,
     payload: tx.input,
     nonce: tx.nonce.AccountNonce,
@@ -459,6 +470,9 @@ proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
     else:
       Opt.none(seq[VersionedHash]),
     authorizationList: tx.authorizationList,
+    frames: tx.frames.get(@[]),
+    signatures: tx.signatures.get(@[]),
+    nonceKeys: tx.nonceKeys.get(@[]),
   )
 
 proc blockNumber*(client: RpcClient): Result[uint64, string] =

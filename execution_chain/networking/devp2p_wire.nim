@@ -180,7 +180,9 @@ proc sendDisconnectMsgThunk(peer: Peer; data: Rlp) {.
 
 proc pingThunk(peer: Peer; data: Rlp) {.async: (raises: [CancelledError, EthP2PError]).} =
   DevP2P.rlpxWithPacketHandler(PingPacket, peer, data, [list]):
-    discard peer.pong()
+    # Awaited, so that a peer not reading its pongs is not read from either.
+    # Otherwise each further ping queues another unsent pong in memory.
+    await peer.pong()
 
 proc pongThunk(peer: Peer; data: Rlp) {.async: (raises: [CancelledError, EthP2PError]).} =
   DevP2P.rlpxWithPacketHandler(PongPacket, peer, data, [list]):

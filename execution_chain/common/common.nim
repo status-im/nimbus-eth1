@@ -30,8 +30,8 @@ export
   utils
 
 when compileOption("threads"):
-  import taskpools
-  export taskpools
+  import taskpools, ../concurrency/detached_taskpool
+  export taskpools, detached_taskpool
 
 type
   HeaderChainUpdateCB* = proc(hdr: Header; fin: Hash32) {.gcsafe, raises: [].}
@@ -116,6 +116,9 @@ type
       taskpoolUsable: bool
         ## Cached evaluation of `not taskpool.isNil() and taskpool.numThreads > 1`
 
+      balPrefetchPool*: DetachedTaskpool
+        ## Dedicated thread pool for block access list state prefetching
+
     parallelSenderRecovery*: bool
       ## Recover the transaction senders of a block in parallel on background
       ## threads.
@@ -128,10 +131,9 @@ type
       ## Use the supplied block access list to prefetch the accounts and storage
       ## slots of a block on background threads.
 
-    balStatePrefetchWorkers*: int
-      ## Number of background worker tasks used for block access list state
-      ## prefetching. 0 means use the same number of workers as the number of
-      ## available taskpool threads.
+    balStatePrefetchWarmWrites*: bool
+      ## Warm the trie paths that a block writes to in a second pass of the
+      ## block access list state prefetch.
 
     balParallelExecution*: bool
       ## Execute the transactions of a block in parallel on background threads
@@ -201,11 +203,12 @@ proc initializeDb(com: CommonRef) =
       FcuHashAndNumber(hash: baseHash, number: base.number)
 
   # Check for truncated history
-  var sohNum = BlockNumber(0)
+  var sohNum = "n/a"
   txFrame.getFirstBlockHeader().isErrOr:
     doAssert 0 < value.number
     com.startOfHistory = value.parentHash
-    sohNum = value.number - 1
+    if 0 < value.number:
+      sohNum = $(value.number - 1)
 
   info "Database initialized",
     base = (baseHash, base.number),
@@ -223,9 +226,10 @@ proc init(com         : CommonRef,
           statelessWitnessValidation: bool,
           optimisticStatePrefetch: bool,
           balStatePrefetch: bool,
-          balStatePrefetchWorkers: int,
+          balStatePrefetchWarmWrites: bool,
           balParallelExecution: bool,
-          parallelSenderRecovery: bool) =
+          parallelSenderRecovery: bool,
+          emptyStateDb: bool) =
 
   config.daoCheck()
 
@@ -249,9 +253,12 @@ proc init(com         : CommonRef,
       txFrame = db.baseTxFrame()
 
     # Must not overwrite the global state on the single state DB
-
     com.genesisHeader = txFrame.getBlockHeader(0.BlockNumber).valueOr:
-      writeGenesis(genesis, txFrame, fork)
+      let genesisHeader = writeGenesis(genesis, txFrame, fork)
+      if emptyStateDb:
+        info "Initialising for empty state DB"
+        genesis.flushGenesisAccounts(txFrame)
+      genesisHeader
 
     com.setForkId(com.genesisHeader)
 
@@ -265,7 +272,7 @@ proc init(com         : CommonRef,
   com.statelessWitnessValidation = statelessWitnessValidation
   com.optimisticStatePrefetch = optimisticStatePrefetch
   com.balStatePrefetch = balStatePrefetch
-  com.balStatePrefetchWorkers = balStatePrefetchWorkers
+  com.balStatePrefetchWarmWrites = balStatePrefetchWarmWrites
   com.balParallelExecution = balParallelExecution
   com.parallelSenderRecovery = parallelSenderRecovery
 
@@ -293,9 +300,10 @@ proc new*(
     statelessWitnessValidation = false;
     optimisticStatePrefetch = false;
     balStatePrefetch = false;
-    balStatePrefetchWorkers = 0;
+    balStatePrefetchWarmWrites = true;
     balParallelExecution = false;
     parallelSenderRecovery = false;
+    emptyStateDb = false;
       ): CommonRef =
 
   ## If genesis data is present, the forkIds will be initialized
@@ -311,9 +319,10 @@ proc new*(
     statelessWitnessValidation,
     optimisticStatePrefetch,
     balStatePrefetch,
-    balStatePrefetchWorkers,
+    balStatePrefetchWarmWrites,
     balParallelExecution,
-    parallelSenderRecovery)
+    parallelSenderRecovery,
+    emptyStateDb)
 
 proc new*(
     _: type CommonRef;
@@ -325,9 +334,10 @@ proc new*(
     statelessWitnessValidation = false;
     optimisticStatePrefetch = false;
     balStatePrefetch = false;
-    balStatePrefetchWorkers = 0;
+    balStatePrefetchWarmWrites = true;
     balParallelExecution = false;
     parallelSenderRecovery = false;
+    emptyStateDb = false;
       ): CommonRef =
 
   ## There is no genesis data present
@@ -343,9 +353,10 @@ proc new*(
     statelessWitnessValidation,
     optimisticStatePrefetch,
     balStatePrefetch,
-    balStatePrefetchWorkers,
+    balStatePrefetchWarmWrites,
     balParallelExecution,
-    parallelSenderRecovery)
+    parallelSenderRecovery,
+    emptyStateDb)
 
 proc refresh*(com: CommonRef) =
   ## Readjust to updated database, e.g. after moving forward history from
@@ -361,9 +372,10 @@ proc refresh*(com: CommonRef) =
     statelessWitnessValidation = com.statelessWitnessValidation,
     optimisticStatePrefetch = com.optimisticStatePrefetch,
     balStatePrefetch = com.balStatePrefetch,
-    balStatePrefetchWorkers = com.balStatePrefetchWorkers,
+    balStatePrefetchWarmWrites = com.balStatePrefetchWarmWrites,
     balParallelExecution = com.balParallelExecution,
-    parallelSenderRecovery = com.parallelSenderRecovery)
+    parallelSenderRecovery = com.parallelSenderRecovery,
+    emptyStateDb = false)
 
 # ------------------------------------------------------------------------------
 # Public functions
@@ -478,6 +490,8 @@ when compileOption("threads"):
     com.taskpoolUsable = not taskpool.isNil() and taskpool.numThreads > 1
 
   proc shutdownTaskpool*(com: CommonRef) =
+    if not com.balPrefetchPool.isNil():
+      com.balPrefetchPool.shutdown()
     if not com.taskpool.isNil():
       com.taskpool.shutdown()
       com.taskpool = nil
@@ -509,7 +523,7 @@ func balStatePrefetchEnabled*(
     blockAccessList: Opt[BlockAccessListRef]): bool =
   when compileOption("threads"):
     if com.balStatePrefetch:
-      assert com.taskpoolUsable
+      assert not com.balPrefetchPool.isNil()
       blockAccessList.isSome() and com.isAmsterdamOrLater(timestamp)
     else:
       false

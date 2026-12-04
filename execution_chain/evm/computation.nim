@@ -23,16 +23,12 @@ import
   ../common/[evmforks],
   ../utils/[utils, mergeutils],
   ../common/common,
-  eth/common/eth_types_rlp,
-  chronicles
+  eth/common/eth_types_rlp
 
 export
   common, balTrackerEnabled,
   emitTransferLog,
   addLogEntry
-
-logScope:
-  topics = "vm computation"
 
 # ------------------------------------------------------------------------------
 # Public functions
@@ -65,7 +61,7 @@ template getChainId*(c: Computation): UInt256 =
 template getOrigin*(c: Computation): Address =
   c.vmState.txCtx.origin
 
-template getGasPrice*(c: Computation): GasInt =
+template getGasPrice*(c: Computation): UInt256 =
   c.vmState.txCtx.effectiveGasPrice
 
 template getVersionedHash*(c: Computation, index: int): VersionedHash =
@@ -95,7 +91,7 @@ template accountExistsOrAlive*(c: Computation, address: Address): bool =
     c.vmState.balTracker.trackAddressAccess(address)
 
   if c.fork >= FkSpurious:
-    c.vmState.readOnlyLedger.isAccountAlive(address)
+    not c.vmState.readOnlyLedger.isAccountEmpty(address)
   else:
     c.vmState.readOnlyLedger.accountExists(address)
 
@@ -119,10 +115,7 @@ template getCodeHash*(c: Computation, address: Address): Hash32 =
     c.vmState.balTracker.trackAddressAccess(address)
 
   let db = c.vmState.readOnlyLedger
-  if not db.accountExists(address) or db.isEmptyAccount(address):
-    default(Hash32)
-  else:
-    db.getCodeHash(address)
+  db.getCodeHash(address)
 
 template selfDestruct*(c: Computation, address: Address) =
   c.execSelfDestruct(address)
@@ -133,15 +126,34 @@ template getCode*(c: Computation, address: Address): CodeBytesRef =
   c.vmState.readOnlyLedger.getCode(address)
 
 template setTransientStorage*(c: Computation, slot, val: UInt256) =
-  c.transientStorage.setStorage(c.msg.currentTarget, slot, val)
+  c.vmState.transientStorage.setStorage(
+    c.msg.currentTarget, c.transientAddressHash, slot, val, c.transientSnapshot)
 
-func getTransientStorage*(c: Computation, slot: UInt256): UInt256 =
-  var cpt = c
-  while cpt != nil:
-    let (ok, res) = cpt.transientStorage.getStorage(c.msg.currentTarget, slot)
-    if ok:
-      return res
-    cpt = cpt.parent
+template getTransientStorage*(c: Computation, slot: UInt256): UInt256 =
+  c.vmState.transientStorage.getStorage(
+    c.msg.currentTarget, c.transientAddressHash, slot)
+
+func chargeStateGas*(c: Computation, amount: GasInt, reason: string): EvmResultVoid =
+  if c.vmState.frameEnabled:
+    c.vmState.chargeFrameStateGas(amount, reason)
+  else:
+    c.gasMeter.chargeStateGas(amount, reason)
+
+func creditStateGasRefund*(c: Computation, amount: GasInt, slot = Opt.none(UInt256)) =
+  func getOwner(vmState: BaseVMState, slot: Opt[UInt256]): int =
+    if slot.isSome:
+      let key = AccountSlot(address: c.msg.currentTarget, slot: slot.value)
+      var val: int = 0
+      doAssert vmState.frameCtx.snapshot.ocOwners.pop(key, val)
+      val
+    else:
+      vmState.frameCtx.snapshot.currentFrameIndex
+
+  if c.vmState.frameEnabled:
+    let owner = c.vmState.getOwner(slot)
+    c.vmState.creditFrameStateGasRefund(owner, amount)
+  else:
+    c.gasMeter.creditStateGasRefund(amount)
 
 func setCode*(c: Computation, code = CodeBytesRef(nil)) =
   # If we call setCode when c.stack already set to something,
@@ -166,6 +178,19 @@ func newComputation*(vmState: BaseVMState,
   result.balTrackerEnabled = vmState.balTrackerEnabled
   result.setCode(code)
 
+func newComputation*(vmState: BaseVMState,
+                     keepStack: bool,
+                     message: Message,
+                     gasMeter: GasMeter,
+                     code = CodeBytesRef(nil)): Computation =
+  new result
+  result.vmState = vmState
+  result.msg = message
+  result.gasMeter = gasMeter
+  result.keepStack = keepStack
+  result.balTrackerEnabled = vmState.balTrackerEnabled
+  result.setCode(code)
+
 template gasCosts*(c: Computation): untyped =
   c.vmState.gasCosts
 
@@ -182,17 +207,25 @@ func shouldBurnGas*(c: Computation): bool =
   c.isError and c.error.burnsGas
 
 proc beginSavePoint*(c: Computation) =
+  if c.vmState.frameEnabled:
+    c.frameSnapshot = c.vmState.copyFrameContext()
   if c.balTrackerEnabled:
     c.vmState.balTracker.beginCallFrame()
   c.savePoint = c.vmState.ledger.beginSavePoint()
+  c.transientSnapshot = c.vmState.transientStorage.snapshot()
 
 proc commit*(c: Computation) =
   if c.balTrackerEnabled:
     c.vmState.balTracker.commitCallFrame()
   c.vmState.ledger.commit(c.savePoint)
   c.savePoint = nil
+  c.frameSnapshot = nil
 
 proc dispose*(c: Computation) =
+  if c.frameSnapshot != nil:
+    c.vmState.restoreFrameContext(c.frameSnapshot)
+    c.frameSnapshot = nil
+
   if c.savePoint != nil:
     c.vmState.ledger.dispose(c.savePoint)
     c.savePoint = nil
@@ -200,15 +233,26 @@ proc dispose*(c: Computation) =
   if c.stack != nil:
     if c.keepStack:
       c.finalStack = toSeq(c.stack.items())
+      c.finalMemory = @(c.memory.bytes)
 
     c.stack.dispose()
     c.stack = nil
+
+  c.memory.dispose()
+  c.msg.clearData()
+
+  assert c.transientAddressHash.isHashOf(c.msg.currentTarget)
+  if c.msg.depth == 0:
+    c.vmState.transientStorage.dispose()
 
 proc rollback*(c: Computation) =
   if c.balTrackerEnabled:
     c.vmState.balTracker.rollbackCallFrame()
   c.vmState.ledger.rollback(c.savePoint)
+  c.vmState.transientStorage.revert(c.transientSnapshot)
   c.savePoint = nil
+  c.vmState.restoreFrameContext(c.frameSnapshot)
+  c.frameSnapshot = nil
 
 func setError*(c: Computation, msg: sink string, burnsGas = false) =
   c.error = Error(status: StatusCode.Failure, info: move(msg), burnsGas: burnsGas)
@@ -260,11 +304,6 @@ proc accountDeployable*(c: Computation): bool =
   true
 
 proc writeContract*(c: Computation) =
-  template withExtra(tracer: untyped, args: varargs[untyped]) =
-    tracer args, newContract=($c.msg.currentTarget),
-      blockNumber=c.vmState.blockNumber,
-      parentHash=($c.vmState.parent.computeBlockHash)
-
   # In each check below, they are guarded by `len > 0`.  This includes writing
   # out the code, because the account already has zero-length code to handle
   # nested calls (this is specified).  May as well simplify other branches.
@@ -274,7 +313,6 @@ proc writeContract*(c: Computation) =
 
   # EIP-3541 constraint (https://eips.ethereum.org/EIPS/eip-3541).
   if fork >= FkLondon and c.output[0] == 0xEF.byte:
-    withExtra trace, "New contract code starts with 0xEF byte, not allowed by EIP-3541"
     c.setError(StatusCode.ContractValidationFailure, true)
     return
 
@@ -294,8 +332,6 @@ proc writeContract*(c: Computation) =
       # https://github.com/ethereum/execution-specs/commit/0c7d32c13bbd3fc91ea44ff56a32ca766d59f1d5
       if len > EIP7954_MAX_CODE_SIZE:
         # EIP-7954 constraint (https://eips.ethereum.org/EIPS/eip-7954).
-        withExtra trace, "New contract code exceeds EIP-7954 limit",
-          codeSize=len, maxSize=EIP7954_MAX_CODE_SIZE
         break writeContractCode
 
       let
@@ -305,7 +341,7 @@ proc writeContract*(c: Computation) =
       c.gasMeter.consumeGas(codeHashGas, reason = "Code hash gas").isOkOr:
         break writeContractCode
 
-      c.gasMeter.chargeStateGas(codeDepositStateGas, reason = "Deposit state gas").isOkOr:
+      c.chargeStateGas(codeDepositStateGas, reason = "Deposit state gas").isOkOr:
         break writeContractCode
     else:
       let
@@ -317,8 +353,6 @@ proc writeContract*(c: Computation) =
 
       if fork >= FkSpurious and len > EIP170_MAX_CODE_SIZE:
         # EIP-170 constraint (https://eips.ethereum.org/EIPS/eip-3541).
-        withExtra trace, "New contract code exceeds EIP-170 limit",
-          codeSize=len, maxSize=EIP170_MAX_CODE_SIZE
         c.setError(StatusCode.OutOfGas, true)
         return
 
@@ -326,19 +360,16 @@ proc writeContract*(c: Computation) =
       if c.balTrackerEnabled:
         c.vmState.balTracker.trackCodeChange(c.msg.currentTarget, c.output)
       ledger.setCode(c.msg.currentTarget, c.output)
-    withExtra trace, "Writing new contract code"
     return
 
+  # Before EIP-2, when out of gas for code storage, the account ends up with
+  # zero-length code and no error.  No gas is charged.  Code cited in EIP-2:
+  # https://github.com/ethereum/pyethereum/blob/d117c8f3fd93/ethereum/processblock.py#L304
+  # https://github.com/ethereum/go-ethereum/blob/401354976bb4/core/vm/instructions.go#L586
+  # The account already has zero-length code to handle nested calls.
   if fork >= FkHomestead:
     # EIP-2 (https://eips.ethereum.org/EIPS/eip-2).
     c.setError(StatusCode.OutOfGas, true)
-  else:
-    # Before EIP-2, when out of gas for code storage, the account ends up with
-    # zero-length code and no error.  No gas is charged.  Code cited in EIP-2:
-    # https://github.com/ethereum/pyethereum/blob/d117c8f3fd93/ethereum/processblock.py#L304
-    # https://github.com/ethereum/go-ethereum/blob/401354976bb4/core/vm/instructions.go#L586
-    # The account already has zero-length code to handle nested calls.
-    withExtra trace, "New contract given empty code by pre-Homestead rules"
 
 template chainTo*(cpt: Computation,
                   toChild: typeof(cpt.child),
@@ -367,7 +398,7 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
       # Transfer to beneficiary
       if c.balTrackerEnabled:
         c.vmState.balTracker.trackAddBalanceChange(beneficiary, localBalance)
-      ledger.addBalance(beneficiary, localBalance, checkEmptyAccount = c.fork < FkParis)
+      ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
 
       newContract = if c.fork >= FkAmsterdam:
                       ledger.selfDestruct8246(c.msg.currentTarget)
@@ -380,17 +411,11 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
         c.emitSelfDestructLog(beneficiary, localBalance, newContract)
     else:
       # Transfer to beneficiary
-      ledger.addBalance(beneficiary, localBalance, checkEmptyAccount = c.fork < FkParis)
+      ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
       ledger.selfDestruct(c.msg.currentTarget)
-
-    trace "SELFDESTRUCT",
-      currentTarget = c.msg.currentTarget.toHex,
-      localBalance = localBalance.toString,
-      beneficiary = beneficiary.toHex
 
 func merge*(c, child: Computation) =
   c.logEntries.mergeAndReset(child.logEntries)
-  c.transientStorage.mergeAndReset(child.transientStorage)
   c.gasMeter.refundGas(child.gasMeter.refundCounter)
 
 # some refundCounter operations still relying

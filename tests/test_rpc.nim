@@ -79,6 +79,14 @@ const
     Push1 "0x00"
     Return
   baseFeeAddress = address"0x00000000000000000000000000000000000000b2"
+  gasLeftCode = evmByteCode:
+    Gas
+    Push1 "0x00"
+    Mstore
+    Push1 "0x20"
+    Push1 "0x00"
+    Return
+  gasLeftAddress = address"0x00000000000000000000000000000000000000b3"
   revertCode = evmByteCode:
     Push4 "0xDEADBEEF"
     Push1 "0x00"
@@ -170,7 +178,7 @@ func makeTx(
     txType: TxLegacy,
     chainId: env.chainId,
     nonce: AccountNonce(env.nonce),
-    gasPrice: gasPrice,
+    gasPrice: gasPrice.u256,
     gasLimit: gasLimit,
     to: recipient,
     value: amount,
@@ -199,11 +207,11 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       txType:              TxEip4844,
       chainId:             env.chainId,
       nonce:               AccountNonce(nonce),
-      gasPrice:            70000.GasInt,
+      gasPrice:            70000.u256,
       gasLimit:            123457.GasInt,
       to:                  Opt.some(zeroAddress),
-      maxPriorityFeePerGas:GasInt(10 ^ 9),
-      maxFeePerGas:        GasInt(10 ^ 9),
+      maxPriorityFeePerGas:(10 ^ 9).u256,
+      maxFeePerGas:        (10 ^ 9).u256,
       maxFeePerBlobGas:    1.u256,
       accessList:          accesses,
       versionedHashes:     @[digest])
@@ -228,6 +236,7 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
   params.genesis.alloc[contractAddress] = GenesisAccount(code: contractCode)
   params.genesis.alloc[blockNumberAddress] = GenesisAccount(code: blockNumberCode)
   params.genesis.alloc[baseFeeAddress] = GenesisAccount(code: baseFeeCode)
+  params.genesis.alloc[gasLeftAddress] = GenesisAccount(code: gasLeftCode)
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
@@ -283,7 +292,7 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
     client = setupClient(server.localAddress[0].port)
     rng    = newRng()
     am     = new AccountsManager
-    node   = setupEthNode(conf, params, rng[], eth68, eth69)
+    node   = setupEthNode(conf, params, rng[], eth69)
     nimbus = NimbusNode(
       ethNode: node,
     )
@@ -317,7 +326,6 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
 
 proc generateBlock(env: var TestEnv) =
   let
-    com = env.com
     xp  = env.txPool
     am =  env.am
     acc = am[].getAccount(signer).tryGet()
@@ -523,6 +531,14 @@ proc rpcMain*() =
       let res = await client.eth_getStorageAt(contractAccWithStorage, 1.u256, blockId(1'u64))
       check FixedBytes[32](2345.u256.toBytesBE) == res
 
+    test "eth_getStorageAt storage key too long is invalid params":
+      try:
+        discard await client.call("eth_getStorageAt",
+          %[%(contractAccWithStorage.to0xHex), %("0x" & '0'.repeat(65)), %"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check exc.code == -32602
+
     test "eth_getStorageValues":
       let r = await client.call("eth_getStorageValues",
         %[%*{contractAccWithStorage.to0xHex: [0.u256.to(Bytes32).to0xHex, 1.u256.to(Bytes32).to0xHex]}, %"latest"], EthJson)
@@ -624,7 +640,7 @@ proc rpcMain*() =
         `from`: Opt.some(signer),
         to: Opt.some(contractAddress),
         gas: Opt.some(w3Qty(100000'u)),
-        gasPrice: Opt.none(Quantity),
+        gasPrice: Opt.none(UInt256),
         value: Opt.some(100.u256),
         nonce: Opt.some(4.Quantity)
         )
@@ -641,7 +657,7 @@ proc rpcMain*() =
         `from`: Opt.some(signer),
         to: Opt.some(contractAddress),
         gas: Opt.some(w3Qty(100001'u)),
-        gasPrice: Opt.none(Quantity),
+        gasPrice: Opt.none(UInt256),
         value: Opt.some(100.u256),
         nonce: Opt.some(5.Quantity)
         )
@@ -660,12 +676,30 @@ proc rpcMain*() =
         expected = computeRlpHash(blobTx.tx) # use inner tx hash
       check expected == blobTxHash # should return inner tx hash
 
+    test "eth_signTransaction, eth_sendTransaction without from":
+      let args = TransactionArgs(to: Opt.some(contractAddress))
+      expect RpcResponseError:
+        discard await client.eth_signTransaction(args)
+      expect RpcResponseError:
+        discard await client.eth_sendTransaction(args)
+
+    test "eth_signTransaction without nonce uses the pending nonce":
+      let
+        args = TransactionArgs(
+          `from`: Opt.some(signer),
+          to: Opt.some(contractAddress),
+          gas: Opt.some(w3Qty(100000'u)),
+          value: Opt.some(100.u256))
+        pending = await client.eth_getTransactionCount(signer, blockId("pending"))
+        signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
+      check signedTx.nonce == AccountNonce(pending)
+
     test "eth_call":
       let ec = TransactionArgs(
         `from`: Opt.some(signer),
         to: Opt.some(contractAddress),
         gas: Opt.some(w3Qty(100000'u)),
-        gasPrice: Opt.none(Quantity),
+        gasPrice: Opt.none(UInt256),
         value: Opt.some(100.u256)
         )
 
@@ -683,6 +717,17 @@ proc rpcMain*() =
       let genesis = await client.eth_call(ec, "earliest")
       check UInt256.fromBytesBE(genesis) == 0.u256
 
+    test "eth_call gas is capped at the RPC gas cap":
+      # The contract returns the gas left (GAS opcode): the gas limit minus the
+      # intrinsic gas and the GAS opcode itself.
+      const capped = (DEFAULT_RPC_GAS_CAP - 21_000 - 2).u256
+      # No gas given: the cap is the default
+      var ec = TransactionArgs(to: Opt.some(gasLeftAddress))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) == capped
+
+      ec.gas = Opt.some(w3Qty(2 * DEFAULT_RPC_GAS_CAP))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) == capped
+
     test "eth_call base fee depends on the call fees":
       let
         latestBlock = await client.eth_getBlockByNumber("latest", false)
@@ -696,12 +741,12 @@ proc rpcMain*() =
 
       # With a sufficient fee cap the call sees the block base fee.
       ec.`from` = Opt.some(signer)
-      ec.maxFeePerGas = Opt.some(w3Qty(baseFee.truncate(uint64)))
+      ec.maxFeePerGas = Opt.some(baseFee)
       let paid = await client.eth_call(ec, "latest")
       check UInt256.fromBytesBE(paid) == baseFee
 
       # A fee cap below the base fee is rejected.
-      ec.maxFeePerGas = Opt.some(w3Qty(1'u64))
+      ec.maxFeePerGas = Opt.some(1.u256)
       expect RpcResponseError:
         discard await client.eth_call(ec, "latest")
 
@@ -710,8 +755,8 @@ proc rpcMain*() =
       check latestBlock.baseFeePerGas.get(0.u256) > 0.u256
       let ec = TransactionArgs(
         to: Opt.some(extraAddress),
-        maxFeePerGas: Opt.some(w3Qty(0'u64)),
-        maxPriorityFeePerGas: Opt.some(w3Qty(0'u64)),
+        maxFeePerGas: Opt.some(0.u256),
+        maxPriorityFeePerGas: Opt.some(0.u256),
         value: Opt.some(100.u256))
       let res = await client.eth_estimateGas(ec)
       check res == w3Qty(21000'u64)
@@ -737,6 +782,18 @@ proc rpcMain*() =
       except RpcResponseError as exc:
         check exc.code == -32000
 
+    test "eth_call gas below the calldata floor is an error":
+      # 1000 zero bytes: intrinsic gas 25000, calldata floor 31000
+      var ec = TransactionArgs(
+        to: Opt.some(extraAddress),
+        gas: Opt.some(w3Qty(25_000'u)),
+        input: Opt.some(newSeq[byte](1000)))
+      expect RpcResponseError:
+        discard await client.eth_call(ec, "latest")
+
+      ec.gas = Opt.some(w3Qty(31_000'u))
+      check (await client.eth_call(ec, "latest")).len == 0
+
     test "eth_call contract creation returns the created code":
       # PUSH4 0xdeadbeef PUSH1 0 MSTORE PUSH1 4 PUSH1 28 RETURN
       let ec = TransactionArgs(
@@ -755,14 +812,14 @@ proc rpcMain*() =
         discard await client.eth_estimateGas(ec)
         check false
       except RpcResponseError as exc:
-        check exc.data == JsonString("\"0x\"")
+        check exc.data == JsonString("")
 
     test "eth_estimateGas":
       let ec = TransactionArgs(
         `from`: Opt.some(signer),
         to: Opt.some(extraAddress),
         gas: Opt.some(w3Qty(42000'u)),
-        gasPrice: Opt.some(w3Qty(100'u)),
+        gasPrice: Opt.some(100.u256),
         value: Opt.some(100.u256)
         )
 
@@ -835,12 +892,12 @@ proc rpcMain*() =
           check false
         except RpcResponseError as exc:
           check exc.code == -32000
-          check EthJson.decode(exc.data.string, string) == "rpcCallEvm error: " & msg
+          check exc.msg == "rpcCallEvm error: " & msg
         try:
           discard await client.call("eth_estimateGas", %[args, %"latest"], EthJson)
           check false
         except RpcResponseError as exc:
-          check exc.code == 3
+          check exc.code == -32000
           check exc.msg == msg
 
       let
@@ -858,7 +915,7 @@ proc rpcMain*() =
           `from`: Opt.some(signer),
           to: Opt.some(extraAddress),
           gas: Opt.some(w3Qty(100000'u)),
-          gasPrice: Opt.some(w3Qty(100'u)),
+          gasPrice: Opt.some(100.u256),
           value: Opt.some(100.u256),
         )
         auth = Authorization(
@@ -904,8 +961,8 @@ proc rpcMain*() =
         `from`: Opt.some(signer),
         to: Opt.some(extraAddress),
         value: Opt.some(spendValue),
-        maxFeePerGas: Opt.some(w3Qty(hugeMaxFee.uint64)),
-        maxPriorityFeePerGas: Opt.some(w3Qty(priorityFee.uint64)),
+        maxFeePerGas: Opt.some(hugeMaxFee.u256),
+        maxPriorityFeePerGas: Opt.some(priorityFee.u256),
       )
 
       let res = await client.eth_estimateGas(eip1559Args)
@@ -916,7 +973,7 @@ proc rpcMain*() =
         `from`: Opt.some(extraAddress),
         to: Opt.some(signer),
         gas: Opt.some(w3Qty(21000'u)),
-        gasPrice: Opt.some(w3Qty(1'u)),
+        gasPrice: Opt.some(1.u256),
         value: Opt.some(1.u256),
       )
       expect(CatchableError):
@@ -927,7 +984,7 @@ proc rpcMain*() =
         `from`: Opt.some(signer),
         to: Opt.some(contractAddress),
         gas: Opt.some(w3Qty(100_000'u)),
-        gasPrice: Opt.some(w3Qty(8'u)),
+        gasPrice: Opt.some(8.u256),
         value: Opt.some(8.u256),
         input: Opt.some(hexToSeqByte("0001020304")),
       )
@@ -993,7 +1050,7 @@ proc rpcMain*() =
       # Mined EIP-155 legacy tx: chainId set, no yParity, gasPrice as paid.
       check res.chainId == Opt.some(env.chainId)
       check res.yParity.isNone
-      check res.gasPrice == w3Qty(30_000_000_000'u64)
+      check res.gasPrice == 30_000_000_000.u256
 
       # Pending typed tx: gasPrice is the max fee, yParity is set.
       let pendingTx = env.makeBlobTx(6)
@@ -1001,7 +1058,7 @@ proc rpcMain*() =
       let pending = await client.eth_getTransactionByHash(computeRlpHash(pendingTx.tx))
       check pending.isNil.not
       check pending.blockNumber.isNone
-      check pending.gasPrice == w3Qty(uint64(10 ^ 9))
+      check pending.gasPrice == (10 ^ 9).u256
       check pending.yParity == Opt.some(w3Qty(uint64(pendingTx.tx.V)))
       check pending.yParity.get.uint64 <= 1
 
@@ -1143,6 +1200,20 @@ proc rpcMain*() =
           l.blockHash.get() == testHash
           l.logIndex.get() == w3Qty(i.uint64)
         inc i
+
+    test "receipt logIndex is the position of the log in the block":
+      let recs = (await fixtureClient.eth_getBlockReceipts(
+        blockId(getBlockHeader4514995().number))).get
+
+      var logIndex = 0'u64
+      for rec in recs:
+        let single = await fixtureClient.eth_getTransactionReceipt(rec.transactionHash)
+        check single.logs.len == rec.logs.len
+        for i, log in rec.logs:
+          check log.logIndex.get == w3Qty(logIndex)
+          check single.logs[i].logIndex == log.logIndex
+          inc logIndex
+      check logIndex == 54
 
     test "eth_getLogs by blockhash, filter logs at specific positions":
       let testHeader = getBlockHeader4514995()
@@ -1425,6 +1496,12 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(cancunSystemContracts)
+
+    test "eth_config object for Shanghai has an empty blob schedule":
+      let config = com.populateConfigObject(Shanghai)
+      check config.blobSchedule.max.uint64 == 0
+      check config.blobSchedule.target.uint64 == 0
+      check config.blobSchedule.baseFeeUpdateFraction.uint64 == 0
 
     env.close()
 

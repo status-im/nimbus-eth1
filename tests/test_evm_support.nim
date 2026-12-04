@@ -30,7 +30,7 @@ import
   ../execution_chain/transaction/call_evm,
   ../execution_chain/utils/utils
 
-from macro_assembler import initVMEnv
+from macro_assembler import initVMEnv, evmByteCode
 
 template testPush(value: untyped, expected: untyped): untyped =
   privateAccess(EvmStack)
@@ -136,33 +136,153 @@ proc runMemoryTests() =
   suite "Memory tests":
     test "write":
       var mem = memory32()
+      defer: mem.dispose()
       # Test that write creates 32byte string == value padded with zeros
       check mem.write(startPos = 0, value = @[1.byte, 0.byte, 1.byte, 0.byte]).isOk
-      check(mem.bytes == @[1.byte, 0.byte, 1.byte, 0.byte].concat(repeat(0.byte, 28)))
+      check(@(mem.bytes) == @[1.byte, 0.byte, 1.byte, 0.byte].concat(repeat(0.byte, 28)))
 
     test "write rejects values beyond memory size":
       var mem = memory128()
+      defer: mem.dispose()
       check mem.write(startPos = 128, value = @[1.byte, 0.byte, 1.byte, 0.byte]).error.code == EvmErrorCode.MemoryFull
       check mem.write(startPos = 128, value = 1.byte).error.code == EvmErrorCode.MemoryFull
 
     test "extends appropriately extends memory":
       var mem = EvmMemory.init()
+      defer: mem.dispose()
       # Test extends to 32 byte array: 0 < (start_position + size) <= 32
       mem.extend(startPos = 0, size = 10)
-      check(mem.bytes == repeat(0.byte, 32))
+      check(@(mem.bytes) == repeat(0.byte, 32))
       # Test will extend past length if params require: 32 < (start_position + size) <= 64
       mem.extend(startPos = 28, size = 32)
-      check(mem.bytes == repeat(0.byte, 64))
+      check(@(mem.bytes) == repeat(0.byte, 64))
       # Test won't extend past length unless params require: 32 < (start_position + size) <= 64
       mem.extend(startPos = 48, size = 10)
-      check(mem.bytes == repeat(0.byte, 64))
+      check(@(mem.bytes) == repeat(0.byte, 64))
 
     test "read returns correct bytes":
       var mem = memory32()
+      defer: mem.dispose()
       check mem.write(startPos = 5, value = @[1.byte, 0.byte, 1.byte, 0.byte]).isOk
       check(@(mem.read(startPos = 5, size = 4)) == @[1.byte, 0.byte, 1.byte, 0.byte])
       check(@(mem.read(startPos = 6, size = 4)) == @[0.byte, 1.byte, 0.byte, 0.byte])
       check(@(mem.read(startPos = 1, size = 3)) == @[0.byte, 0.byte, 0.byte])
+
+proc runTransientStorageTests() =
+  suite "Transient storage tests":
+    const
+      contractA = address"0x00000000000000000000000000000000000000aa"
+      contractB = address"0x00000000000000000000000000000000000000bb"
+
+    test "revert restores overwritten slots and removes new slots":
+      var
+        ts: TransientStorage
+        hashA, hashB: uint64
+      defer: ts.dispose()
+      let root = ts.snapshot()
+      ts.setStorage(contractA, hashA, 1.u256, 10.u256, root)
+
+      let outer = ts.snapshot()
+      ts.setStorage(contractA, hashA, 1.u256, 11.u256, outer)
+      ts.setStorage(contractB, hashB, 1.u256, 30.u256, outer)
+
+      let reverted = ts.snapshot()
+      ts.setStorage(contractA, hashA, 1.u256, 12.u256, reverted)
+      ts.setStorage(contractA, hashA, 1.u256, 13.u256, reverted)
+      ts.setStorage(contractA, hashA, 2.u256, 20.u256, reverted)
+      ts.revert(reverted)
+      check:
+        ts.getStorage(contractA, hashA, 1.u256) == 11.u256
+        ts.getStorage(contractA, hashA, 2.u256) == 0.u256
+        ts.getStorage(contractB, hashB, 1.u256) == 30.u256
+
+      let committed = ts.snapshot()
+      ts.setStorage(contractA, hashA, 1.u256, 14.u256, committed)
+      ts.setStorage(contractA, hashA, 3.u256, 33.u256, committed)
+      ts.setStorage(contractA, hashA, 1.u256, 15.u256, outer)
+      ts.revert(outer)
+      check:
+        ts.getStorage(contractA, hashA, 1.u256) == 10.u256
+        ts.getStorage(contractA, hashA, 3.u256) == 0.u256
+        ts.getStorage(contractB, hashB, 1.u256) == 0.u256
+
+    test "slots stay consistent across reverts and index growth":
+      var
+        ts: TransientStorage
+        hashA: uint64
+      defer: ts.dispose()
+      let root = ts.snapshot()
+      for i in 0 ..< 100:
+        ts.setStorage(contractA, hashA, i.u256, (i + 1).u256, root)
+
+      let reverted = ts.snapshot()
+      for i in 50 ..< 300:
+        ts.setStorage(contractA, hashA, i.u256, (1000 + i).u256, reverted)
+      ts.revert(reverted)
+
+      let committed = ts.snapshot()
+      for i in 200 ..< 400:
+        ts.setStorage(contractA, hashA, i.u256, (2000 + i).u256, committed)
+
+      for i in 0 ..< 100:
+        check ts.getStorage(contractA, hashA, i.u256) == (i + 1).u256
+      for i in 100 ..< 200:
+        check ts.getStorage(contractA, hashA, i.u256) == 0.u256
+      for i in 200 ..< 400:
+        check ts.getStorage(contractA, hashA, i.u256) == (2000 + i).u256
+
+      ts.dispose()
+      check ts.getStorage(contractA, hashA, 1.u256) == 0.u256
+
+    test "unchanged writes and zero writes to missing slots are not recorded":
+      var
+        ts: TransientStorage
+        hashA: uint64
+      defer: ts.dispose()
+      let root = ts.snapshot()
+      ts.setStorage(contractA, hashA, 1.u256, 10.u256, root)
+      let frame = ts.snapshot()
+      ts.setStorage(contractA, hashA, 2.u256, 0.u256, root)
+      check ts.snapshot() == frame
+
+      ts.setStorage(contractA, hashA, 1.u256, 10.u256, frame)
+      ts.setStorage(contractA, hashA, 3.u256, 0.u256, frame)
+      check ts.snapshot() == frame
+
+      ts.setStorage(contractA, hashA, 1.u256, 0.u256, frame)
+      check:
+        ts.snapshot() != frame
+        ts.getStorage(contractA, hashA, 1.u256) == 0.u256
+
+      ts.revert(frame)
+      check:
+        ts.snapshot() == frame
+        ts.getStorage(contractA, hashA, 1.u256) == 10.u256
+        ts.getStorage(contractA, hashA, 2.u256) == 0.u256
+        ts.getStorage(contractA, hashA, 3.u256) == 0.u256
+
+    test "every frame's address hash resolves the same slots":
+      var
+        ts: TransientStorage
+        hashA, hashB: uint64
+      defer: ts.dispose()
+      let root = ts.snapshot()
+      for i in 0 ..< 200:
+        ts.setStorage(contractA, hashA, i.u256, (i + 1).u256, root)
+        ts.setStorage(contractB, hashB, i.u256, (i + 1001).u256, root)
+
+      var otherA, otherB: uint64
+      for i in 0 ..< 200:
+        check:
+          ts.getStorage(contractA, otherA, i.u256) == (i + 1).u256
+          ts.getStorage(contractB, otherB, i.u256) == (i + 1001).u256
+      check:
+        hashA != hashB
+        otherA == hashA
+        otherB == hashB
+        otherA.isHashOf(contractA)
+        not otherA.isHashOf(contractB)
+        0'u64.isHashOf(contractB)
 
 proc runCodeStreamTests() =
   suite "Codestream tests":
@@ -408,30 +528,32 @@ proc runTestOverflow() =
       config = chainConfigForNetwork(MainNet)
     )
 
-    let s = BaseVMState.new(
+    let vmState = BaseVMState.new(
       header,
       header,
       com,
       com.db.baseTxFrame()
     )
     defer:
-      s.dispose()
+      vmState.dispose()
 
-    s.ledger.setCode(codeAddress, @data)
+    vmState.ledger.setCode(codeAddress, @data)
     let unsignedTx = Transaction(
       txType: TxLegacy,
       nonce: 0,
       chainId: MainNet.ChainId,
-      gasPrice: 0.GasInt,
+      gasPrice: 0.u256,
       gasLimit: 30000000,
       to: Opt.some codeAddress,
       value: 0.u256,
       payload: @data
     )
 
-    let privateKey = PrivateKey.fromHex("0000000000000000000000000000000000000000000000000000001000000000")[]
-    let tx = signTransaction(unsignedTx, privateKey, false)
-    let res = testCallEvm(tx, tx.recoverSender().expect("valid signature"), s)
+    let
+      privateKey = PrivateKey.fromHex("0000000000000000000000000000000000000000000000000000001000000000")[]
+      tx = signTransaction(unsignedTx, privateKey, false)
+      sender = tx.recoverSender().expect("valid signature")
+      res = txCallEvm(tx, sender, vmState, IntrinsicGas(), CallResult)
 
     # After gasCall values always on positive, this test become OOG
     check res.error == "Opcode Dispatch Error: OutOfGas, depth=1"
@@ -458,10 +580,145 @@ proc runFactory(vm: BaseVMState, code, initcode: seq[byte], gas = 1_000_000.GasI
     gas: gas,
     sender: factoryCaller,
     currentTarget: factoryAddress,
-    codeAddress: factoryAddress,
-    data: initcode)
+    codeAddress: factoryAddress)
+  msg.borrowData(initcode)
   result = newComputation(vm, keepStack = true, msg, CodeBytesRef.init(code))
   result.execCallOrCreate()
+
+const workerAddress = address"0000000000000000000000000000000000003000"
+
+let
+  workerCode = evmByteCode:
+    Push0
+    CallDataLoad
+    Push1 "0x01"
+    Tstore
+    Push1 "0x20"
+    CallDataLoad
+    Push1 "0x0c"
+    JumpI
+    Stop
+    JumpDest
+    Push0
+    Push0
+    Revert
+  storeOwnSlot = evmByteCode:
+    Push1 "0xaa"
+    Push1 "0x01"
+    Tstore
+  revertingArgs = evmByteCode:
+    Push1 "0xbb"
+    Push0
+    Mstore
+    Push1 "0x01"
+    Push1 "0x20"
+    Mstore
+  returningArgs = evmByteCode:
+    Push1 "0xcc"
+    Push0
+    Mstore
+    Push0
+    Push1 "0x20"
+    Mstore
+  delegateCallWorker = evmByteCode:
+    Push0
+    Push0
+    Push1 "0x40"
+    Push0
+    Push20 "0x0000000000000000000000000000000000003000"
+    Gas
+    DelegateCall
+    Pop
+  callWorker = evmByteCode:
+    Push0
+    Push0
+    Push1 "0x40"
+    Push0
+    Push0
+    Push20 "0x0000000000000000000000000000000000003000"
+    Gas
+    Call
+    Pop
+  recordFirst = evmByteCode:
+    Push1 "0x01"
+    Tload
+    Push1 "0x40"
+    Mstore
+  recordSecond = evmByteCode:
+    Push1 "0x01"
+    Tload
+    Push1 "0x60"
+    Mstore
+  returnRecords = evmByteCode:
+    Push1 "0x40"
+    Push1 "0x40"
+    Return
+  returnOwnSlot = evmByteCode:
+    Push1 "0x01"
+    Tload
+    Push0
+    Mstore
+    Push1 "0x20"
+    Push0
+    Return
+
+template word(output: seq[byte], index: int): UInt256 =
+  UInt256.fromBytesBE(output.toOpenArray(index * 32, index * 32 + 31))
+
+proc runTransientStorageFrameTests() =
+  suite "Transient storage across call frames and transactions":
+    setup:
+      let vm = initVMEnv("Cancun")
+      let ledger = vm.ledger
+      ledger.setCode(workerAddress, workerCode)
+
+    teardown:
+      vm.dispose()
+
+    test "a delegate call's writes are reverted with it or kept with it":
+      let c = vm.runFactory(
+        storeOwnSlot & revertingArgs & delegateCallWorker & recordFirst &
+          returningArgs & delegateCallWorker & recordSecond & returnRecords,
+        @[])
+      require c.isSuccess
+      require c.output.len == 64
+      check:
+        c.output.word(0) == 0xaa.u256
+        c.output.word(1) == 0xcc.u256
+
+    test "a call writes the callee's slots and leaves the caller's alone":
+      let c = vm.runFactory(
+        storeOwnSlot & revertingArgs & callWorker & recordFirst &
+          returningArgs & callWorker & recordSecond & returnRecords,
+        @[])
+      require c.isSuccess
+      require c.output.len == 64
+      check:
+        c.output.word(0) == 0xaa.u256
+        c.output.word(1) == 0xaa.u256
+
+    test "a top-level frame leaves nothing behind for the next one":
+      require vm.runFactory(storeOwnSlot, @[]).isSuccess
+      let c = vm.runFactory(returnOwnSlot, @[])
+      require c.isSuccess
+      require c.output.len == 32
+      check c.output.word(0) == 0.u256
+
+    test "a transaction starts with empty transient storage":
+      var addressHash: uint64
+      vm.transientStorage.setStorage(
+        factoryAddress, addressHash, 1.u256, 0xaa.u256, vm.transientStorage.snapshot())
+      vm.blockCtx.gasLimit = 2_000_000
+      ledger.setCode(factoryAddress, returnOwnSlot)
+      ledger.setBalance(factoryCaller, 10_000_000.u256)
+      let
+        tx = Transaction(
+          gasLimit: 1_000_000, gasPrice: 1.u256, to: Opt.some(factoryAddress),
+          V: 27, R: 1.u256, S: 1.u256)
+        res = tx.txCallEvm(factoryCaller, vm, IntrinsicGas(), CallResult)
+      require res.error.len == 0
+      require res.output.len == 32
+      check res.output.word(0) == 0.u256
 
 proc runCreateCacheTests() =
   privateAccess(LedgerRef)
@@ -472,7 +729,7 @@ proc runCreateCacheTests() =
   let initcode = hexToSeqByte("600656605b005b60016000f3")
   let codeHash = keccak256(initcode)
 
-  for creationOp in [Create, Create2]:
+  for creationOp in [Create2]:
     let op = creationOp
     suite $op & " initcode cache":
       setup:
@@ -498,10 +755,7 @@ proc runCreateCacheTests() =
           not executed.persisted
 
         let expectedAddress =
-          if op == Create2:
-            generateSafeAddress(factoryAddress, ZERO_CONTRACTSALT, initcode)
-          else:
-            generateAddress(factoryAddress, 1)
+          generateSafeAddress(factoryAddress, ZERO_CONTRACTSALT, initcode)
         check cold.finalStack[0] == UInt256.fromBytesBE(expectedAddress.data)
         check ledger.getCode(expectedAddress) == [0x00.byte]
 
@@ -535,7 +789,7 @@ proc runCreateCacheTests() =
         ledger.setCode(factoryAddress, factoryCode(op))
         ledger.setBalance(factoryCaller, 10_000_000.u256)
         let tx = Transaction(
-          gasLimit: 1_000_000, gasPrice: 1, to: Opt.some(factoryAddress),
+          gasLimit: 1_000_000, gasPrice: 1.u256, to: Opt.some(factoryAddress),
           payload: initcode, V: 27, R: 1.u256, S: 1.u256)
 
         vm.prefetchTransaction(tx, factoryCaller)
@@ -601,17 +855,38 @@ proc runCreateCacheTests() =
         check c.finalStack == @[0.u256]
         check ledger.peekCode(codeHash).isNone
 
-  test "top-level deployment initcode is not admitted":
+  test "CREATE neither looks up nor caches its initcode":
     let vm = initVMEnv("Cancun")
     defer: vm.dispose()
+    let ledger = vm.ledger
+    ledger.setNonce(factoryAddress, 1)
+    let cached = CodeBytesRef.init(initcode)
+    ledger.code.put(codeHash, cached)
+    let outer = ledger.beginSavePoint()
+    let c = vm.runFactory(factoryCode(Create), initcode)
+    require c.isSuccess
+    require c.finalStack.len == 1
+    check:
+      c.finalStack[0] == UInt256.fromBytesBE(generateAddress(factoryAddress, 1).data)
+      ledger.getCode(generateAddress(factoryAddress, 1)) == [0x00.byte]
+      cached.jumpdests.len == 0
+      outer.pendingCode.len == 0
+    ledger.commit(outer)
+    check ledger.peekCode(codeHash).get == cached
+
+  test "top-level deployment initcode is not admitted":
+    let vmState = initVMEnv("Cancun")
+    defer: vmState.dispose()
     let tx = Transaction(gasLimit: 1_000_000, payload: initcode)
-    let res = testCallEvm(tx, factoryCaller, vm)
+    let res = txCallEvm(tx, factoryCaller, vmState, IntrinsicGas(), CallResult)
     check res.error.len == 0
-    check vm.ledger.peekCode(codeHash).isNone
+    check vmState.ledger.peekCode(codeHash).isNone
 
 proc evmSupportMain() =
   runStackTests()
   runMemoryTests()
+  runTransientStorageTests()
+  runTransientStorageFrameTests()
   runCodeStreamTests()
   runGasMeterTests()
   runMiscTests()

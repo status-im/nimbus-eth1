@@ -8,7 +8,7 @@
 # those terms.
 
 import
-  std/[typetraits, sequtils, sets],
+  std/typetraits,
   json_rpc/rpcserver,
   metrics,
   chronos/timer,
@@ -21,7 +21,7 @@ from ../beacon/web3_eth_conv import Hash32
 
 {.push raises: [].}
 
-declareCounter nec_engine_api_request_duration_ms,
+declareCounter nec_engine_api_request_duration_seconds,
   "Cumulative Engine API RPC request processing time in milliseconds",
   labels = ["method"]
 
@@ -31,15 +31,14 @@ declareCounter nec_engine_api_request_count,
 
 template apiTiming(meth: static string, body: untyped): untyped =
   let start = Moment.now()
-  let res = body
-  nec_engine_api_request_duration_ms.inc(
-    (Moment.now() - start).milliseconds(),
+  var res = body
+  nec_engine_api_request_duration_seconds.inc(
+    (Moment.now() - start).fseconds(),
     labelValues = [meth])
   nec_engine_api_request_count.inc(1, labelValues = [meth])
-  res
+  move(res)
 
-const supportedMethods: HashSet[string] =
-  toHashSet([
+const supportedMethods = [
     "engine_newPayloadV1",
     "engine_newPayloadV2",
     "engine_newPayloadV3",
@@ -66,7 +65,7 @@ const supportedMethods: HashSet[string] =
     "engine_getBlobsV2",
     "engine_getBlobsV3",
     "engine_getBlobsV4"
-  ])
+  ]
 
 # I'm trying to keep the handlers below very thin, and move the
 # bodies up to the various procs above. Once we have multiple
@@ -75,26 +74,26 @@ proc setupEngineAPI*(engine: BeaconEngineRef, server: RpcServer) =
   server.rpc(EthJson):
     proc engine_exchangeCapabilities(methods: seq[string]): seq[string] =
       apiTiming("engine_exchangeCapabilities"):
-        methods.filterIt(supportedMethods.contains(it))
+        @supportedMethods
 
-    proc engine_newPayloadV1(payload: ExecutionPayloadV1): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+    proc engine_newPayloadV1(payload: ExecutionPayloadV1): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError]).} =
       apiTiming("engine_newPayloadV1"):
         await engine.newPayload(Version.V1, payload.executionPayload)
 
-    proc engine_newPayloadV2(payload: ExecutionPayload): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+    proc engine_newPayloadV2(payload: ExecutionPayload): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError]).} =
       apiTiming("engine_newPayloadV2"):
         await engine.newPayload(Version.V2, payload)
 
     proc engine_newPayloadV3(payload: ExecutionPayload,
                                         expectedBlobVersionedHashes: Opt[seq[Hash32]],
-                                        parentBeaconBlockRoot: Opt[Hash32]): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+                                        parentBeaconBlockRoot: Opt[Hash32]): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError]).} =
       apiTiming("engine_newPayloadV3"):
         await engine.newPayload(Version.V3, payload, expectedBlobVersionedHashes, parentBeaconBlockRoot)
 
     proc engine_newPayloadV4(payload: ExecutionPayload,
                                         expectedBlobVersionedHashes: Opt[seq[Hash32]],
                                         parentBeaconBlockRoot: Opt[Hash32],
-                                        executionRequests: Opt[seq[seq[byte]]]): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+                                        executionRequests: Opt[seq[seq[byte]]]): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError]).} =
       apiTiming("engine_newPayloadV4"):
         await engine.newPayload(Version.V4, payload,
           expectedBlobVersionedHashes, parentBeaconBlockRoot, executionRequests)
@@ -102,7 +101,7 @@ proc setupEngineAPI*(engine: BeaconEngineRef, server: RpcServer) =
     proc engine_newPayloadV5(payload: ExecutionPayload,
                                         expectedBlobVersionedHashes: Opt[seq[Hash32]],
                                         parentBeaconBlockRoot: Opt[Hash32],
-                                        executionRequests: Opt[seq[seq[byte]]]): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+                                        executionRequests: Opt[seq[seq[byte]]]): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError]).} =
       apiTiming("engine_newPayloadV5"):
         await engine.newPayload(Version.V5, payload,
           expectedBlobVersionedHashes, parentBeaconBlockRoot, executionRequests)
@@ -112,7 +111,7 @@ proc setupEngineAPI*(engine: BeaconEngineRef, server: RpcServer) =
         expectedBlobVersionedHashes: Opt[seq[Hash32]],
         parentBeaconBlockRoot: Opt[Hash32],
         executionRequests: Opt[seq[seq[byte]]],
-    ): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+    ): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError]).} =
       apiTiming("engine_newPayloadWithWitnessV4"):
         await engine.newPayload(
           Version.V4,
@@ -128,7 +127,7 @@ proc setupEngineAPI*(engine: BeaconEngineRef, server: RpcServer) =
         expectedBlobVersionedHashes: Opt[seq[Hash32]],
         parentBeaconBlockRoot: Opt[Hash32],
         executionRequests: Opt[seq[seq[byte]]],
-    ): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+    ): PayloadStatus {.async: (raises: [CancelledError, RpcResponseError]).} =
       apiTiming("engine_newPayloadWithWitnessV5"):
         await engine.newPayload(
           Version.V5,

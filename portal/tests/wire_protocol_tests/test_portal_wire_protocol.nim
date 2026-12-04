@@ -28,7 +28,7 @@ const
   protocolId = [byte 0x50, 0x00]
   connectionTimeoutTest = 2.seconds
 
-proc toContentId(contentKey: ContentKeyByteList): results.Opt[ContentId] =
+func toContentId(contentKey: ContentKeyByteList): results.Opt[ContentId] =
   # Note: Returning sha256 digest as content id here. This content key to
   # content id derivation is different for the different content networks
   # and their content types.
@@ -440,7 +440,7 @@ procSuite "Portal Wire Protocol Tests":
       node3 = initPortalProtocol(rng, PrivateKey.random(rng[]), localAddress(20304))
 
       content = @[byte 1, 2]
-      contentList = List[byte, 2048].init(content)
+      contentList = ContentKeyByteList.init(content)
       contentId = readUintBE[256](sha256.digest(content).data)
 
     # Store the content on node3

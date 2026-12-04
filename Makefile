@@ -71,6 +71,7 @@ endif
 	nimbus_verified_proxy_go_test \
 	nimbus_verified_proxy_wasm \
 	nimbus_verified_proxy_wasm_debug \
+	nimbus_verified_proxy_wasm_test \
 	external_sync \
 	test \
 	test-reproducibility \
@@ -86,21 +87,32 @@ endif
 	dist \
 	eest \
 	eest_engine \
+	eest_engine_build \
 	eest_engine_test \
 	eest_blockchain \
+	eest_blockchain_build \
 	eest_blockchain_test \
+	eest_stateless_execution_build \
 	eest_stateless_execution_test \
+	eest_txpool \
+	eest_txpool_build \
 	eest_txpool_test \
+	eest_full_build \
 	eest_full_test \
+	eest_tool_build \
 	eest_tool_test \
-	eest_benchmark \
+	eest_benchmark_fixtures \
+	eest_benchmark_build \
 	eest_benchmark_test \
-	eest_zkevm_benchmark \
+	eest_zkevm_benchmark_fixtures \
+	eest_zkevm_benchmark_build \
 	eest_zkevm_benchmark_test \
 	t8n \
 	t8n_test \
 	evmstate \
 	evmstate_test \
+	test_runner \
+	test_runner_test \
 	stateless_guest_baremetal \
 	stateless_guest_native \
 	stateless_execution_test
@@ -110,18 +122,13 @@ ifeq ($(NIM_PARAMS),)
 # selectively download nimbus-eth2 submodules because we don't need all of it's modules
 # also hoodi already exceeds github LFS quota
 
-GIT_SUBMODULE_CONFIG := -c lfs.fetchexclude=/public-keys/all.txt,/metadata/genesis.ssz,parsedConsensusGenesis.json
+GIT_SUBMODULE_CONFIG := -c lfs.fetchexclude=/public-keys/all.txt,/metadata/genesis.ssz,parsedConsensusGenesis.json -c submodule.fetchJobs=16
+GIT_ETH2_SUBMODULES := sepolia hoodi gnosis-chain-configs nim-kzg4844 mainnet glamsterdam-devnets
 
-GIT_SUBMODULE_UPDATE := git -c submodule."vendor/nimbus-eth2".update=none submodule update --init --recursive; \
+# TODO this careful setup is destroyed by the update-common target which inits nimbus-eth2 recursively anyway
+GIT_SUBMODULE_UPDATE := git $(GIT_SUBMODULE_CONFIG) -c submodule."vendor/nimbus-eth2".update=none submodule update --init --recursive; \
   git $(GIT_SUBMODULE_CONFIG) submodule update vendor/nimbus-eth2; \
-  cd vendor/nimbus-eth2; \
-  git $(GIT_SUBMODULE_CONFIG) submodule update --init vendor/sepolia; \
-  git $(GIT_SUBMODULE_CONFIG) submodule update --init vendor/hoodi; \
-  git $(GIT_SUBMODULE_CONFIG) submodule update --init vendor/gnosis-chain-configs; \
-  git $(GIT_SUBMODULE_CONFIG) submodule update --init --recursive vendor/nim-kzg4844; \
-  git $(GIT_SUBMODULE_CONFIG) submodule update --init vendor/mainnet; \
-  git $(GIT_SUBMODULE_CONFIG) submodule update --init vendor/glamsterdam-devnets; \
-  cd ../..
+  git $(GIT_SUBMODULE_CONFIG) -C vendor/nimbus-eth2/vendor submodule update --init --recursive $(GIT_ETH2_SUBMODULES)
 
 .DEFAULT:
 	+@ echo -e "Git submodules not found. Running '$(GIT_SUBMODULE_UPDATE)'.\n"; \
@@ -236,10 +243,10 @@ endif
 eest:
 	scripts/eest_ci_cache.sh
 
-eest_benchmark:
-	scripts/eest_ci_cache.sh benchmark
+eest_benchmark_fixtures:
+	scripts/eest_ci_cache.sh benchmark benchmark_amsterdam
 
-eest_zkevm_benchmark:
+eest_zkevm_benchmark_fixtures:
 	scripts/eest_ci_cache.sh zkevm_benchmark
 
 # builds and runs the nimbus test suite
@@ -346,21 +353,21 @@ portal_bridge: | build deps
 nimbus_verified_proxy: | build deps
 	+ echo -e $(BUILD_MSG) "build/$@" && \
 		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "nimbus_verified_proxy/nimbus_verified_proxy.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
+		$@ "verified_proxy/nimbus_verified_proxy.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
 		echo -e $(BUILD_END_MSG) "build/$@"
 
 nimbus_verified_proxy_test: | build deps
 	+ echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) nimbus_verified_proxy/tests/all_proxy_tests.nim
-		rm nimbus_verified_proxy/tests/all_proxy_tests
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) verified_proxy/tests/all_proxy_tests.nim
+		rm verified_proxy/tests/all_proxy_tests
 
 $(VERIF_PROXY_OUT_PATH)/libverifproxy.a:
 	+ echo -e $(BUILD_MSG) "build/libverifproxy" && \
 		$(ENV_SCRIPT) $(NIMC) c \
 		--out:$@ \
 		$(NIM_PARAMS) \
-		nimbus_verified_proxy/library/verifproxy.nim
-	cp nimbus_verified_proxy/library/verifproxy.h $(VERIF_PROXY_OUT_PATH)/
+		verified_proxy/library/verifproxy.nim
+	cp verified_proxy/library/verifproxy.h $(VERIF_PROXY_OUT_PATH)/
 
 libverifproxy: | build deps
 libverifproxy: $(VERIF_PROXY_OUT_PATH)/libverifproxy.a
@@ -369,11 +376,11 @@ libverifproxy_test: $(VERIF_PROXY_OUT_PATH)/libverifproxy.a
 	+ $(CC) -I$(VERIF_PROXY_OUT_PATH) -L$(VERIF_PROXY_OUT_PATH) \
 		-Wno-incompatible-pointer-types \
 		-o build/$@ \
-		nimbus_verified_proxy/tests/test_api.c \
+		verified_proxy/tests/test_api.c \
 		-lverifproxy $(VERIFPROXY_LDFLAGS)
 	./build/$@
 
-GO_BINDINGS_DIR  := nimbus_verified_proxy/library/bindings/go
+GO_BINDINGS_DIR  := verified_proxy/library/bindings/go
 GO_LIB_DIR       := $(GO_BINDINGS_DIR)/verifproxy/lib
 
 nimbus_verified_proxy_go_test: $(VERIF_PROXY_OUT_PATH)/libverifproxy.a
@@ -381,7 +388,7 @@ nimbus_verified_proxy_go_test: $(VERIF_PROXY_OUT_PATH)/libverifproxy.a
 		mkdir -p "$(GO_LIB_DIR)" && \
 		cp "$(VERIF_PROXY_OUT_PATH)/libverifproxy.a" \
 		   "$(GO_LIB_DIR)/libverifproxy.a" && \
-		cp nimbus_verified_proxy/library/verifproxy.h \
+		cp verified_proxy/library/verifproxy.h \
 		   "$(GO_LIB_DIR)/verifproxy.h" && \
 		cd "$(GO_BINDINGS_DIR)" && \
 		go test ./...
@@ -394,8 +401,8 @@ nimbus_verified_proxy_wasm: | build deps
 		-d:release \
 		-d:disable_libbacktrace \
 		-o:"$(CURDIR)/build/$@/verifproxy_wasm.js" \
-		nimbus_verified_proxy/library/bindings/wasm/verifproxy_wasm.nim
-	cp nimbus_verified_proxy/library/bindings/wasm/verifproxy.js $(CURDIR)/build/$@/
+		verified_proxy/library/bindings/wasm/verifproxy_wasm.nim
+	cp verified_proxy/library/bindings/wasm/verifproxy.js $(CURDIR)/build/$@/
 
 nimbus_verified_proxy_wasm_debug: | build deps
 	@mkdir -p $(CURDIR)/build/$@
@@ -405,8 +412,13 @@ nimbus_verified_proxy_wasm_debug: | build deps
 		-d:debug \
 		-d:disable_libbacktrace \
 		-o:"$(CURDIR)/build/$@/verifproxy_wasm.js" \
-		nimbus_verified_proxy/library/bindings/wasm/verifproxy_wasm.nim
-	cp nimbus_verified_proxy/library/bindings/wasm/verifproxy.js $(CURDIR)/build/$@/
+		verified_proxy/library/bindings/wasm/verifproxy_wasm.nim
+	cp verified_proxy/library/bindings/wasm/verifproxy.js $(CURDIR)/build/$@/
+
+nimbus_verified_proxy_wasm_test: nimbus_verified_proxy_wasm
+	+ echo -e $(BUILD_MSG) "node --test verified_proxy/library/bindings/wasm/tests" && \
+		VERIFPROXY_WASM_DIR="$(CURDIR)/build/nimbus_verified_proxy_wasm" \
+		node --test verified_proxy/library/bindings/wasm/tests/verifproxy.test.js
 
 # Stateless related targets
 
@@ -443,75 +455,58 @@ stateless_execution_test: | build deps
 	$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_log_level=ERROR -o:build/$@ "tests/test_stateless/test_stateless_execution.nim"
 	$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) $(STATELESS_GUEST_FLAGS) -o:build/$@_guest "tests/test_stateless/test_stateless_execution_guest.nim"
 
-# EEST standalone targets - binary to run individual test vector files
-eest_engine: | build deps
+# EEST standalone targets - build the module binary for each category
+eest_engine eest_blockchain eest_txpool: | build deps rocksdb
 	+ echo -e $(BUILD_MSG) "build/$@" && \
 		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
 		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
 		echo -e $(BUILD_END_MSG) "build/$@"
 
-eest_blockchain: | build deps
-	+ echo -e $(BUILD_MSG) "build/$@" && \
+# EEST test binary targets - build the test binary for each category (no fixtures,
+# so the fixture download can run in parallel with the build)
+eest_engine_build eest_blockchain_build eest_txpool_build eest_stateless_execution_build eest_benchmark_build eest_zkevm_benchmark_build: | build deps rocksdb
+	+ echo -e $(BUILD_MSG) "build/$(patsubst %_build,%_test,$@)" && \
 		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+		$(patsubst %_build,%_test,$@) "tests/eest/$(patsubst %_build,%_test,$@).nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
+		echo -e $(BUILD_END_MSG) "build/$(patsubst %_build,%_test,$@)"
 
-# EEST test suite targets - to run the whole test suite for each category
-eest_engine_test: | build deps eest
-	+ echo -e $(BUILD_MSG) "build/$@" && \
+# These two aggregate suites don't follow the "eest_<category>_test.nim" naming
+eest_full_build: | build deps rocksdb
+	+ echo -e $(BUILD_MSG) "build/eest_full_test" && \
 		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+		eest_full_test "tests/eest/all_eest_tests.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL -d:useGcAssert -d:useSysAssert && \
+		echo -e $(BUILD_END_MSG) "build/eest_full_test"
 
-eest_txpool_test: | build deps eest
-	+ echo -e $(BUILD_MSG) "build/$@" && \
+eest_tool_build: | build deps rocksdb
+	+ echo -e $(BUILD_MSG) "build/eest_tool_test" && \
 		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+		eest_tool_test "tests/eest/eest_tool_tests.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
+		echo -e $(BUILD_END_MSG) "build/eest_tool_test"
 
-eest_blockchain_test: | build deps eest
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+# EEST test suite targets - run the built test binary for each category
+eest_engine_test: eest_engine_build | build deps eest
+	build/eest_engine_test
 
-eest_stateless_execution_test: | build deps eest
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+eest_blockchain_test: eest_blockchain_build | build deps eest
+	build/eest_blockchain_test
 
-eest_benchmark_test: | build deps eest_benchmark
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+eest_txpool_test: eest_txpool_build | build deps eest
+	build/eest_txpool_test
 
-eest_zkevm_benchmark_test: | build deps eest_zkevm_benchmark
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+eest_stateless_execution_test: eest_stateless_execution_build | build deps eest
+	build/eest_stateless_execution_test
 
-eest_full_test: | build deps eest
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/all_eest_tests.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+eest_benchmark_test: eest_benchmark_build | build deps eest_benchmark_fixtures
+	build/eest_benchmark_test
 
-eest_tool_test: | build deps eest
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/eest_tool_tests.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
-	build/$@
+eest_zkevm_benchmark_test: eest_zkevm_benchmark_build | build deps eest_zkevm_benchmark_fixtures
+	build/eest_zkevm_benchmark_test
+
+eest_full_test: eest_full_build | build deps eest
+	build/eest_full_test
+
+eest_tool_test: eest_tool_build | build deps eest
+	build/eest_tool_test
 
 # Some tools below don't use `compile_nim_program` since they don't go into the
 # `build` folder - moving them is likely a good idea but requires changing their
@@ -530,6 +525,16 @@ t8n_test: | build deps t8n
 evmstate: | build deps rocksdb
 	echo -e $(BUILD_MSG) "build/$@" && \
 		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) "tools/evmstate/$@.nim"
+
+# builds the EEST blocktest and enginetest runner
+test_runner: | build deps rocksdb
+	echo -e $(BUILD_MSG) "build/$@" && \
+		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) -o:build/$@ "tools/test_runner/$@.nim"
+
+# builds the EEST runner and runs its test suite
+test_runner_test: | build deps test_runner
+	echo -e $(BUILD_MSG) "build/$@" && \
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -o:build/$@ "tools/test_runner/$@.nim"
 
 # builds and runs evm state tool test suite
 evmstate_test: | build deps evmstate

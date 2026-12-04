@@ -15,6 +15,8 @@ import
   json_rpc/rpcserver,
   unittest2
 
+from web3/engine_api import engine_getPayloadV3
+
 import
   eth/common/keys,
   ../execution_api/conversions,
@@ -28,6 +30,7 @@ import
   ../execution_chain/core/tx_pool,
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/beacon/beacon_engine,
+  ../execution_chain/beacon/payload_conv,
   ../execution_chain/beacon/api_handler,
   ../execution_chain/beacon/web3_eth_conv,
   ../execution_api/engine_client,
@@ -123,7 +126,7 @@ proc setupEnv(envFork: HardFork = MergeFork,
 
   let
     com   = setupCom(config, params)
-    chain = ForkedChainRef.init(com, enableQueue = true)
+    chain = ForkedChainRef.init(com)
     txPool = TxPoolRef.new(chain)
 
   let
@@ -154,7 +157,7 @@ proc close(env: TestEnv) =
   waitFor env.client.close()
   waitFor env.server.closeWait()
   waitFor env.beaconEngine.stop()
-  waitFor env.chain.stopProcessingQueue()
+  waitFor env.chain.flushBaseLoop()
 
 proc runBasicCycleTest(env: TestEnv): Result[void, string] =
   let
@@ -184,13 +187,23 @@ proc runBasicCycleTest(env: TestEnv): Result[void, string] =
 
   ok()
 
+proc exchangeCapabilitiesTest(env: TestEnv): Result[void, string] =
+  let
+    none = ? env.client.exchangeCapabilities(@[])
+    one = ? env.client.exchangeCapabilities(@["engine_newPayloadV1"])
+  if "engine_getPayloadV1" notin none:
+    return err("Expect EL methods, got: " & $none)
+  if one != none:
+    return err("Expect the same methods for any CL list, got: " & $one)
+  ok()
+
 proc makeSignedTx(env: TestEnv, nonce: AccountNonce = 0): Transaction =
   # A valid, includable legacy tx from the funded test signer.
   let tx = Transaction(
     txType:   TxLegacy,
     chainId:  env.com.chainId,
     nonce:    nonce,
-    gasPrice: 30_000_000_000.GasInt,
+    gasPrice: 30_000_000_000.u256,
     gasLimit: 70_000.GasInt,
     to:       Opt.some(default(Address)),
     value:    1.u256,
@@ -412,6 +425,102 @@ proc runUnknownPayloadTest(env: TestEnv): Result[void, string] =
 
   ok()
 
+proc runZeroFinalizedHashSyncTest(env: TestEnv): Result[void, string] =
+  var notified = false
+  let hc = HeaderChainRef.init(env.chain)
+  hc.start(proc() = notified = true)
+  defer: hc.destroy()
+
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    update = ForkchoiceState(
+      headBlockHash: header.computeBlockHash
+    )
+    time = getTime().toUnix
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(time + 1),
+      prevRandao:            default(Bytes32),
+      suggestedFeeRecipient: default(Address),
+    )
+    fcuRes = ? client.forkchoiceUpdated(Version.V1, update, Opt.some(attr))
+    bundle = ? client.getPayload(Version.V1, fcuRes.payloadId.get)
+
+  # Block 2 on top of block 1, which is never sent to the EL.
+  var payload = bundle.executionPayload
+  payload.parentHash = payload.blockHash
+  payload.blockNumber = w3Qty(2'u64)
+  payload.blockHash =
+    payload.blockHeader(Opt.none(Hash32), Opt.none(Hash32)).computeBlockHash
+
+  let npRes = ? client.newPayloadV1(payload)
+  if npRes.status != PayloadExecutionStatus.syncing:
+    return err("newPayload should return syncing, got: " & $npRes.status)
+
+  let fcuRes2 = ? client.forkchoiceUpdated(Version.V1, ForkchoiceState(
+    headBlockHash: payload.blockHash
+  ))
+  if fcuRes2.payloadStatus.status != PayloadExecutionStatus.syncing:
+    return err("forkchoiceUpdated should return syncing, got: " &
+      $fcuRes2.payloadStatus.status)
+
+  if not notified:
+    return err("No header chain session was started")
+  if hc.state != collecting:
+    return err("Header chain should be collecting, got: " & $hc.state)
+  if hc.head.number != 2:
+    return err("Header chain head should be block 2, got: " & $hc.head.number)
+
+  ok()
+
+proc hugeBlockNumberSyncTest(env: TestEnv): Result[void, string] =
+  let hc = HeaderChainRef.init(env.chain)
+  hc.start(proc() = discard)
+  defer: hc.destroy()
+
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    fcuRes = ? client.forkchoiceUpdated(Version.V1,
+      ForkchoiceState(headBlockHash: header.computeBlockHash),
+      Opt.some(PayloadAttributes(timestamp: w3Qty(getTime().toUnix + 1))))
+    bundle = ? client.getPayload(Version.V1, fcuRes.payloadId.get)
+
+  # The parent is unknown, so the block number cannot be validated
+  var payload = bundle.executionPayload
+  payload.parentHash = payload.blockHash
+  payload.blockNumber = w3Qty(1'u64 shl 63)
+  payload.blockHash =
+    payload.blockHeader(Opt.none(Hash32), Opt.none(Hash32)).computeBlockHash
+
+  discard ? client.newPayloadV1(payload)
+  let res = ? client.forkchoiceUpdated(Version.V1,
+    ForkchoiceState(headBlockHash: payload.blockHash))
+  if res.payloadStatus.status != PayloadExecutionStatus.syncing:
+    return err("forkchoiceUpdated should return syncing, got: " &
+      $res.payloadStatus.status)
+
+  ok()
+
+proc payloadIdTargetGasLimitTest(env: TestEnv): Result[void, string] =
+  let
+    header = ? env.client.latestHeader()
+    update = ForkchoiceState(headBlockHash: header.computeBlockHash)
+  var attr = PayloadAttributes(
+    timestamp:             w3Qty(getTime().toUnix + 1),
+    withdrawals:           Opt.some(newSeq[WithdrawalV1]()),
+    parentBeaconBlockRoot: Opt.some(default(Hash32)),
+    slotNumber:            Opt.some(w3Qty(1'u64)),
+    targetGasLimit:        Opt.some(w3Qty(60_000_000'u64)),
+  )
+  let first = ? env.client.forkchoiceUpdated(Version.V4, update, Opt.some(attr))
+  attr.targetGasLimit = Opt.some(w3Qty(100_000_000'u64))
+  let second = ? env.client.forkchoiceUpdated(Version.V4, update, Opt.some(attr))
+
+  if first.payloadId == second.payloadId:
+    return err("Expect distinct payloadIds for distinct targetGasLimits")
+  ok()
+
 proc runSiblingHeadPayloadTest(env: TestEnv): Result[void, string] =
   # Regression: when two VALID sibling payloads exist at the same height, the
   # payload built for a forkchoiceUpdated carrying attributes must sit on the
@@ -537,6 +646,37 @@ proc newPayloadV4ParamsTest(env: TestEnv): Result[void, string] =
 
     if res.validationError.isSome:
       return err("validationError should empty")
+
+  ok()
+
+template failsWithUnsupportedFork(call: untyped): bool =
+  try:
+    discard waitFor call
+    false
+  except RpcResponseError as exc:
+    exc.code == engineApiUnsupportedFork
+  except CatchableError:
+    false
+
+proc olderMethodsRejectLaterForkTest(env: TestEnv): Result[void, string] =
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(getTime().toUnix + 1),
+      withdrawals:           Opt.some(newSeq[WithdrawalV1]()),
+      parentBeaconBlockRoot: Opt.some(default(Hash32)),
+    )
+    fcuRes = ? client.forkchoiceUpdated(Version.V3,
+      ForkchoiceState(headBlockHash: header.computeBlockHash), Opt.some(attr))
+    id = fcuRes.payloadId.get
+
+  if not failsWithUnsupportedFork(client.engine_getPayloadV3(id)):
+    return err("getPayloadV3 of a Prague payload should fail with unsupported fork")
+
+  let payload = (? client.getPayload(Version.V4, id)).executionPayload
+  if not failsWithUnsupportedFork(client.engine_newPayloadV2(payload)):
+    return err("newPayloadV2 of a Prague payload should fail with unsupported fork")
 
   ok()
 
@@ -819,6 +959,11 @@ const testList = [
     testProc: runBasicCycleTest
   ),
   TestSpec(
+    name: "exchangeCapabilities returns the EL methods",
+    fork: MergeFork,
+    testProc: exchangeCapabilitiesTest
+  ),
+  TestSpec(
     name: "Payload rebuild for identical FCU",
     fork: MergeFork,
     testProc: runPayloadRebuildTest
@@ -844,6 +989,21 @@ const testList = [
     testProc: runUnknownPayloadTest
   ),
   TestSpec(
+    name: "Zero finalized hash starts sync to a head with a missing parent",
+    fork: MergeFork,
+    testProc: runZeroFinalizedHashSyncTest
+  ),
+  TestSpec(
+    name: "Sync to a head with a block number above int64",
+    fork: MergeFork,
+    testProc: hugeBlockNumberSyncTest
+  ),
+  TestSpec(
+    name: "payloadId depends on targetGasLimit",
+    fork: Amsterdam,
+    testProc: payloadIdTargetGasLimitTest
+  ),
+  TestSpec(
     name: "newPayloadV4",
     fork: Prague,
     testProc: runNewPayloadV4Test
@@ -852,6 +1012,11 @@ const testList = [
     name: "newPayloadV4 params",
     fork: Prague,
     testProc: newPayloadV4ParamsTest
+  ),
+  TestSpec(
+    name: "Older methods reject payloads of a later fork",
+    fork: Prague,
+    testProc: olderMethodsRejectLaterForkTest
   ),
   TestSpec(
     name: "Genesis block hash should canonical",

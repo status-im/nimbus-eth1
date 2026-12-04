@@ -15,7 +15,7 @@ import
   pkg/chronos,
   pkg/unittest2,
   testutils,
-  std/[os, sets, strutils, tempfiles],
+  std/[heapqueue, os, sets, strutils, tempfiles],
   eth/common/blocks_rlp,
   ../execution_chain/common,
   ../execution_chain/conf,
@@ -86,9 +86,9 @@ proc makeBlk(txFrame: CoreDbTxRef, number: BlockNumber, parentBlk: Block): Block
 
   let ledger = LedgerRef.init(txFrame)
   for wd in wds:
-    ledger.addBalance(wd.address, wd.weiAmount)
+    ledger.addBalance(wd.address, wd.weiAmount, checkEmptyAccount = false)
 
-  ledger.persist()
+  ledger.persist(clearEmptyAccounts = false)
 
   let wdRoot = calcWithdrawalsRoot(wds)
   let body = BlockBody(
@@ -186,6 +186,16 @@ proc snapshotRejected(com: CommonRef, chain: ForkedChainRef): bool =
   let fc = ForkedChainRef.init(com)
   fc.deserialize().isErr and fc.hashToBlock.len == 1 and fc.latest == fc.base
 
+func frameInMemory(c: ForkedChainRef, blk: Block): bool =
+  let b = c.hashToBlock.getOrDefault(blk.blockHash)
+  not b.isNil and b.txFrame.hasSnapshot
+
+proc hasFrameBlob(c: ForkedChainRef, blk: Block): bool =
+  c.baseTxFrame.hasKey(txFrameKey(blk.blockHash).toOpenArray)
+
+proc stateRootOf(c: ForkedChainRef, blk: Block): Hash32 =
+  c.txFrame(blk.blockHash).getStateRoot().expect("state root")
+
 func checkFinalizedMarkers(fc: ForkedChainRef, finalizedHash: Hash32): bool =
   let finBlk =
     try:
@@ -252,8 +262,9 @@ template checkVerdictErr(chain, blk, expected) =
 template checkForkChoice(chain, a, b) =
   let bHash = when typeof(b) is Hash32: b
               else: b.blockHash
-  let res = waitFor chain.forkChoice(a.blockHash, bHash)
+  let res = chain.forkChoice(a.blockHash, bHash)
   check res.isOk
+  waitFor chain.flushBaseLoop()
   if res.isErr:
     debugEcho "FORK CHOICE FAIL: ", res.error
     when typeof(b) is Hash32:
@@ -262,7 +273,8 @@ template checkForkChoice(chain, a, b) =
       debugEcho "Block Number: ", a.header.number, ", ", b.header.number
 
 template checkForkChoiceErr(chain, a, b) =
-  let res = waitFor chain.forkChoice(a.blockHash, b.blockHash)
+  let res = chain.forkChoice(a.blockHash, b.blockHash)
+  waitFor chain.flushBaseLoop()
   check res.isErr
   if res.isOk:
     debugEcho "FORK CHOICE SHOULD FAIL"
@@ -354,6 +366,15 @@ suite "ForkedChainRef tests":
     check chain.wdWritten(blk1) == 1
     check chain.wdWritten(blk2) == 2
     check chain.validate info & " (9)"
+
+  test "eagerStateRoot checks the state root of finalized blocks":
+    var badBlk = blk1
+    badBlk.header.stateRoot = blk2.header.stateRoot
+    let
+      eager = ForkedChainRef.init(env.newCom(), eagerStateRoot = true)
+      lazy = ForkedChainRef.init(env.newCom())
+    check (waitFor eager.importBlock(badBlk, finalized = true)).isErr
+    check (waitFor lazy.importBlock(badBlk, finalized = true)).isOk
 
   # --------------------------------------------------------------------------
   # Re-org handling: these exercise the per-block verdicts the devp2p block
@@ -988,12 +1009,10 @@ suite "ForkedChainRef tests":
     check chain.heads.len == 1
     check chain.validate info & " (9)"
 
-  test "newBase move forward, auto mode":
-    const info = "newBase move forward, auto mode"
+  test "forkChoice moves finality back to an earlier block":
+    const info = "finality moves back"
     let com = env.newCom()
-    let chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 2)
-    check (waitFor chain.forkChoice(blk7.blockHash, blk6.blockHash)).isErr
-    check chain.tryUpdatePendingFCU(blk6.blockHash, blk6.header.number)
+    let chain = ForkedChainRef.init(com)
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
     checkImportBlock(chain, blk3)
@@ -1002,12 +1021,37 @@ suite "ForkedChainRef tests":
     checkImportBlock(chain, blk6)
     checkImportBlock(chain, blk7)
 
+    # As `resolveFinHash` does for a finalized hash already in memory
+    check chain.tryUpdatePendingFCU(blk6.blockHash, blk6.header.number)
+    checkForkChoice(chain, blk7, blk6)
+    check chain.finalizedHeader.number == 6'u64
+
+    check chain.tryUpdatePendingFCU(blk1.blockHash, blk1.header.number)
+    checkForkChoice(chain, blk7, blk1)
+    check chain.finalizedHeader.number == 1'u64
     check chain.validate info & " (1)"
 
-    checkHeadHash chain, blk2.blockHash
+  test "newBase move forward, auto mode":
+    const info = "newBase move forward, auto mode"
+    let com = env.newCom()
+    let chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 2)
+    check chain.forkChoice(blk7.blockHash, blk6.blockHash).isErr
+    check chain.tryUpdatePendingFCU(blk6.blockHash, blk6.header.number)
+    checkImportBlock(chain, blk1)
+    checkImportBlock(chain, blk2)
+    checkImportBlock(chain, blk3)
+    checkImportBlock(chain, blk4)
+    checkImportBlock(chain, blk5)
+    checkImportBlock(chain, blk6)
+    checkImportBlock(chain, blk7)
+    waitFor chain.flushBaseLoop()
+
+    check chain.validate info & " (1)"
+
+    checkHeadHash chain, blk4.blockHash
     check chain.latestHash == blk7.blockHash
 
-    check chain.baseNumber == 2'u64
+    check chain.baseNumber == 4'u64
     check chain.heads.len == 1
     check chain.validate info & " (2)"
 
@@ -1041,7 +1085,7 @@ suite "ForkedChainRef tests":
       baseDistance = 2,
       persistBatchSize = 1,
       dynamicBatchSize = false)
-    check (waitFor chain.forkChoice(blk8.blockHash, blk8.blockHash)).isErr
+    check chain.forkChoice(blk8.blockHash, blk8.blockHash).isErr
     check chain.tryUpdatePendingFCU(blk8.blockHash, blk8.header.number)
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
@@ -1054,13 +1098,14 @@ suite "ForkedChainRef tests":
     checkImportBlock(chain, blk6)
     checkImportBlock(chain, blk7)
     checkImportBlock(chain, blk8)
+    waitFor chain.flushBaseLoop()
 
     check chain.validate info & " (1)"
 
-    checkHeadHash chain, blk5.blockHash
+    checkHeadHash chain, blk6.blockHash
     check chain.latestHash == blk8.blockHash
 
-    check chain.baseNumber == 5'u64
+    check chain.baseNumber == 6'u64
     check chain.heads.len == 1
     check chain.validate info & " (2)"
 
@@ -1249,7 +1294,7 @@ suite "ForkedChainRef tests":
     # Startup as `basicServices` does it: load the snapshot, then drop it
     let restored = ForkedChainRef.init(com, baseDistance = 0, persistBatchSize = 1)
     require restored.deserialize().isOk
-    check db.invalidateFcSnapshot().isOk
+    check db.invalidateFcSnapshot(keepFrames = true).isOk
     check not db.hasKey(fcStateKey(0).toOpenArray)
     check not db.hasKey(fcStateKey(1).toOpenArray)
 
@@ -1276,23 +1321,41 @@ suite "ForkedChainRef tests":
 
     db.kvt.getKvpFn = proc(key: openArray[byte]): Result[seq[byte], KvtError] =
       err(RdbBeDriverGetError)
-    check db.invalidateFcSnapshot().isErr
+    check db.invalidateFcSnapshot(keepFrames = false).isErr
     # The manifest is gone, the block entries are left for the retry
     check backendGet(fcStateKey(1).toOpenArray).isOk
     db.kvt.getKvpFn = backendGet
 
     db.kvt.delKvpFn = proc(key: openArray[byte]): Result[void, KvtError] =
       err(RdbBeDriverDelError)
-    check db.invalidateFcSnapshot().isErr
+    check db.invalidateFcSnapshot(keepFrames = false).isErr
     check db.get(fcStateKey(1).toOpenArray).isOk
     check chain.serialize(db).isErr
     db.kvt.delKvpFn = backendDel
 
-    check db.invalidateFcSnapshot().isOk
+    check db.invalidateFcSnapshot(keepFrames = false).isOk
     check db.get(fcStateKey(0).toOpenArray).isErr
     check db.get(fcStateKey(1).toOpenArray).isErr
 
-  test "snapshot invalidation deletes the frame blobs of its blocks":
+  test "a loaded snapshot keeps the frame blobs of its blocks":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+      db = chain.baseTxFrame
+    for blk in [blk1, blk2, blk3, B4]:
+      checkImportBlock(chain, blk)
+    check chain.serialize(db).isOk
+
+    let fc = ForkedChainRef.init(com)
+    require fc.deserialize().isOk
+    check db.invalidateFcSnapshot(keepFrames = true).isOk
+    check not db.hasKey(fcStateKey(0).toOpenArray)
+    for blk in [blk1, blk2, blk3, B4]:
+      check db.hasKey(txFrameKey(blk.blockHash).toOpenArray)
+    checkImportBlock(fc, blk4)
+    check fc.stateRootOf(blk3) == blk3.header.stateRoot
+
+  test "a rejected snapshot drops the frame blobs of its blocks":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
@@ -1309,7 +1372,7 @@ suite "ForkedChainRef tests":
 
     # Startup as `basicServices` does it. A block that is never imported
     # again (B4) must not keep its blob
-    check db.invalidateFcSnapshot().isOk
+    check db.invalidateFcSnapshot(keepFrames = false).isOk
     for blk in [blk1, blk2, blk3, B4]:
       check not db.hasKey(txFrameKey(blk.blockHash).toOpenArray)
 
@@ -1331,10 +1394,10 @@ suite "ForkedChainRef tests":
       if key == fcStateKey(3).toOpenArray:
         return err(RdbBeDriverDelError)
       backendDel(key)
-    check db.invalidateFcSnapshot().isErr
+    check db.invalidateFcSnapshot(keepFrames = false).isErr
     db.kvt.delKvpFn = backendDel
 
-    check db.invalidateFcSnapshot().isOk
+    check db.invalidateFcSnapshot(keepFrames = false).isOk
     for i in 0'u64 .. 4'u64:
       check not db.hasKey(fcStateKey(i).toOpenArray)
     for blk in [blk1, blk2, blk3]:
@@ -1351,7 +1414,7 @@ suite "ForkedChainRef tests":
     check chain.serialize(db).isOk
     let backendPut = db.kvt.putKvpFn
     db.kvt.putKvpFn = proc(key, value: openArray[byte]): Result[void, KvtError] =
-      if key.len > 0 and key[0] == byte(ord(DBKeyKind.txFrame)):
+      if key == fcStateKey(2).toOpenArray:
         return err(DataInvalid)
       backendPut(key, value)
     check chain.serialize(db).isErr
@@ -1641,7 +1704,7 @@ suite "ForkedChainRef tests":
     check db.put(hashIndexKey(root, 0), [1'u8]).isOk
     check db.put(fcStateKey(0).toOpenArray, [1'u8]).isOk
     check db.put(fcStateKey(1).toOpenArray, [1'u8]).isOk
-    check db.invalidateFcSnapshot().isOk
+    check db.invalidateFcSnapshot(keepFrames = false).isOk
     check not db.hasKey(fcStateKey(0).toOpenArray)
     check not db.hasKey(fcStateKey(1).toOpenArray)
     check db.hasKey(hashIndexKey(root, 0))
@@ -1652,8 +1715,9 @@ suite "ForkedChainRef tests":
       chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
       checkImportBlock(chain, blk)
-    check (waitFor chain.forkChoice(
-      blk7.blockHash, blk5.blockHash, blk6.blockHash)).isOk
+    check chain.forkChoice(
+      blk7.blockHash, blk5.blockHash, blk6.blockHash).isOk
+    waitFor chain.flushBaseLoop()
     check chain.baseHash == blk4.blockHash
     check chain.fcuHead.hash == blk7.blockHash
     check chain.fcuSafe.hash == blk6.blockHash
@@ -1738,6 +1802,175 @@ suite "ForkedChainRef tests":
 
     vmState.dispose()
 
+  test "only the latest block keeps its frame in memory":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      checkImportBlock(chain, blk)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6]:
+      check not chain.frameInMemory(blk)
+    check chain.frameInMemory(blk7)
+    # A frame drops its diffs at import, the snapshot is all it keeps
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      let tx = chain.hashToBlock[blk.blockHash].txFrame.aTx
+      check tx.sTab.len + tx.kMap.len + tx.accLeaves.len + tx.stoLeaves.len == 0
+
+  test "the state of a block without a frame in memory is rebuilt":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      checkImportBlock(chain, blk)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      check chain.stateRootOf(blk) == blk.header.stateRoot
+
+  test "import on a parent without a frame in memory":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      checkImportBlock(chain, blk)
+    for blk in [B4, B5, B6, B7, Fk7, blk8]:
+      checkImportBlock(chain, blk)
+      check chain.latestHash == blk.blockHash
+      check chain.latestTxFrame.getStateRoot().expect("state root") ==
+        blk.header.stateRoot
+    for blk in [B7, Fk7, blk8]:
+      check chain.frameInMemory(blk)
+    check not chain.frameInMemory(blk7)
+
+  test "base moves over blocks without a frame in memory":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      checkImportBlock(chain, blk)
+    checkForkChoice(chain, blk7, blk5)
+    check chain.baseHash == blk4.blockHash
+    for blk in [blk1, blk2, blk3, blk4]:
+      checkPersisted(chain, blk)
+      check not chain.hasFrameBlob(blk)
+    for blk in [blk5, blk6, blk7]:
+      check chain.hasFrameBlob(blk)
+      check chain.stateRootOf(blk) == blk.header.stateRoot
+    checkImportBlock(chain, blk8)
+
+  test "a restart rebuilds only the latest frame":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    for blk in [blk1, blk2, blk3, blk4, B4, B5]:
+      checkImportBlock(chain, blk)
+    check chain.serialize(chain.baseTxFrame).isOk
+
+    let fc = ForkedChainRef.init(com)
+    check fc.deserialize().isOk
+    check fc.latestHash == B5.blockHash
+    check fc.frameInMemory(B5)
+    for blk in [blk1, blk2, blk3, blk4, B4]:
+      check not fc.frameInMemory(blk)
+      check fc.hasFrameBlob(blk)
+    checkImportBlock(fc, blk5)
+    checkImportBlock(fc, B6)
+    check fc.stateRootOf(blk5) == blk5.header.stateRoot
+
+  test "every fork head keeps its frame in memory":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    for blk in [blk1, blk2, blk3, B4, blk4, B5, blk5, C5, B6, blk6, C6, B7, blk7, C7]:
+      checkImportBlock(chain, blk)
+    check chain.heads.len == 3
+    for blk in [B7, blk7, C7]:
+      check chain.frameInMemory(blk)
+    for blk in [blk1, blk2, blk3, B4, blk4, B5, blk5, C5, B6, blk6, C6]:
+      check not chain.frameInMemory(blk)
+    checkImportBlock(chain, blk8)
+    check chain.frameInMemory(blk8)
+    check not chain.frameInMemory(blk7)
+    for blk in [B7, C7, blk8]:
+      check chain.stateRootOf(blk) == blk.header.stateRoot
+
+  test "a state read on a block without a snapshot counts against the limit":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    com.db.mpt.maxSnapshots = 3
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7, B4]:
+      checkImportBlock(chain, blk)
+    check com.db.mpt.snapshots.len == 2
+    check chain.stateRootOf(blk5) == blk5.header.stateRoot
+    check com.db.mpt.snapshots.len == 3
+    for blk in [blk3, blk2]:
+      check chain.stateRootOf(blk) == blk.header.stateRoot
+      check com.db.mpt.snapshots.len == 3
+    # A head whose snapshot was evicted replays when it is extended
+    for blk in [B5, blk8]:
+      checkImportBlock(chain, blk)
+      check chain.stateRootOf(blk) == blk.header.stateRoot
+
+  test "a state read loads the snapshot into the block's own frame":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      checkImportBlock(chain, blk)
+    check not chain.frameInMemory(blk6)
+    let frame = chain.txFrame(blk6.blockHash)
+    check frame.getStateRoot().expect("state root") == blk6.header.stateRoot
+    check chain.frameInMemory(blk6)
+    # The next read finds it there, nothing is replayed
+    check chain.txFrame(blk6.blockHash) == frame
+    checkImportBlock(chain, Fk7)
+    check chain.stateRootOf(Fk7) == Fk7.header.stateRoot
+
+  test "a new latest without a snapshot gets its state on first use":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
+      checkImportBlock(chain, blk)
+    check chain.setHead(blk4.blockHash).isOk
+    check chain.latestHash == blk4.blockHash
+    check not chain.frameInMemory(blk4)
+    check chain.stateRootOf(blk4) == blk4.header.stateRoot
+    check chain.frameInMemory(blk4)
+    checkImportBlock(chain, blk5)
+    check chain.stateRootOf(blk5) == blk5.header.stateRoot
+
+  test "pruned fork heads free their snapshots":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    com.db.mpt.maxSnapshots = 3
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7, B4, C5]:
+      checkImportBlock(chain, blk)
+    check com.db.mpt.snapshots.len == 3
+    checkForkChoice(chain, blk7, blk5)
+    check chain.heads.len == 1
+    check com.db.mpt.snapshots.len == 1
+    for blk in [Fk7, F8]:
+      checkImportBlock(chain, blk)
+    check com.db.mpt.snapshots.len == 2
+    check chain.frameInMemory(Fk7)
+    check chain.frameInMemory(F8)
+
+  test "base moves under several fork heads":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7, Fk7, F8, blk8]:
+      checkImportBlock(chain, blk)
+    check chain.heads.len == 3
+    checkForkChoice(chain, blk8, blk5)
+    check chain.baseHash == blk5.blockHash
+    for blk in [Fk7, F8, blk8]:
+      check chain.frameInMemory(blk)
+      check chain.stateRootOf(blk) == blk.header.stateRoot
+    checkImportBlock(chain, blk9)
+    check chain.stateRootOf(blk9) == blk9.header.stateRoot
+
 procSuite "ForkedChain mainnet replay":
   # A short mainnet replay test to check that the first few hundred blocks can
   # be imported using a typical importBlock / fcu sequence - this does not
@@ -1748,15 +1981,15 @@ procSuite "ForkedChain mainnet replay":
     let
       era0 = EreDB.new(sourcePath / "replay", "mainnet", 15537394'u64).expect("Ere files present")
       com = CommonRef.new(AristoDbMemory.newCoreDbRef())
-      fc {.used.}= ForkedChainRef.init(com, enableQueue = true)
+      fc {.used.}= ForkedChainRef.init(com)
 
   asyncTest "Replay mainnet era, single FCU":
     var blk: EthBlock
     for i in 1..<fc.baseDistance * 10:
       era0.getEthBlock(i.BlockNumber, blk).expect("block in test database")
-      check (await fc.queueImportBlock(blk)).isOk()
+      check (await fc.importBlock(blk)).isOk()
 
-    check (await fc.queueForkChoice(blk.blockHash, blk.blockHash)).isOk()
+    check fc.forkChoice(blk.blockHash, blk.blockHash).isOk()
 
   asyncTest "Replay mainnet era, multiple FCU":
     # Simulates the typical case where fcu comes after the block
@@ -1767,10 +2000,10 @@ procSuite "ForkedChain mainnet replay":
 
     for i in 1..<fc.baseDistance * 10:
       era0.getEthBlock(i.BlockNumber, blk).expect("block in test database")
-      check (await fc.queueImportBlock(blk)).isOk()
+      check (await fc.importBlock(blk)).isOk()
 
       let hash = blk.blockHash
-      check (await fc.queueForkChoice(hash, blocks[0])).isOk()
+      check fc.forkChoice(hash, blocks[0]).isOk()
       if i mod 32 == 0:
         # in reality, finalized typically lags a bit more than this, but
         # for the purpose of the test, this should be good enough
@@ -1778,7 +2011,7 @@ procSuite "ForkedChain mainnet replay":
         blocks[1] = hash
 
   asyncTest "Replay mainnet era, multiple FCU - stateroot check enabled & custom persist batch size":
-    let fc = ForkedChainRef.init(com, enableQueue = true, eagerStateRoot = true, persistBatchSize = 10)
+    let fc = ForkedChainRef.init(com, eagerStateRoot = true, persistBatchSize = 10)
 
     var blk: EthBlock
     era0.getEthBlock(0.BlockNumber, blk).expect("block in test database")
@@ -1787,10 +2020,10 @@ procSuite "ForkedChain mainnet replay":
 
     for i in 1..<fc.baseDistance * 2:
       era0.getEthBlock(i.BlockNumber, blk).expect("block in test database")
-      check (await fc.queueImportBlock(blk)).isOk()
+      check (await fc.importBlock(blk)).isOk()
 
       let hash = blk.blockHash
-      check (await fc.queueForkChoice(hash, blocks[0])).isOk()
+      check fc.forkChoice(hash, blocks[0]).isOk()
       if i mod 32 == 0:
         # in reality, finalized typically lags a bit more than this, but
         # for the purpose of the test, this should be good enough
@@ -1810,11 +2043,11 @@ procSuite "ForkedChain mainnet replay":
     era0.getEthBlock(2.BlockNumber, blk2).expect("block in test database")
     era0.getEthBlock(3.BlockNumber, blk3).expect("block in test database")
 
-    check (await fc.queueImportBlock(blk1)).isOk()
+    check (await fc.importBlock(blk1)).isOk()
     for i in 1..10:
-      check (await fc.queueImportBlock(invalidBlk)).isErr()
-    check (await fc.queueImportBlock(blk2)).isOk()
-    check (await fc.queueImportBlock(blk3)).isOk()
+      check (await fc.importBlock(invalidBlk)).isErr()
+    check (await fc.importBlock(blk2)).isOk()
+    check (await fc.importBlock(blk3)).isOk()
 
   asyncTest "Concurrent block imports - stateroot check enabled":
     let fc = ForkedChainRef.init(com, eagerStateRoot = true)

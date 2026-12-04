@@ -127,7 +127,7 @@ func makeTx(
     txType  : TxLegacy,
     chainId : env.chainId,
     nonce   : AccountNonce(env.nonce),
-    gasPrice: gasPrice,
+    gasPrice: gasPrice.u256,
     gasLimit: gasLimit,
     to      : Opt.some(recipient),
     value   : amount,
@@ -160,7 +160,7 @@ proc modBalance(ledger: LedgerRef, address: Address) =
   ## This function is crucial for profucing the crash. If must
   ## modify the balance so that the database gets written.
   # ledger.blindBalanceSetter(address)
-  ledger.addBalance(address, 1.u256)
+  ledger.addBalance(address, 1.u256, checkEmptyAccount = false)
 
 
 proc runTrial2ok(env: TestEnv, ledger: LedgerRef; inx: int) =
@@ -177,7 +177,7 @@ proc runTrial2ok(env: TestEnv, ledger: LedgerRef; inx: int) =
     ledger.modBalance(eAddr)
     ledger.commit(savePoint)
 
-  ledger.persist()
+  ledger.persist(clearEmptyAccounts = false)
 
 
 proc runTrial3(env: TestEnv, ledger: LedgerRef; inx: int; rollback: bool) =
@@ -188,7 +188,7 @@ proc runTrial3(env: TestEnv, ledger: LedgerRef; inx: int; rollback: bool) =
     let savePoint = ledger.beginSavePoint
     ledger.modBalance(eAddr)
     ledger.commit(savePoint)
-    ledger.persist()
+    ledger.persist(clearEmptyAccounts = false)
 
   block body2:
     let savePoint = ledger.beginSavePoint
@@ -199,13 +199,13 @@ proc runTrial3(env: TestEnv, ledger: LedgerRef; inx: int; rollback: bool) =
       break body2
 
     ledger.commit(savePoint)
-    ledger.persist()
+    ledger.persist(clearEmptyAccounts = false)
 
   block:
     let savePoint = ledger.beginSavePoint
     ledger.modBalance(eAddr)
     ledger.commit(savePoint)
-    ledger.persist()
+    ledger.persist(clearEmptyAccounts = false)
 
 
 proc runTrial3Survive(env: TestEnv, ledger: LedgerRef; inx: int; noisy = false) =
@@ -217,7 +217,7 @@ proc runTrial3Survive(env: TestEnv, ledger: LedgerRef; inx: int; noisy = false) 
       let savePoint = ledger.beginSavePoint
       ledger.modBalance(eAddr)
       ledger.commit(savePoint)
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
 
     block:
       let savePoint = ledger.beginSavePoint
@@ -230,9 +230,9 @@ proc runTrial3Survive(env: TestEnv, ledger: LedgerRef; inx: int; noisy = false) 
       ledger.modBalance(eAddr)
       ledger.commit(savePoint)
 
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
 
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
 
 proc runTrial4(env: TestEnv, ledger: LedgerRef; inx: int; rollback: bool) =
   ## Like `runTrial3()` but with four blocks and extra db transaction frames.
@@ -243,13 +243,13 @@ proc runTrial4(env: TestEnv, ledger: LedgerRef; inx: int; rollback: bool) =
       let savePoint = ledger.beginSavePoint
       ledger.modBalance(eAddr)
       ledger.commit(savePoint)
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
 
     block:
       let savePoint = ledger.beginSavePoint
       ledger.modBalance(eAddr)
       ledger.commit(savePoint)
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
 
     block body3:
       let savePoint = ledger.beginSavePoint
@@ -260,14 +260,14 @@ proc runTrial4(env: TestEnv, ledger: LedgerRef; inx: int; rollback: bool) =
         break body3
 
       ledger.commit(savePoint)
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
 
   block:
     block:
       let savePoint = ledger.beginSavePoint
       ledger.modBalance(eAddr)
       ledger.commit(savePoint)
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
 
 # ------------------------------------------------------------------------------
 # Test Runner
@@ -432,65 +432,32 @@ proc runLedgerBasicOperationsTests() =
       ledger.commit(outer)
       check ledger.peekCode(codeHash).isNone
 
-    test "accountExists and isAccountAlive":
+    test "accountExists and isAccountEmpty":
       check ledger.accountExists(address) == false
-      check ledger.isAccountAlive(address) == false
+      check ledger.isAccountEmpty(address) == true
 
       ledger.setBalance(address, 1000.u256)
 
       check ledger.accountExists(address) == true
-      check ledger.isAccountAlive(address) == true
+      check ledger.isAccountEmpty(address) == false
 
       ledger.setBalance(address, 0.u256)
       ledger.setNonce(address, 1)
-      check ledger.isAccountAlive(address) == true
+      check ledger.isAccountEmpty(address) == false
 
       ledger.setCode(address, code)
       ledger.setNonce(address, 0)
-      check ledger.isAccountAlive(address) == true
+      check ledger.isAccountEmpty(address) == false
 
       ledger.setCode(address, newSeq[byte]())
-      check ledger.isAccountAlive(address) == false
+      check ledger.isAccountEmpty(address) == true
       check ledger.accountExists(address) == true
-
-    test "clone storage":
-      # give access to private fields of AccountRef
-      privateAccess(AccountRef)
-      privateAccess(OriginalValueRef)
-      var x = AccountRef(
-        overlayStorage: Table[UInt256, UInt256](),
-        original: OriginalValueRef(
-          storage: Table[UInt256, UInt256]()
-        )
-      )
-
-      x.overlayStorage[10.u256] = 11.u256
-      x.overlayStorage[11.u256] = 12.u256
-
-      x.original.storage[10.u256] = 11.u256
-      x.original.storage[11.u256] = 12.u256
-
-      var y = x.clone(cloneStorage = true)
-      y.overlayStorage[12.u256] = 13.u256
-      y.original.storage[12.u256] = 13.u256
-
-      check 12.u256 notin x.overlayStorage
-      check 12.u256 in y.overlayStorage
-
-      check x.overlayStorage.len == 2
-      check y.overlayStorage.len == 3
-
-      check 12.u256 in x.original.storage
-      check 12.u256 in y.original.storage
-
-      check x.original.storage.len == 3
-      check y.original.storage.len == 3
 
     test "Ledger various operations":
       var ledger = LedgerRef.init(memDB.baseTxFrame())
       var addr1 = initAddr(1)
 
-      check ledger.isAccountAlive(addr1) == false
+      check ledger.isAccountEmpty(addr1) == true
       check ledger.accountExists(addr1) == false
       check ledger.contractCollision(addr1) == false
 
@@ -498,7 +465,7 @@ proc runLedgerBasicOperationsTests() =
       check ledger.getBalance(addr1) == 1000.u256
       ledger.subBalance(addr1, 100.u256)
       check ledger.getBalance(addr1) == 900.u256
-      ledger.addBalance(addr1, 200.u256)
+      ledger.addBalance(addr1, 200.u256, checkEmptyAccount = false)
       check ledger.getBalance(addr1) == 1100.u256
 
       ledger.setNonce(addr1, 1)
@@ -516,7 +483,7 @@ proc runLedgerBasicOperationsTests() =
       check ledger.contractCollision(addr1) == true
       check ledger.getCodeSize(addr1) == code.len
 
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
       stateRoot = ledger.getStateRoot()
 
       var db = LedgerRef.init(memDB.baseTxFrame())
@@ -530,7 +497,7 @@ proc runLedgerBasicOperationsTests() =
       var ac2 = LedgerRef.init(memDB.baseTxFrame())
       var addr2 = initAddr(2)
 
-      check ac2.getCodeHash(addr2) == emptyAcc.codeHash
+      check ac2.getCodeHash(addr2) == default(Hash32) # All-zeroes for non-existant account
       check ac2.getBalance(addr2) == emptyAcc.balance
       check ac2.getNonce(addr2) == emptyAcc.nonce
       check ac2.getCode(addr2) == []
@@ -539,9 +506,9 @@ proc runLedgerBasicOperationsTests() =
       check ac2.getStorage(addr2, 1.u256) == 0.u256
       check ac2.contractCollision(addr2) == false
       check ac2.accountExists(addr2) == false
-      check ac2.isAccountAlive(addr2) == false
+      check ac2.isAccountEmpty(addr2) == true
 
-      ac2.persist()
+      ac2.persist(clearEmptyAccounts = false)
       # readonly operations should not modify
       # state trie at all
       check ac2.getStateRoot() == stateRoot
@@ -550,12 +517,46 @@ proc runLedgerBasicOperationsTests() =
       var ledger = LedgerRef.init(memDB.baseTxFrame())
       var addr2 = initAddr(2)
       ledger.setCode(addr2, code)
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
       check ledger.getCode(addr2) == code
-      let
-        key = contractHashKey(keccak256(code))
-        val = memDB.baseTxFrame().get(key.toOpenArray).valueOr: EmptyBlob
+      let val = memDB.baseTxFrame().getCodeByHash(keccak256(code)).valueOr: EmptyBlob
       check val == code
+
+    test "Stateless: code written earlier in the block serves reads by hash":
+      let
+        bob = initAddr(2)
+        alice = initAddr(3)
+      block:
+        # Pre-state: bob holds code that is not in the database, as when a
+        # witness omits it
+        let frame = memDB.baseTxFrame()
+        frame
+          .mergeAccount(
+            bob.computeAccPath, CoreDbAccount(codeHash: keccak256(code)), true
+          )
+          .expect("ok")
+
+      # A rolled back write must not serve the code
+      let reverted = LedgerRef.init(memDB.baseTxFrame(), false, stateless = true)
+      let sp = reverted.beginSavePoint()
+      reverted.setCode(alice, code)
+      reverted.rollback(sp)
+      check:
+        reverted.getCodeSize(bob) == 0
+        reverted.fatalError.isSome
+
+      # A committed write serves it, even when cleared again (never persisted)
+      let ledger = LedgerRef.init(memDB.baseTxFrame(), false, stateless = true)
+      let sp2 = ledger.beginSavePoint()
+      ledger.setCode(alice, code)
+      ledger.setCode(alice, @[])
+      ledger.commit(sp2)
+      ledger.persist(clearEmptyAccounts = false)
+      check:
+        ledger.getCodeSize(bob) == code.len
+        ledger.getCode(bob) == code
+        ledger.getOriginalCode(bob) == code
+        ledger.fatalError.isNone
 
     test "accessList operations":
       proc verifyAddrs(ledger: LedgerRef, addrs: varargs[int]): bool =
@@ -627,6 +628,21 @@ proc runLedgerBasicOperationsTests() =
       check ledger.verifySlots(0xcc, 0x01)
       check ledger.verifySlots(0xdd, 0x04)
 
+    test "ReadOnlyLedger accessList slot check":
+      var ledger = LedgerRef.init(memDB.baseTxFrame())
+      let
+        a = initAddr(0xee)
+        b = initAddr(0xef)
+      ledger.accessList(a)
+      ledger.accessList(b, 1.u256)
+      let ro = ReadOnlyLedger(ledger)
+      # warm address, cold slot
+      check ro.inAccessList(a)
+      check ro.inAccessList(a, 1.u256) == false
+      # warm slot, address itself not in the address set
+      check ro.inAccessList(b) == false
+      check ro.inAccessList(b, 1.u256)
+
     test "ledger contractCollision":
       # use previous hash
       var ledger = LedgerRef.init(memDB.baseTxFrame())
@@ -636,7 +652,7 @@ proc runLedgerBasicOperationsTests() =
       ledger.setStorage(addr2, 1.u256, 1.u256)
       check ledger.contractCollision(addr2) == false
 
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
       check ledger.contractCollision(addr2) == true
 
       let addr3 = initAddr(3)
@@ -648,6 +664,79 @@ proc runLedgerBasicOperationsTests() =
       check ledger.contractCollision(addr4) == false
       ledger.setNonce(addr4, 1)
       check ledger.contractCollision(addr4) == true
+
+    test "clearStorage flag does not leak into the next block":
+      var ledger = LedgerRef.init(memDB.baseTxFrame())
+      let target = initAddr(0x99)
+
+      # Block 1: create the account (NewlyCreated) with a committed storage value.
+      ledger.clearStorage(target) # marks the account NewlyCreated
+      ledger.setStorage(target, 1.u256, 100.u256)
+      ledger.persist(clearEmptyAccounts = false, hold = true)
+      ledger.persist(clearEmptyAccounts = false) # end of block -> persistHeld
+
+      # Block 2: the account is served from the warm cache. A new slot is
+      # written (as by a system call) and the slot committed in block 1 must
+      # still be readable.
+      ledger.setStorage(target, 2.u256, 200.u256)
+      check ledger.getStorage(target, 1.u256) == 100.u256
+      check ledger.getStorage(target, 2.u256) == 200.u256
+      ledger.persist(clearEmptyAccounts = false)
+
+      # A third block: the committed values are stable and the state root is
+      # unaffected by the flag having been consumed.
+      let stateRoot = ledger.getStateRoot()
+      let fresh = LedgerRef.init(memDB.baseTxFrame())
+      check: fresh.getStateRoot() == stateRoot
+      check: ledger.getStorage(target, 1.u256) == 100.u256
+      check: ledger.getStorage(target, 2.u256) == 200.u256
+
+    test "RIPEMD160 touch survives the rollback of a failed call":
+      let frame = memDB.baseTxFrame()
+      var ledger = LedgerRef.init(frame)
+      ledger.touch(RIPEMD_ADDR)
+      ledger.persist(clearEmptyAccounts = false)
+
+      ledger = LedgerRef.init(frame)
+      var sp = ledger.beginSavePoint()
+      ledger.addBalance(RIPEMD_ADDR, 0.u256, checkEmptyAccount = true)
+      ledger.rollback(sp)
+      ledger.persist(clearEmptyAccounts = true)
+      check ledger.accountExists(RIPEMD_ADDR)
+
+      ledger = LedgerRef.init(frame)
+      sp = ledger.beginSavePoint()
+      ledger.addBalance(RIPEMD_ADDR, 0.u256, checkEmptyAccount = true)
+      ledger.ripemdSpecial()
+      ledger.rollback(sp)
+      ledger.persist(clearEmptyAccounts = true)
+      check:
+        not ledger.accountExists(RIPEMD_ADDR)
+        not LedgerRef.init(frame).accountExists(RIPEMD_ADDR)
+
+    test "RIPEMD160 touch does not outlive reinit":
+      let
+        frame = memDB.baseTxFrame()
+        ledger = LedgerRef.init(frame)
+      ledger.touch(RIPEMD_ADDR)
+      ledger.persist(clearEmptyAccounts = false)
+
+      ledger.ripemdSpecial()
+      ledger.reinit(frame.txFrameBegin())
+      ledger.persist(clearEmptyAccounts = true)
+      check ledger.accountExists(RIPEMD_ADDR)
+
+    test "RIPEMD160 touch does not outlive its transaction":
+      let
+        frame = memDB.baseTxFrame()
+        ledger = LedgerRef.init(frame)
+      ledger.touch(RIPEMD_ADDR)
+      ledger.persist(clearEmptyAccounts = false)
+
+      ledger.ripemdSpecial()
+      ledger.persist(clearEmptyAccounts = false)
+      ledger.persist(clearEmptyAccounts = true)
+      check ledger.accountExists(RIPEMD_ADDR)
 
     test "Ledger storage iterator":
       var ledger = LedgerRef.init(memDB.baseTxFrame(), storeSlotHash = true)
@@ -661,15 +750,9 @@ proc runLedgerBasicOperationsTests() =
         keys.add k
         vals.add v
 
-      # before persist, there are storages in cache
-      check keys.len == 2
-      check vals.len == 2
-
-      check 1.u256 in keys
-      check 2.u256 in keys
-
-      # before persist, the values are all original values
-      check vals == @[0.u256, 0.u256]
+      # no cache for new accounts
+      check keys.len == 0
+      check vals.len == 0
 
       keys.reset
       vals.reset
@@ -682,7 +765,7 @@ proc runLedgerBasicOperationsTests() =
       check keys.len == 0
       check vals.len == 0
 
-      ledger.persist()
+      ledger.persist(clearEmptyAccounts = false)
       for k, v in ledger.cachedStorage(addr2):
         keys.add k
         vals.add v
@@ -732,19 +815,31 @@ proc runLedgerBasicOperationsTests() =
         witnessKeys.getOrDefault(key) == false
 
     test "Witness keys - Get code":
-      var
-        ledger = LedgerRef.init(memDB.baseTxFrame(), false, collectWitness = true)
+      let
         addr1 = initAddr(1)
+        addr2 = initAddr(2)
+        addr3 = initAddr(3)
+      block: # Only a read of non-empty pre-state code marks the code touched
+        let pre = LedgerRef.init(memDB.baseTxFrame(), false)
+        pre.setCode(addr1, @[0x00'u8])
+        pre.setCode(addr3, @[0x01'u8])
+        pre.persist(clearEmptyAccounts = false)
 
+      var ledger = LedgerRef.init(memDB.baseTxFrame(), false, collectWitness = true)
+      ledger.setCode(addr3, @[]) # cleared before it is read
       discard ledger.getCode(addr1)
+      discard ledger.getCode(addr2)
+      discard ledger.getCode(addr3)
 
       let
         witnessKeys = ledger.getWitnessKeys()
         key = (addr1, Opt.none(UInt256))
       check:
-        witnessKeys.len() == 1
+        witnessKeys.len() == 3
         witnessKeys.contains(key)
         witnessKeys.getOrDefault(key) == true
+        witnessKeys.getOrDefault((addr2, Opt.none(UInt256))) == false
+        witnessKeys.getOrDefault((addr3, Opt.none(UInt256))) == false
 
     test "Witness keys - Get storage":
       var
@@ -780,12 +875,17 @@ proc runLedgerBasicOperationsTests() =
 
     test "Witness keys - Get account, code and storage":
       var
-        ledger = LedgerRef.init(memDB.baseTxFrame(), false, collectWitness = true)
         addr1 = initAddr(1)
         addr2 = initAddr(2)
         addr3 = initAddr(3)
         slot1 = 1.u256
+      block:
+        let pre = LedgerRef.init(memDB.baseTxFrame(), false)
+        pre.setCode(addr1, @[0x00'u8])
+        pre.setCode(addr2, @[0x01'u8])
+        pre.persist(clearEmptyAccounts = false)
 
+      var ledger = LedgerRef.init(memDB.baseTxFrame(), false, collectWitness = true)
 
       discard ledger.getAccount(addr1)
       discard ledger.getCode(addr2)
@@ -841,10 +941,10 @@ proc runLedgerBasicOperationsTests() =
 
       check ledger.getWitnessKeys().len() == 5
 
-      ledger.persist() # persist should not clear the witness keys by default
+      ledger.persist(clearEmptyAccounts = false) # persist should not clear the witness keys by default
       check ledger.getWitnessKeys().len() == 5
 
-      ledger.persist(clearWitness = true)
+      ledger.persist(clearEmptyAccounts = false, clearWitness = true)
       check ledger.getWitnessKeys().len() == 0
 
     test "Get block hash":
@@ -898,7 +998,7 @@ proc runLedgerBasicOperationsTests() =
 
     for i in 1..iterations:
       ledger.setStorage(address, u256(i), slotValue)
-    ledger.persist()
+    ledger.persist(clearEmptyAccounts = false)
 
     let
       stateRoot = ledger.getStateRoot()

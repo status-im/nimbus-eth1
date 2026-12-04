@@ -18,42 +18,75 @@ import
   std/typetraits,
   eth/common/hashes,
   results,
-  ./aristo_delete/delete_subtree,
-  "."/[aristo_desc, aristo_fetch, aristo_get, aristo_hike, aristo_layers, aristo_serialise]
+  ./[aristo_desc, aristo_fetch, aristo_get, aristo_layers]
 
 # ------------------------------------------------------------------------------
 # Private heplers
 # ------------------------------------------------------------------------------
 
-proc branchStillNeeded(vtx: BranchRef, removed: int8): Result[int8,void] =
+proc branchStillNeeded(vtx: BranchRef, removed: byte): Result[int8, AristoError] =
   ## Returns the nibble if there is only one reference left.
   var nibble = -1'i8
-  for n in 0'i8 .. 15'i8:
+  for n in 0'u8 .. 15'u8:
     if n == removed:
       continue
 
-    if vtx.bVid(uint8 n).isValid:
+    if vtx.bVid(n).isValid:
       if 0 <= nibble:
         return ok(-1)
-      nibble = n
+      nibble = int8 n
   if 0 <= nibble:
     return ok(nibble)
   # Oops, degenerated branch node
-  err()
+  err(DelBranchWithoutRefs)
+
+proc deleteStoTree(
+    db: AristoTxRef, rvid: RootedVertexID, accPath: Hash32, stoPath: NibblesBuf
+): Result[void, AristoError] =
+  ## Implementation of *delete* sub-trie.
+
+  let (vtx, _) = db.getVtxRc(rvid).valueOr:
+    if error == GetVtxNotFound:
+      if db.layersGetKeyOrVoid(rvid).isValid:
+        # Subtrie known only by its hash (e.g. a stateless witness without it).
+        # Drop the hash so that the vid can be reused for a fresh trie.
+        db.layersResVtx(rvid)
+      return ok()
+    return err(error)
+
+  case vtx.vType
+  of Branch:
+    let vtx = BranchRef(vtx)
+    for n, subvid in vtx.pairs():
+      ?db.deleteStoTree((rvid.root, subvid), accPath, stoPath & NibblesBuf.nibble(n))
+  of BoundaryNode:
+    discard # stateless only boundary node has no subvids to recurse into
+  of ExtBranch:
+    let vtx = ExtBranchRef(vtx)
+    for n, subvid in vtx.pairs():
+      ?db.deleteStoTree(
+        (rvid.root, subvid), accPath, stoPath & vtx.pfx & NibblesBuf.nibble(n)
+      )
+  of StoLeaf:
+    let vtx = StoLeafRef(vtx)
+    let leafPath = (stoPath & vtx.pfx).to(Hash32)
+    db.layersPutStoLeaf(mixUp(accPath, leafPath), nil)
+  of AccLeaf:
+    raiseAssert "Removing storage leaves only!"
+  db.layersResVtx(rvid)
+
+  ok()
 
 # ------------------------------------------------------------------------------
-# Private functions
+# Public functions
 # ------------------------------------------------------------------------------
 
-proc deleteImpl(
-    db: AristoTxRef;                   # Database, top layer
-    hike: Hike;                        # Fully expanded path
-      ): Result[VertexRef, AristoError] =
+proc deleteLeaf*(db: AristoTxRef, hike: Hike): Result[VertexRef, AristoError] =
   ## Removes the last node in the hike and returns the updated node in case
   ## a branch collapsed
 
   # Remove leaf entry
-  let lf = hike.legs[^1].wp
+  let lf = hike.legs[^1]
   if lf.vtx.vType notin Leaves:
     return err(DelLeafExpexted)
 
@@ -64,15 +97,14 @@ proc deleteImpl(
     # leaves to update
     return ok(nil)
 
-  if hike.legs[^2].wp.vtx.vType notin Branches:
+  let br = hike.legs[^2]
+  if br.vtx.vType notin Branches:
     return err(DelBranchExpexted)
 
   # Get current `Branch` vertex `br`
   let
-    br = hike.legs[^2].wp
     brVtx = BranchRef(br.vtx)
-    nbl = brVtx.branchStillNeeded(hike.legs[^2].nibble).valueOr:
-      return err(DelBranchWithoutRefs)
+    nbl = ?brVtx.branchStillNeeded(br.nibble)
 
   # Clear keys that include `br` - `br` itself will be replaced below
   db.layersResKeys(hike, skip = 2)
@@ -83,7 +115,7 @@ proc deleteImpl(
 
     # Get child vertex (there must be one after a `Branch` node)
     let
-      vid = brVtx.bVid(uint8 nbl)
+      vid = brVtx.bVid(nbl.byte)
       nxt = db.getVtx (hike.root, vid)
     if not nxt.isValid:
       # In stateless mode the surviving child may be a nil vertex boundary,
@@ -100,10 +132,9 @@ proc deleteImpl(
           NibblesBuf.nibble(nbl.byte)
         else:
           ExtBranchRef(brVtx).pfx & NibblesBuf.nibble(nbl.byte)
-      let newExt = BoundaryNodeRef.init(pfx, childKey)
-      db.layersPutKey(
-        (hike.root, br.vid), newExt,
-        rlpEncodeExt(pfx, childKey).digestTo(HashKey))
+      let newExt = BoundaryNodeRef.init(pfx, childKey, unprovenCollapsep = true)
+      db.layersPutVtx((hike.root, br.vid), newExt)
+      db.unprovenCollapses.add((hike.root, br.vid))
       db.layersResVtx((hike.root, vid))
       return ok(VertexRef(newExt))
 
@@ -130,22 +161,32 @@ proc deleteImpl(
           ExtBranchRef.init(pfx & nxt.pfx, nxt.startVid, nxt.used)
         of BoundaryNode:
           let nxt = BoundaryNodeRef(nxt)
-          BoundaryNodeRef.init(pfx & nxt.pfx, nxt.childKey)
+          if nxt.unprovenCollapse:
+            db.unprovenCollapses.add((hike.root, br.vid))
+          BoundaryNodeRef.init(pfx & nxt.pfx, nxt.childKey, nxt.unprovenCollapse)
 
     # Put the new vertex at the id of the obsolete branch
     db.layersPutVtx((hike.root, br.vid), vtx)
+
+    if db.collectWitness:
+      # The witness needs the pre-state node of the vertex the branch collapsed
+      # onto, unless a later insert in the block restores the branch. Record
+      # where the branch was, and its prefix length, to check that at the end.
+      db.collapsedSiblings.add(((hike.root, vid), br.vid, uint8(brVtx.pfx.len)))
 
     ok(vtx)
   else:
     # Clear the removed leaf from the branch (that still contains other children)
     let brDup = db.layersUpdate((hike.root, br.vid), brVtx)
-    discard brDup.setUsed(uint8 hike.legs[^2].nibble, false)
+    discard brDup.setUsed(br.nibble, false)
 
     ok(nil)
 
-# ------------------------------------------------------------------------------
-# Public functions
-# ------------------------------------------------------------------------------
+proc deleteStoTree*(
+    db: AristoTxRef, root: VertexID, accPath: Hash32
+): Result[void, AristoError] =
+  ## Implementation of *delete* sub-trie.
+  db.deleteStoTree((root, root), accPath, NibblesBuf())
 
 proc deleteAccount*(
     db: AristoTxRef;
@@ -159,170 +200,44 @@ proc deleteAccount*(
     if error == FetchAccInaccessible:
       return ok() # Trying to delete something that doesn't exist is ok
     return err(error)
-  let stoID = AccLeafRef(accHike.legs[^1].wp.vtx).stoID
+  let stoID = AccLeafRef(accHike.legs[^1].vtx).stoID
 
   # Delete storage tree if present
   if stoID.isValid:
-    ?db.delStoTreeImpl(stoID.vid, accPath)
+    ?db.deleteStoTree(stoID.vid, accPath)
 
-  let otherVtx = ?db.deleteImpl(accHike)
+  let otherVtx = ?db.deleteLeaf(accHike)
 
   db.layersPutAccLeaf(accPath, nil)
 
-  if otherVtx.isValid:
-    if otherVtx.vType == AccLeaf:
-      let sibAccPath =
-        Hash32(getBytes(NibblesBuf.fromBytes(accPath.data).replaceSuffix(AccLeafRef(otherVtx).pfx)))
-      db.layersPutAccLeaf(sibAccPath, AccLeafRef(otherVtx))
-      if db.collectWitness:
-        db.collapsedSiblings.add((sibAccPath, Opt.none(Hash32), VertexID(0), VertexID(0)))
-    elif db.collectWitness and otherVtx.vType in Branches:
-      # Branch collapse with non-leaf sibling: the witness must include the
-      # sibling branch node so stateless execution can read it. This builds a
-      # proof path for it: root prefix + extBranch.pfx (rest is arbitrary).
-      let
-        accNibbles = NibblesBuf.fromBytes(accPath.data)
-        # position of branch vid in the nibble path
-        branchDepth =
-          64 - (
-            BranchRef(accHike.legs[^2].wp.vtx).pfx.len + 1 +
-            AccLeafRef(accHike.legs[^1].wp.vtx).pfx.len
-          )
-        sibAccPath = Hash32(
-          getBytes(accNibbles.slice(0, branchDepth) & ExtBranchRef(otherVtx).pfx)
-        )
-      db.collapsedSiblings.add((sibAccPath, Opt.none(Hash32), VertexID(0), VertexID(0)))
+  if otherVtx.isValid and otherVtx.vType == AccLeaf:
+    let sibAccPath = accPath.replaceSuffix(AccLeafRef(otherVtx).pfx)
+    db.layersPutAccLeaf(sibAccPath, AccLeafRef(otherVtx))
 
   ok()
 
-proc deleteSlot*(
-    db: AristoTxRef;
-    accPath: Hash32;
-    stoPath: Hash32;
-      ): Result[void,AristoError] =
-  ## For a given account argument `accPath`, this function deletes the
-  ## argument `stoPath` from the associated storage tree (if any, at all.) If
-  ## the if the argument `stoPath` deleted was the last one on the storage tree,
-  ## account leaf referred to by `accPath` will be updated so that it will
-  ## not refer to a storage tree anymore.
-  ##
+proc getCollapsedSiblings*(db: AristoTxRef): seq[RootedVertexID] =
+  ## Collapsed siblings for witness generation. Persist runs per transaction,
+  ## so a later insert in the block may restore a collapsed branch. The spec
+  ## applies the block's writes at once and only needs the sibling if the
+  ## final trie still lacks that branch.
+  var res: seq[RootedVertexID]
+  for (sibling, brVid, brPfxLen) in db.collapsedSiblings:
+    let vtx = db.getVtx((sibling.root, brVid))
+    if vtx.isValid and vtx.vType in Branches and vtx.pfx.len == int(brPfxLen):
+      continue # restored by a later insert
+    res.add(sibling)
+  res
 
-  let
-    mixPath = mixUp(accPath, stoPath)
-    stoLeaf = db.cachedStoLeaf(mixPath, stoPath)
-
-  if stoLeaf == Opt.some(nil):
-    return ok() # Trying to delete something that doesn't exist is ok
-
-  var accHike: Hike
-  db.fetchAccountHike(accPath, accHike).isOkOr:
-    if error == FetchAccInaccessible:
-      return ok() # Trying to delete something that doesn't exist is ok
-    return err(error)
-
-  let
-    wpAcc = accHike.legs[^1].wp
-    accVtx = AccLeafRef(wpAcc.vtx)
-    stoID = accVtx.stoID
-
-  if not stoID.isValid:
-    return ok() # Trying to delete something that doesn't exist is ok
-
-  let stoNibbles = NibblesBuf.fromBytes(stoPath.data)
-  var stoHike: Hike
-  stoNibbles.hikeUp(stoID.vid, db, stoLeaf, stoHike).isOkOr:
-    if error[1] in HikeAcceptableStopsNotFound:
-      return ok()
-    return err(error[1])
-
-  # Mark account path Merkle keys for update - the leaf key is not stored so no
-  # need to mark it
-  db.layersResKeys(accHike, skip = 1)
-
-  let otherVtx = ?db.deleteImpl(stoHike)
-  db.layersPutStoLeaf(mixPath, nil)
-
-  var hint = accVtx.stoHint
-  if otherVtx.isValid:
-    if otherVtx.vType == StoLeaf:
-      let
-        sibStoPath = Hash32(getBytes(stoNibbles.replaceSuffix(StoLeafRef(otherVtx).pfx)))
-        leafMixPath = mixUp(accPath, sibStoPath)
-        sibLevel = 64 - StoLeafRef(otherVtx).pfx.len
-      db.layersPutStoLeaf(leafMixPath, StoLeafRef(otherVtx))
-      # Merging is the only other writer of the hint, so without this a
-      # collapsed trie keeps probing the levels the deleted leaves occupied
-      if 0 < hint:
-        hint = min(hint, uint8(min(sibLevel, STATIC_VID_LEVELS) + 1))
-      if db.collectWitness:
-        # Record the collapsed branch vid so we can check after all transactions
-        # whether the collapse was re-expanded by a later insertion.
-        db.collapsedSiblings.add((
-            accPath, Opt.some(sibStoPath),
-            stoID.vid,
-            stoHike.legs[^2].wp.vid))
-    elif db.collectWitness and otherVtx.vType in Branches:
-      # Branch collapse with non-leaf sibling: the witness must include the
-      # sibling branch node so stateless execution can read it. This builds a
-      # proof path for it: root prefix + extBranch.pfx (rest is arbitrary).
-      let
-        branchDepth =
-          64 - (
-            BranchRef(stoHike.legs[^2].wp.vtx).pfx.len + 1 +
-            StoLeafRef(stoHike.legs[^1].wp.vtx).pfx.len
-          )
-        sibStoPath = Hash32(
-          getBytes(stoNibbles.slice(0, branchDepth) & ExtBranchRef(otherVtx).pfx)
-        )
-      db.collapsedSiblings.add((accPath, Opt.some(sibStoPath), VertexID(0), VertexID(0)))
-
-  # If there was only one item (that got deleted), update the account as well
-  if stoHike.legs.len == 1:
-    # De-register the deleted storage tree from the account record
-    let leaf = db.layersUpdate((accHike.root, wpAcc.vid), accVtx) # Dup on modify
-    leaf.stoID.isValid = false
-    leaf.stoHint = 0
-    db.layersPutAccLeaf(accPath, leaf)
-  elif hint != accVtx.stoHint:
-    let leaf = db.layersUpdate((accHike.root, wpAcc.vid), accVtx) # Dup on modify
-    leaf.stoHint = hint
-    db.layersPutAccLeaf(accPath, leaf)
-
-  ok()
-
-proc clearStorage*(
-    db: AristoTxRef;                   # Database, top layer
-    accPath: Hash32;                   # Implies storage data tree
-      ): Result[void,AristoError] =
-  ## Variant of `deleteSlot()` for purging the whole storage tree
-  ## associated to the account argument `accPath`.
-  ##
-  var accHike: Hike
-  db.fetchAccountHike(accPath, accHike).isOkOr:
-    if error == FetchAccInaccessible:
-      return ok() # Trying to delete something that doesn't exist is ok
-    return err(error)
-
-  let
-    wpAcc = accHike.legs[^1].wp
-    accVtx = AccLeafRef(wpAcc.vtx)
-    stoID = accVtx.stoID
-
-  if not stoID.isValid:
-    return ok() # Trying to delete something that doesn't exist is ok
-
-  # Mark account path Merkle keys for update, except for the vtx we update below
-  db.layersResKeys(accHike, skip = 1)
-
-  ?db.delStoTreeImpl(stoID.vid, accPath)
-
-  # De-register the deleted storage tree from the accounts record
-  let leaf = db.layersUpdate((accHike.root, wpAcc.vid), accVtx) # Dup on modify
-  leaf.stoID.isValid = false
-  leaf.stoHint = 0
-  db.layersPutAccLeaf(accPath, leaf)
-
-  ok()
+proc hasUnprovenCollapse*(db: AristoTxRef): bool =
+  ## Stateless only: true if a branch that collapsed onto a child absent from
+  ## the witness is still collapsed. The witness then lacks that child.
+  for rvid in db.unprovenCollapses:
+    let vtx = db.getVtx(rvid)
+    if vtx.isValid and vtx.vType == BoundaryNode and
+        BoundaryNodeRef(vtx).unprovenCollapse:
+      return true
+  false
 
 # ------------------------------------------------------------------------------
 # End

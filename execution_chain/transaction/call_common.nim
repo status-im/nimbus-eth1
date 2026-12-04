@@ -12,18 +12,17 @@ import
   eth/common/eth_types, stint,
   results,
   chronicles,
-  stew/assign2,
   ../evm/[types, state],
   ../evm/[message, precompiles, internals, interpreter_dispatch, evm_errors],
   ../evm/interpreter/op_handlers/oph_helpers,
+  ../evm/computation,
   ../db/ledger,
   ../common/evmforks,
   ../core/eip4844,
   ../core/eip8037,
    ./eoa_delegation,
-   ./call_types
-
-import ../evm/computation
+   ./call_types,
+   ./frame_processing
 
 export
   call_types
@@ -68,7 +67,7 @@ proc setupComputation(params: CallParams, keepStack: bool, vmState: BaseVMState,
               msg.currentTarget = generateContractAddress(vmState, params.sender)
               CodeBytesRef.initCopy(params.tx.payload)
             else:
-              assign(msg.data, params.tx.payload)
+              msg.borrowData(params.tx.payload)
               getRecipientCode(vmState, msg)
 
     if MsgFlags.Delegated in msg.flags:
@@ -94,9 +93,13 @@ proc setupEVM(params: CallParams, keepStack: bool): Computation =
     tx               : params.tx,
   )
 
+  # non Frame Transaction should not use frame related features
+  vmState.disableFrame()
+
   # reset global refundCounter counter each time
   # EVM called for a new transaction
   vmState.refundCounter = 0
+  vmState.transientStorage.dispose()
 
   let
     # Prevent underflow which can occur when gasLimit is less than intrinsicGas.
@@ -159,8 +162,8 @@ proc prepareToRunComputation(params: CallParams) =
       ledger.incNonce(params.sender)
 
     # Charge for gas.
-    var gasFee = tx.gasLimit.u256 * params.effectiveGasPrice.u256
-    if fork >= Cancun:
+    var gasFee = tx.gasLimit.u256 * params.effectiveGasPrice
+    if fork >= Cancun and tx.versionedHashes.len > 0:
       # EIP-4844
       gasFee += blobGasFee(tx.versionedHashes.len,
         vmState.blockCtx.excessBlobGas, vmState.com, fork)
@@ -202,11 +205,11 @@ proc calculateAndPossiblyRefundGas(c: Computation, params: CallParams): GasUsed 
   # Refund for unused gas.
   let txGasLeft = tx.gasLimit - txGasUsed
   if txGasLeft > 0:
-    let gasRefundAmount = txGasLeft.u256 * params.effectiveGasPrice.u256
+    let gasRefundAmount = txGasLeft.u256 * params.effectiveGasPrice
     if vmState.balTrackerEnabled:
       vmState.balTracker.trackAddBalanceChange(params.sender, gasRefundAmount)
     vmState.mutateLedger:
-      ledger.addBalance(params.sender, gasRefundAmount, checkEmptyAccount = fork < FkParis)
+      ledger.addBalance(params.sender, gasRefundAmount, fork.checkEmptyAccount())
 
   GasUsed(
     evmGasUsed: c.msg.gas - txGasLeft,
@@ -232,21 +235,21 @@ proc finishRunningComputation(
     # Collecting the result can be unnecessarily expensive when (re)-processing
     # transactions
     if c.isError:
-      result.error = c.error.info
+      result.error = move(c.error.info)
       result.status = c.error.status
     result.gasUsed = gasUsed.txGasUsed
-    result.output = system.move(c.output)
+    result.output = move(c.output)
     result.contractAddress = if params.isCreate: c.msg.currentTarget
                              else: default(addresses.Address)
 
     when T is DebugCallResult:
       result.stack = move(c.finalStack)
-      result.memory = move(c.memory)
+      result.memory = move(c.finalMemory)
   elif T is TxResult:
     result.gasUsed = gasUsed.txGasUsed
     result.blockExecutionGasUsed = gasUsed.blockExecutionGasUsed
     result.blockStateGasUsed = gasUsed.blockStateGasUsed
-  elif T is VoidResult:
+  elif T is void:
     discard
   else:
     {.error: "Unknown computation output".}
@@ -264,12 +267,12 @@ proc prepareDispatch(params: CallParams, c: Computation): EvmResultVoid =
     code =
       if params.isCreate:
         if ledger.originalAccountEmpty(c.msg.currentTarget):
-          ? c.gasMeter.chargeStateGas(CREATE_ACCOUNT_STATE_GAS, "prepareDispatch create new account")
+          ? c.chargeStateGas(CREATE_ACCOUNT_STATE_GAS, "prepareDispatch create new account")
         CodeBytesRef.initCopy(tx.payload)
       else:
-        if tx.value.isZero.not and not ledger.isAccountAlive(c.msg.currentTarget):
-          ? c.gasMeter.chargeStateGas(CREATE_ACCOUNT_STATE_GAS, "prepareDispatch call new account")
-        assign(c.msg.data, tx.payload)
+        if tx.value.isZero.not and ledger.isAccountEmpty(c.msg.currentTarget):
+          ? c.chargeStateGas(CREATE_ACCOUNT_STATE_GAS, "prepareDispatch call new account")
+        c.msg.borrowData(tx.payload)
         getRecipientCode(vmState, c.msg)
 
   if MsgFlags.Delegated in c.msg.flags:
@@ -327,25 +330,50 @@ proc preExecComputation(c: Computation, params: CallParams) =
     if not params.topFrameAuthAndDelegation(c):
       return
 
-proc runComputation*(params: CallParams, T: type): T =
-  prepareToRunComputation(params)
-  initialAccessListEIP2929(params)
-
+proc handleFrameTransaction(params: CallParams, T: type): T =
   let
-    c = setupEVM(params, keepStack = T is DebugCallResult)
+    res = processFrameTransaction(params)
 
-  c.preExecComputation(params)
-  if c.isSuccess:
-    c.execCallOrCreate()
+  when T is CallResult|DebugCallResult:
+    if res.isErr:
+      result.error  = res.error
+      result.status = StatusCode.Failure
+    else:
+      result.gasUsed = res.value.gasUsed
+  elif T is TxResult:
+    if res.isOk:
+      result.gasUsed = res.value.gasUsed
+      result.blockExecutionGasUsed = res.value.executionGasUsed
+      result.blockStateGasUsed = res.value.stateGasUsed
+    else:
+      params.vmState.frameCtx.error = res.error
+  elif T is void:
+    discard res
   else:
-    # execCallOrCreate normally disposes the computation, dispose here too
-    # otherwise the EVM stack leaks.
-    c.dispose()
-  # postExecComputation must also run when preExecComputation fails:
-  # it records the outcome in vmState.status, which the receipt reads.
-  # Skipping it leaves the previous transaction's status in place and
-  # a top-frame failure would be receipted as successful, diverging on
-  # receiptsRoot.
-  c.postExecComputation()
+    {.error: "Unknown computation output".}
 
-  finishRunningComputation(c, params, T)
+proc runComputation*(params: CallParams, T: type): T =
+  if params.tx.txType == TxEip8141:
+    handleFrameTransaction(params, T)
+  else:
+    prepareToRunComputation(params)
+    initialAccessListEIP2929(params)
+
+    let
+      c = setupEVM(params, keepStack = T is DebugCallResult)
+
+    c.preExecComputation(params)
+    if c.isSuccess:
+      c.execCallOrCreate()
+    else:
+      # execCallOrCreate normally disposes the computation, dispose here too
+      # otherwise the EVM stack leaks.
+      c.dispose()
+    # postExecComputation must also run when preExecComputation fails:
+    # it records the outcome in vmState.status, which the receipt reads.
+    # Skipping it leaves the previous transaction's status in place and
+    # a top-frame failure would be receipted as successful, diverging on
+    # receiptsRoot.
+    c.postExecComputation()
+
+    finishRunningComputation(c, params, T)

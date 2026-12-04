@@ -32,9 +32,7 @@ import
   ../utils/utils_numeric,
   ./oph_defs,
   ./oph_helpers,
-  chronicles,
   eth/common/addresses,
-  stew/assign2,
   stint
 
 # ------------------------------------------------------------------------------
@@ -210,10 +208,11 @@ proc loadCallCode(c: Computation, flags: set[MsgFlags]): CodeBytesRef =
   ##
   ## Precompiles execute natively and don't need their account, but the spec's
   ## `call()` does `get_account(code_address)` before precompile dispatch, so the
-  ## account access must appear in the witness. Replicate that read only when a
-  ## witness is being collected, keeping normal precompile calls on the fast path.
+  ## account access must appear in the witness, and stateless execution must
+  ## fail when the witness lacks its proof. Replicate that read only in those
+  ## two cases, keeping normal precompile calls on the fast path.
   if MsgFlags.Precompile in flags:
-    if c.vmState.collectWitness:
+    if c.vmState.collectWitness or c.vmState.stateless:
       discard c.vmState.readOnlyLedger.getCode(c.msg.delegateTo)
     return CodeBytesRef(nil)
 
@@ -248,7 +247,7 @@ proc execSubCall(c: Computation; childMsg: Message; code: CodeBytesRef;
       if c.fork >= FkAmsterdam:
         c.gasMeter.returnStateGas(child.gasMeter.stateGasLeft)
         if newAccountCharged:
-          c.gasMeter.creditStateGasRefund(CREATE_ACCOUNT_STATE_GAS)
+          c.creditStateGasRefund(CREATE_ACCOUNT_STATE_GAS)
 
     let actualOutputSize = min(memLen, child.output.len)
     if actualOutputSize > 0:
@@ -295,7 +294,7 @@ proc callOp(cpt: VmCpt): EvmResultVoid =
       # And it also make EVM tracer produce two traces of call or weird result.
       # So we check it here before actually charging state gas and keep the tracer produce single trace of call.
       ? cpt.gasMeter.checkGas(gasCost1, CREATE_ACCOUNT_STATE_GAS)
-      ? cpt.gasMeter.chargeStateGas(CREATE_ACCOUNT_STATE_GAS,
+      ? cpt.chargeStateGas(CREATE_ACCOUNT_STATE_GAS,
         reason = "CALL: State gas new account")
 
   let
@@ -320,13 +319,9 @@ proc callOp(cpt: VmCpt): EvmResultVoid =
   let code = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
-    debug "Computation Failure",
-      reason = "Stack too deep",
-      maximumDepth = MaxCallDepth,
-      depth = cpt.msg.depth
     cpt.gasMeter.returnGas(childGasLimit)
     if newAccountCharged:
-      cpt.gasMeter.creditStateGasRefund(CREATE_ACCOUNT_STATE_GAS)
+      cpt.creditStateGasRefund(CREATE_ACCOUNT_STATE_GAS)
     return ok()
 
   cpt.memory.extend(p.memInPos, p.memInLen)
@@ -336,7 +331,7 @@ proc callOp(cpt: VmCpt): EvmResultVoid =
   if senderBalance < p.value:
     cpt.gasMeter.returnGas(childGasLimit)
     if newAccountCharged:
-      cpt.gasMeter.creditStateGasRefund(CREATE_ACCOUNT_STATE_GAS)
+      cpt.creditStateGasRefund(CREATE_ACCOUNT_STATE_GAS)
     return ok()
 
   # Pass full reservoir to child (no 63/64 rule for state gas)
@@ -353,7 +348,7 @@ proc callOp(cpt: VmCpt): EvmResultVoid =
     codeAddress:       p.codeAddress,
     value:             p.value,
     flags:             p.flags)
-  assign(childMsg.data, cpt.memory.read(p.memInPos, p.memInLen))
+  childMsg.borrowData(cpt.memory.read(p.memInPos, p.memInLen))
   cpt.execSubCall(
     memPos = p.memOutPos,
     memLen = p.memOutLen,
@@ -400,10 +395,6 @@ proc callCodeOp(cpt: VmCpt): EvmResultVoid =
   let code = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
-    debug "Computation Failure",
-      reason = "Stack too deep",
-      maximumDepth = MaxCallDepth,
-      depth = cpt.msg.depth
     cpt.gasMeter.returnGas(childGasLimit)
     return ok()
 
@@ -429,7 +420,7 @@ proc callCodeOp(cpt: VmCpt): EvmResultVoid =
     codeAddress:       p.codeAddress,
     value:             p.value,
     flags:             p.flags)
-  assign(childMsg.data, cpt.memory.read(p.memInPos, p.memInLen))
+  childMsg.borrowData(cpt.memory.read(p.memInPos, p.memInLen))
   cpt.execSubCall(
     memPos = p.memOutPos,
     memLen = p.memOutLen,
@@ -475,10 +466,6 @@ proc delegateCallOp(cpt: VmCpt): EvmResultVoid =
   let code = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
-    debug "Computation Failure",
-      reason = "Stack too deep",
-      maximumDepth = MaxCallDepth,
-      depth = cpt.msg.depth
     cpt.gasMeter.returnGas(childGasLimit)
     return ok()
 
@@ -499,7 +486,7 @@ proc delegateCallOp(cpt: VmCpt): EvmResultVoid =
     codeAddress:       p.codeAddress,
     value:             p.value,
     flags:             p.flags)
-  assign(childMsg.data, cpt.memory.read(p.memInPos, p.memInLen))
+  childMsg.borrowData(cpt.memory.read(p.memInPos, p.memInLen))
   cpt.execSubCall(
     memPos = p.memOutPos,
     memLen = p.memOutLen,
@@ -544,10 +531,6 @@ proc staticCallOp(cpt: VmCpt): EvmResultVoid =
   let code = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
-    debug "Computation Failure",
-      reason = "Stack too deep",
-      maximumDepth = MaxCallDepth,
-      depth = cpt.msg.depth
     cpt.gasMeter.returnGas(childGasLimit)
     return ok()
 
@@ -568,7 +551,7 @@ proc staticCallOp(cpt: VmCpt): EvmResultVoid =
     codeAddress:       p.codeAddress,
     value:             p.value,
     flags:             p.flags)
-  assign(childMsg.data, cpt.memory.read(p.memInPos, p.memInLen))
+  childMsg.borrowData(cpt.memory.read(p.memInPos, p.memInLen))
   cpt.execSubCall(
     memPos = p.memOutPos,
     memLen = p.memOutLen,

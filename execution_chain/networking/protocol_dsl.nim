@@ -28,6 +28,8 @@ export chronicles, p2p_types, protocol_registry
 logScope:
   topics = "p2p rlpx"
 
+const defaultPeerSendTimeout* = 20.seconds
+
 #------------------------------------------------------------------------------
 # Rlpx Private functions
 #------------------------------------------------------------------------------
@@ -44,13 +46,13 @@ template raisePeerDisconnected(r: DisconnectionReason, msg: string) =
   raise e
 
 proc disconnectAndRaise*(
-    peer: Peer, reason: DisconnectionReason, msg: string
+    peer: Peer, reason: DisconnectionReason, msg: string, notifyRemote = false
 ) {.async: (raises: [PeerDisconnected]).} =
   if reason == BreachOfProtocol:
     warn "TODO Raising protocol breach",
       remote = peer.remote, clientId = peer.clientId, msg
   if peer.disconnectPeer.isNil.not:
-    await peer.disconnectPeer(peer, reason)
+    await peer.disconnectPeer(peer, reason, notifyRemote)
     raisePeerDisconnected(reason, msg)
   peer.disconnectPeer = nil
 
@@ -79,7 +81,13 @@ proc sendMsg(
       data = toHex(msg.toOpenArray(0, min(255, msg.high))),
       payload = toHex(payload.toOpenArray(0, min(255, payload.high)))
 
-    await peer.transport.sendMsg(msg)
+    await peer.transport.sendMsg(msg).wait(peer.network.peerSendTimeout)
+  except AsyncTimeoutError:
+    peer.transport.close()
+    when sendDisconnect:
+      await peer.disconnectAndRaise(TcpError, "Message send timed out")
+    else:
+      raisePeerDisconnected(TcpError, "Message send timed out")
   except TransportError as exc:
     when sendDisconnect:
       await peer.disconnectAndRaise(TcpError, exc.msg)

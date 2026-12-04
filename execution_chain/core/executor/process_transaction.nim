@@ -32,10 +32,13 @@ export results, call_types
 # ------------------------------------------------------------------------------
 # Private functions
 # ------------------------------------------------------------------------------
+func isError(res: TxResult): bool =
+  res.gasUsed == 0 and
+    res.blockExecutionGasUsed == 0 and
+    res.blockStateGasUsed == 0
 
-proc commitOrRollbackDependingOnGasUsed(
+proc processGasUsed(
     vmState: BaseVMState;
-    savePoint: LedgerSpRef;
     tx: Transaction;
     callResult: var TxResult;
       ): Result[void, string] =
@@ -43,6 +46,9 @@ proc commitOrRollbackDependingOnGasUsed(
   # set in the vmState.blockCtx. Again, the EIP-1559 reference does not mention
   # an early stop. It would rather detect differing values for the  block
   # header `gasUsed` and the `vmState.cumulativeGasUsed` at a later stage.
+  if tx.txType == TxEip8141 and callResult.isError:
+    return err("invalid frame tx: " & vmState.frameCtx.error)
+
   let gasUsed = callResult.gasUsed
 
   # EIP-8037: block validity is max(blockExecutionGas, blockStateGas) <= gasLimit
@@ -51,32 +57,24 @@ proc commitOrRollbackDependingOnGasUsed(
       vmState.blockExecutionGasUsed + callResult.blockExecutionGasUsed,
       vmState.blockStateGasUsed + callResult.blockStateGasUsed)
     if vmState.blockCtx.gasLimit < limit2d:
-      if vmState.balTrackerEnabled:
-        vmState.balTracker.rollbackCallFrame()
-      vmState.ledger.rollback(savePoint)
       return err(&"invalid tx: block gas limit reached (2D). gasLimit={vmState.blockCtx.gasLimit}, executionGas={vmState.blockExecutionGasUsed}+{callResult.blockExecutionGasUsed}, stateGas={vmState.blockStateGasUsed}+{callResult.blockStateGasUsed}")
   else:
     let limit = vmState.cumulativeGasUsed + gasUsed
     if vmState.blockCtx.gasLimit < limit:
-      if vmState.balTrackerEnabled:
-        vmState.balTracker.rollbackCallFrame()
-      vmState.ledger.rollback(savePoint)
       return err(&"invalid tx: block gasLimit reached. gasLimit={vmState.blockCtx.gasLimit}, gasUsed={vmState.cumulativeGasUsed}, addition={gasUsed}")
 
   # Accept transaction and collect mining fee.
   let
     baseFee = vmState.blockCtx.baseFeePerGas
-    priorityFee = min(tx.maxPriorityFeePerGasNorm(), tx.maxFeePerGasNorm() - baseFee)
-    txFee = gasUsed.u256 * priorityFee.u256
+    priorityFee = min(tx.maxPriorityFeePerGasNorm(), tx.maxFeePerGasNorm() - baseFee.u256)
+    txFee = gasUsed.u256 * priorityFee
 
   callResult.txFee = txFee
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddBalanceChange(vmState.coinbase(), txFee)
-    vmState.balTracker.commitCallFrame()
 
-  vmState.ledger.addBalance(vmState.coinbase(), txFee, checkEmptyAccount = vmState.fork < FkParis)
-  vmState.ledger.commit(savePoint)
+  vmState.ledger.addBalance(vmState.coinbase(), txFee, vmState.fork.checkEmptyAccount())
   vmState.cumulativeGasUsed += gasUsed
   vmState.blockExecutionGasUsed += callResult.blockExecutionGasUsed
   vmState.blockStateGasUsed += callResult.blockStateGasUsed
@@ -84,26 +82,57 @@ proc commitOrRollbackDependingOnGasUsed(
 
   ok()
 
+func gasReservation(tx: Transaction, intrinsic: IntrinsicGas): (GasInt, GasInt) =
+  if tx.txType != TxEip8141:
+    let
+      stateReservation = tx.gasLimit
+      executionReservation = min(TX_MAX_GAS_LIMIT.GasInt, stateReservation)
+    (executionReservation, stateReservation)
+  else:
+    # The frames' total gas budget in each dimension. The execution
+    # total becomes the grant the frames draw from; frame transactions
+    # declare their state gas budgets explicitly per frame, so the
+    # reservoir model of the regular flow does not apply and the
+    # reservoir is empty.
+    var
+      executionGasGrant = 0.GasInt
+      stateReservation = 0.GasInt
+
+    for frame in tx.frames:
+      executionGasGrant += frame.gasLimit
+      stateReservation += frame.stateGasLimit
+
+    # Explicit budgets make the block reservations exact per
+    # dimension; the execution reservation carries the calldata floor,
+    # which binds the execution dimension.
+    let
+      executionReservation = max(
+        intrinsic.execution + executionGasGrant,
+        intrinsic.floorDataGas
+      )
+    (executionReservation, stateReservation)
+
 template checkBlockGasCapacity*(
     vmState: BaseVMState;
     tx: Transaction;
     intrinsic: IntrinsicGas;
     fail: untyped) =
-  let txGasLimit = tx.gasLimit
 
   if vmState.fork >= FkAmsterdam:
     let
       executionGasAvailable = vmState.blockCtx.gasLimit - vmState.blockExecutionGasUsed
       stateGasAvailable = vmState.blockCtx.gasLimit - vmState.blockStateGasUsed
-      want = min(TX_MAX_GAS_LIMIT.GasInt, txGasLimit)
+      (executionReservation, stateReservation) = gasReservation(tx, intrinsic)
 
-    if want > executionGasAvailable:
-      fail("execution gas used exceeds limit, want: " & $want & ", available: " & $executionGasAvailable)
+    if executionReservation > executionGasAvailable:
+      fail("execution gas used exceeds limit, want: " & $executionReservation & ", available: " & $executionGasAvailable)
 
-    if txGasLimit > stateGasAvailable:
-      fail("state gas used exceeds limit, want: " & $txGasLimit & ", available: " & $stateGasAvailable)
+    if stateReservation > stateGasAvailable:
+      fail("state gas used exceeds limit, want: " & $stateReservation & ", available: " & $stateGasAvailable)
   else:
-    let gasAvailable = vmState.blockCtx.gasLimit - vmState.cumulativeGasUsed
+    let
+      txGasLimit = tx.gasLimit
+      gasAvailable = vmState.blockCtx.gasLimit - vmState.cumulativeGasUsed
     if txGasLimit > gasAvailable:
       fail("gas used exceeds limit, want: " & $txGasLimit & ", available: " & $gasAvailable)
 
@@ -165,19 +194,29 @@ proc processTransaction*(
     vmState.balTracker.beginCallFrame()
   let savePoint = vmState.ledger.beginSavePoint()
 
-  var callResult = tx.txCallEvm(sender, vmState, intrinsic)
-  vmState.captureTxEnd(tx.gasLimit - callResult.gasUsed)
+  var txResult = tx.txCallEvm(sender, vmState, intrinsic)
+  vmState.captureTxEnd(tx.gasLimit - txResult.gasUsed)
 
   let
-    tmp = commitOrRollbackDependingOnGasUsed(
-      vmState, savePoint, tx, callResult)
+    tmp = processGasUsed(
+      vmState, tx, txResult)
     res = if tmp.isErr:
+      if vmState.balTrackerEnabled:
+        vmState.balTracker.rollbackCallFrame()
+      vmState.ledger.rollback(savePoint)
+
       err(tmp.error)
     else:
-      ok(move(callResult))
+      if vmState.balTrackerEnabled:
+        vmState.balTracker.commitCallFrame()
+      vmState.ledger.commit(savePoint)
+
+      ok(txResult)
 
   if persist:
-    vmState.ledger.persist(clearEmptyAccount = vmState.hardFork >= Spurious)
+    vmState.ledger.persist(
+      vmState.fork.clearEmptyAccounts(), hold = vmState.fork >= FkByzantium
+    )
 
   # Checked after persist so a BLOCKHASH miss, a missing-code lookup (both set
   # during the EVM run) and a partial witness persist failure are all caught here.
@@ -195,7 +234,7 @@ proc prefetchTransaction*(
   validateForInclusion(vmState, tx, sender, true, false, intrinsic)
 
   let savePoint = vmState.ledger.beginSavePoint()
-  tx.txCallEvm(sender, vmState, intrinsic, discardResult = true)
+  tx.txCallEvm(sender, vmState, intrinsic, void)
   vmState.ledger.rollback(savePoint)
 
 proc processBeaconBlockRoot*(vmState: BaseVMState, beaconRoot: Hash32) =

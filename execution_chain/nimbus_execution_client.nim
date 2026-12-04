@@ -22,6 +22,7 @@ import
   ./core/chain/forked_chain/chain_serialize,
   ./db/aristo/aristo_compute,
   ./db/core_db/persistent,
+  ./db/legacy_code_migration,
   ./sync/wire_protocol,
   ./common/genesis,
   ./portal/portal,
@@ -56,19 +57,23 @@ template onException(
 
 proc basicServices(nimbus: NimbusNode, config: ExecutionClientConf, com: CommonRef) =
   # Setup the chain
-  let fc = ForkedChainRef.init(com,
+  let fc = ForkedChainRef.init(
+    com,
     eagerStateRoot = config.eagerStateRootCheck,
     persistBatchSize = config.persistBatchSize,
     dynamicBatchSize = config.dynamicBatchSize,
-    enableQueue = true)
+  )
+  var loaded = false
   if config.deserializeFcState:
+    loaded = true
     fc.deserialize().isOkOr:
       warn "Loading block DAG from database", msg=error
+      loaded = false
   else:
     warn "Skipped loading of block DAG from database", deserializeFcState = config.deserializeFcState
   # The snapshot is stale after the first write, drop it before any. A clean
   # shutdown saves a new one.
-  fc.baseTxFrame.invalidateFcSnapshot().isOkOr:
+  fc.baseTxFrame.invalidateFcSnapshot(keepFrames = loaded).isOkOr:
     fatal "Cannot drop the block DAG snapshot", msg = $error
     quit(QuitFailure)
 
@@ -187,7 +192,8 @@ proc setupP2P(nimbus: NimbusNode, config: ExecutionClientConf, com: CommonRef, p
 
   # Configure beacon syncer.
   nimbus.beaconSyncRef = BeaconSyncRef.init()
-  nimbus.beaconSyncRef.config(nimbus.ethNode, nimbus.fc, config.maxPeers)
+  nimbus.beaconSyncRef.config(
+    nimbus.ethNode, nimbus.fc, config.maxPeers, standBy=config.snapSyncEnabled)
 
   # Optional for pre-setting the sync target (e.g. for debugging)
   if config.beaconSyncTarget.isSome():
@@ -269,6 +275,26 @@ proc setupPruning(
     nimbus.balPruner = BalPrunerRef.init(com)
     nimbus.balPruner.start()
 
+proc verifyEmptyStateDb(db: CoreDbRef, complain: static[string]) =
+    # Note that Genesis might have been stored on the kvt, already. This
+    # happens if snap sync was interrupted and restarted.
+    let
+      txFrame = db.baseTxFrame()
+      baseNum = txFrame.getSavedStateBlockNumber()
+    # A zero state block number is a necessary condition for an empty
+    # state DB. Checking this number before the state root avoids
+    # potentially costly calculation of the state root hash if the state
+    # DB has also other than Genesis accounts.
+    if baseNum != 0:
+      fatal complain, baseNum
+      quit(QuitFailure)
+    let stateRoot = txFrame.getStateRoot().valueOr:
+      fatal "Cannot retrieve state root", error=($$error)
+      quit(QuitFailure)
+    if stateRoot != EMPTY_ROOT_HASH:
+      fatal complain, baseNum, stateRoot
+      quit(QuitFailure)
+
 proc internalRestart(
     config: ExecutionClientConf;
     com: CommonRef;
@@ -276,7 +302,23 @@ proc internalRestart(
     nimbus: NimbusNode;
       ) =
   ## Update database and restart some services after snap sync.
-  let newDbPath = nimbus.snapSyncRef.sharedState().newDbPath
+
+  # Verify that the state DB is still empty
+  com.db.verifyEmptyStateDb(
+    "State DB has changed to non-empty. Cannot proceed. STOP")
+
+  # Import snap data.
+  let
+    txFrame = com.db.baseTxFrame()
+    ctx = nimbus.snapSyncRef.ctx
+    stopOnError = true
+
+  discard com.db.importCoreDb(txFrame, ctx, "Snap Import", stopOnError).valueOr:
+    fatal "CoreDb import failed. STOP"
+    quit(QuitFailure)
+
+  # Remove snap sync cache DB
+  ctx.wipeCacheDb()
 
   # Shut down currently unwanted modules. No async poller must be running.
   QuitFailure.onException("Exception while reconfiguring"):
@@ -287,58 +329,15 @@ proc internalRestart(
     if nimbus.snapWire.isNil.not and not config.snapSyncEnabled:
       waitFor nimbus.snapWire.stop()
 
-    # Reaching here, all of the peers will have gone due to the long time
-    # it takes to import the database.
-    #
-    # Also, the beacon syncer depends on the header cache module which in
-    # turn uses sort of a hard KVT reference not managed by the `CoreDb`.
-    # So it must be released and re-assignd.
     waitFor nimbus.beaconSyncRef.stop()
     nimbus.beaconSyncRef = BeaconSyncRef(nil)
 
-    # Pruning needs to be stopped and restarted on the new upcoming fork.
-    if nimbus.backgroundPruner.isNil.not:
-      waitFor nimbus.backgroundPruner.stop()
-      nimbus.backgroundPruner = BackgroundPrunerRef(nil)
-    if nimbus.balPruner.isNil.not:
-      waitFor nimbus.balPruner.stop()
-      nimbus.balPruner = BalPrunerRef(nil)
-
-  # Update database
-  com.db.close()
-  let
-    params = config.computeNetworkParams()
-    dataDir = config.dataDir(params)
-  dataDir.ecdbDirSwap(newDbPath).isOkOr:
-    fatal "Cannot update database", dataDir, newDbPath, error
-    QuitFailure.onException("Exception while shutting down"):
-      waitFor nimbus.closeWait()
-    quit(QuitFailure)
-
-  # Reassign updated DB. This is managed transparently by the `CoreDb`
-  # wrapper, the sole exception being an unmanaged KVT table for the
-  # header cache. This is handled below (see `beaconSyncRef.refresh()`.)
-  when compileOption("threads"):
-    let
-      taskpool = setupTaskpool(config.numThreads)
-      dbOpts = config.getCoreDbOpts(params, taskpool.numThreads)
-    AristoDbRocks.initCoreDbRef(com.db, config.dataDir(params), dbOpts)
-    com.taskpool = taskpool
-    com.db.mpt.taskpool = taskpool
-  else:
-    dbOpts = config.getCoreDbOpts(params, 0)
-    AristoDbRocks.initCoreDbRef(com.db, config.dataDir(params), dbOpts)
-
-  # Force `com` and other modules to ajustment. History and forks have leapt
-  # forward. So modules must adjust accordingly.
+  # Force `com` and other modules to ajust. History and forks have lept
+  # forward. So modules must update accordingly.
   com.refresh()
-  nimbus.fc.refresh()
-  QuitFailure.onException("Cannot initialise RPC client history"):
-    nimbus.fc.portal = HistoryExpiryRef.init(config, com)
-  nimbus.txPool.refresh()
 
-  # Reinitialise pruning as it depends og the current fork.
-  nimbus.setupPruning(config, com)
+  # Ditto for FC module
+  nimbus.fc.refresh()
 
   # Restart beacon syncer
   nimbus.beaconSyncRef = BeaconSyncRef.init()
@@ -364,19 +363,17 @@ proc init*(nimbus: NimbusNode, config: ExecutionClientConf, com: CommonRef, para
 
   # Not starting any syncer if there is definitely no way to run it. This
   # avoids polling (i.e. waiting for instructions) and some logging.
-  block startSyncer:
-    if not nimbus.beaconSyncRef.isNil:
-      if nimbus.snapSyncRef.isNil:
-        # Run full sync by starting beacon sync now.
-        if nimbus.beaconSyncRef.start():
-          break startSyncer
-      else:
-        # Start snap sync which will use beacon sync in stand-by mode.
-        # When done, the system will resume full beacon sync.
-        if nimbus.snapSyncRef.start(nimbus.beaconSyncRef):
-          break startSyncer
+  if nimbus.beaconSyncRef.isNil:
     nimbus.beaconSyncRef = BeaconSyncRef(nil)
     nimbus.snapSyncRef = SnapSyncRef(nil)
+  else:
+    if not nimbus.beaconSyncRef.start():
+      fatal "Cannot start beacon syncer"
+      quit(QuitFailure)
+    if not nimbus.snapSyncRef.isNil and
+       not nimbus.snapSyncRef.start(nimbus.beaconSyncRef):
+      fatal "Cannot start snap syncer"
+      quit(QuitFailure)
 
   nimbus.setupPruning(config, com)
 
@@ -386,7 +383,10 @@ proc init*(T: type NimbusNode, config: ExecutionClientConf, com: CommonRef, para
   nimbus
 
 proc setupCommonRef*(
-    config: ExecutionClientConf, params: NetworkParams, numThreads: int): (CommonRef, bool) =
+    config: ExecutionClientConf;
+    params: NetworkParams;
+    numThreads: int;
+      ): tuple[com: CommonRef, keyCacheEnabled, emptyStateDb: bool] =
 
   if config.statelessProvider and config.balParallelExecution:
     warn "Stateless provider enabled. Running without BAL parallel execution"
@@ -402,6 +402,20 @@ proc setupCommonRef*(
 
   preventLoadingDataDirForTheWrongNetwork(coreDB, config, params)
 
+  if config.migrateCode:
+    proc running(): bool =
+      not ProcessState.stopIt(notice("Shutting down", reason = it))
+
+    coreDB.migrateLegacyCode(running).isOkOr:
+      warn "Contract code migration failed, legacy code records remain in use", error
+
+  # Must not snap sync on a non-empty state DB.
+  var emptyStateDb = false
+  if config.cmd != NimbusCmd.`import`:
+    if config.snapSyncEnabled:
+      coreDB.verifyEmptyStateDb "Cannot snap sync on a pre-initialised state DB"
+      emptyStateDb = true
+
   let com = CommonRef.new(
     db = coreDB,
     params = params,
@@ -410,10 +424,26 @@ proc setupCommonRef*(
     optimisticStatePrefetch = config.parallelSenderRecovery and
         config.optimisticStatePrefetch and not disableParallelFeatures,
     balStatePrefetch = config.balStatePrefetch and not disableParallelFeatures,
-    balStatePrefetchWorkers = config.balStatePrefetchWorkers,
+    balStatePrefetchWarmWrites = config.balStatePrefetchWarmWrites,
     balParallelExecution = config.balParallelExecution and
         not config.statelessProvider and not disableParallelFeatures,
-    parallelSenderRecovery = config.parallelSenderRecovery and not disableParallelFeatures)
+    parallelSenderRecovery = config.parallelSenderRecovery and not disableParallelFeatures,
+    emptyStateDb = emptyStateDb)
+
+  when compileOption("threads"):
+    if com.balStatePrefetch:
+      let
+        configured = config.balStatePrefetchWorkers
+        threads = min(
+          if configured > 0: configured else: 2 * numThreads,
+          maxBalStatePrefetchWorkers)
+      com.balPrefetchPool =
+        try:
+          DetachedTaskpool.new(threads)
+        except CatchableError as exc:
+          fatal "Cannot start BAL state prefetch taskpool", err = exc.msg
+          quit QuitFailure
+      info "BAL state prefetch taskpool started", threads
 
   if config.extraData.len > 32:
     warn "ExtraData exceeds 32 bytes limit, truncate",
@@ -436,7 +466,7 @@ proc setupCommonRef*(
   com.extraData = config.extraData
   com.maxBlobs = config.maxBlobs
 
-  (com, dbOpts.rdbKeyCacheSize > 0)
+  (com, dbOpts.rdbKeyCacheSize > 0, emptyStateDb)
 
 # ------------------------------------------------------------------------------
 # Public functions, `main()` API
@@ -567,11 +597,15 @@ proc main*(config = makeConfig(), nimbus = NimbusNode(nil)) {.noinline.} =
   when compileOption("threads"):
     let
       taskpool = setupTaskpool(config.numThreads)
-      (com, keyCacheEnabled) = setupCommonRef(config, params, taskpool.numThreads)
+      setupData = setupCommonRef(config, params, taskpool.numThreads)
+      com = setupData.com
+
     com.taskpool = taskpool
     com.db.mpt.taskpool = taskpool
   else:
-    let (com, keyCacheEnabled) = setupCommonRef(config, params, 0)
+    let
+      setupData = setupCommonRef(config, params, 0)
+      com = setupData.com
 
   block checkKeyCache:
     let
@@ -582,12 +616,13 @@ proc main*(config = makeConfig(), nimbus = NimbusNode(nil)) {.noinline.} =
           baseNum, err = error
         quit(QuitFailure)
 
-    if base.stateRoot == EMPTY_ROOT_HASH:
+    if base.stateRoot == EMPTY_ROOT_HASH or
+       setupData.emptyStateDb:
       # Prevent calling computeStateRoot if base have no accounts
       # Usually a genesis block
       break checkKeyCache
 
-    if keyCacheEnabled:
+    if setupData.keyCacheEnabled:
       # Make sure key cache isn't empty
       discard com.db.mpt.txRef.computeStateRoot(skipLayers = true).valueOr:
         fatal "Cannot compute root keys", msg = error

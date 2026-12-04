@@ -26,11 +26,10 @@ import
 logScope:
   topics = "beacon engine"
 
-func validateVersionedHashed(payload: ExecutionPayload,
-                              expected: openArray[Hash32]): bool {.raises: [RlpError].} =
+func validateVersionedHashed(txs: openArray[Transaction],
+                              expected: openArray[Hash32]): bool =
   var versionedHashes: seq[VersionedHash]
-  for x in payload.transactions:
-    let tx = rlp.decode(distinctBase(x), Transaction)
+  for tx in txs:
     versionedHashes.add tx.versionedHashes
 
   if versionedHashes.len != expected.len:
@@ -47,12 +46,16 @@ template validateVersion(com, timestamp, payloadVersion, apiVersion, payload) =
       raise unsupportedFork("newPayloadV5 expect payload timestamp fall within Amsterdam")
 
   elif apiVersion == Version.V4:
-    if not com.isPragueOrLater(timestamp):
-      raise unsupportedFork("newPayloadV4 expect payload timestamp fall within Prague or Osaka")
+    if not com.isPragueOrLater(timestamp) or com.isAmsterdamOrLater(timestamp):
+      raise unsupportedFork("newPayloadV4 expect payload timestamp fall within Prague..Osaka")
 
   elif apiVersion == Version.V3:
-    if not com.isCancunOrLater(timestamp):
+    if not com.isCancunOrLater(timestamp) or com.isPragueOrLater(timestamp):
       raise unsupportedFork("newPayloadV3 expect payload timestamp fall within Cancun")
+
+  elif com.isCancunOrLater(timestamp):
+    raise unsupportedFork("newPayload" & $apiVersion &
+      " expect payload timestamp before Cancun")
 
   if com.isAmsterdamOrLater(timestamp):
     # TODO: probably blockAccessList field should be a seq[byte] instead of Opt[seq[byte]]
@@ -205,7 +208,7 @@ proc newPayload*(ben: BeaconEngineRef,
                  beaconRoot = Opt.none(Hash32),
                  executionRequests = Opt.none(seq[seq[byte]]),
                  withWitness = false):
-                   Future[PayloadStatus] {.async: (raises: [CancelledError, RpcResponseError, RlpError]).} =
+                   Future[PayloadStatus] {.async: (raises: [CancelledError, RpcResponseError]).} =
 
   trace "Engine API request received",
     meth = "newPayload",
@@ -259,7 +262,7 @@ proc newPayload*(ben: BeaconEngineRef,
       raise invalidParams("newPayload" & $apiVersion &
         ": expect blobVersionedHashes but got none")
 
-    if not validateVersionedHashed(payload, versionedHashes.value):
+    if not validateVersionedHashed(blk.transactions, versionedHashes.value):
       return invalidStatus("newPayload" & $apiVersion &
         ": invalid blob versionedHashes")
 
@@ -272,7 +275,7 @@ proc newPayload*(ben: BeaconEngineRef,
   # If we already have the block locally, ignore the entire execution and just
   # return a fake success.
   if chain.haveBlockAndState(blockHash):
-    debug "Ignoring already known beacon payload",
+    debug "Ignoring already known payload",
       number = header.number, hash = blockHash.short
     return
       if withWitness:
@@ -334,23 +337,21 @@ proc newPayload*(ben: BeaconEngineRef,
   trace "Importing block without sethead",
     hash = blockHash, number = header.number
 
-  block:
-    let res = await chain.queueImportBlock(blk, blockAccessList)
-    if res.isErr:
-      warn "Error importing block",
-        number = header.number,
-        hash = blockHash.short,
-        parent = header.parentHash.short,
-        error = res.error.msg
-      ben.setInvalidAncestor(header, blockHash)
-      let
-        txFrame = chain.latestTxFrame()
-        blockHash = latestValidHash(txFrame, parent, ttd)
-      return invalidStatus(blockHash, res.error.msg)
+  (await chain.importBlock(blk, blockAccessList)).isOkOr:
+    warn "Error importing block",
+      number = header.number,
+      hash = blockHash.short,
+      parent = header.parentHash.short,
+      error = error.msg
+    ben.setInvalidAncestor(header, blockHash)
+    let
+      txFrame = chain.latestTxFrame()
+      blockHash = latestValidHash(txFrame, parent, ttd)
+    return invalidStatus(blockHash, error.msg)
 
   ben.txPool.removeNewBlockTxs(blk, Opt.some(blockHash))
 
-  info "New payload received and validated",
+  info "New payload validated",
     number = header.number,
     hash = blockHash.short,
     parent = header.parentHash.short,
@@ -358,8 +359,7 @@ proc newPayload*(ben: BeaconEngineRef,
     gasUsed = header.gasUsed,
     blobGas = header.blobGasUsed.get(0'u64)
 
-  return
-    if withWitness:
-      validStatus(blockHash, ben.collectWitness(blk))
-    else:
-      validStatus(blockHash)
+  if withWitness:
+    validStatus(blockHash, ben.collectWitness(blk))
+  else:
+    validStatus(blockHash)

@@ -19,7 +19,7 @@ import
   ../utils/utils,
   ../transaction,
   ../transaction/call_evm_rpc,
-  ../core/eip4844,
+  ../core/[eip4844, eip7691],
   ../core/chain/forked_chain,
   ../evm/types,
   ../evm/state,
@@ -59,7 +59,7 @@ proc prunedHistory*(): ref RpcResponseError =
 proc calculateMedianGasPrice*(chain: ForkedChainRef): Result[GasInt, string] =
   const minGasPrice = 30_000_000_000.GasInt
   let blk = ?chain.latestBlock
-  var prices = blk.transactions.mapIt(it.gasPrice)
+  var prices = blk.transactions.mapIt(it.gasPrice.clampToGasInt)
 
   # TODO: This should properly incorporate the base fee in the block data,
   # and recommend a gas fee that likely gets the block to confirm.
@@ -73,7 +73,7 @@ proc calculateMedianGasPrice*(chain: ForkedChainRef): Result[GasInt, string] =
 proc calculateMedianMaxPriorityFeePerGas*(chain: ForkedChainRef): Result[GasInt, string] =
   let blk = ?chain.latestBlock
   var prices = blk.transactions
-    .mapIt(it.effectiveGasTip(blk.header.baseFeePerGas))
+    .mapIt(it.effectiveGasTip(blk.header.baseFeePerGas).clampToGasInt)
     .filterIt(it > 0.GasInt)
 
   ok(median(prices))
@@ -93,9 +93,9 @@ proc unsignedTx*(tx: TransactionArgs,
     res.gasLimit = 90000.GasInt
 
   if tx.gasPrice.isSome:
-    res.gasPrice = tx.gasPrice.get.GasInt
+    res.gasPrice = tx.gasPrice.get
   else:
-    res.gasPrice = ?calculateMedianGasPrice(chain)
+    res.gasPrice = (?calculateMedianGasPrice(chain)).u256
 
   if tx.value.isSome:
     res.value = tx.value.get
@@ -128,15 +128,15 @@ proc populateTransactionObject*(tx: Transaction,
   if (let sender = tx.recoverSenderCached(); sender.isOk):
     result.`from` = sender[]
   result.gas = Quantity(tx.gasLimit)
-  let baseFee = baseFeePerGas.get(0.u256).truncate(GasInt)
+  let baseFee = baseFeePerGas.get(0.u256)
   result.gasPrice =
     if tx.txType < TxEip1559:
-      Quantity(tx.gasPrice)
+      tx.gasPrice
     elif baseFeePerGas.isNone or tx.maxFeePerGas < baseFee:
       # Pending transactions, and transactions of rejected blocks.
-      Quantity(tx.maxFeePerGas)
+      tx.maxFeePerGas
     else:
-      Quantity(tx.effectiveGasPrice(baseFee))
+      tx.effectiveGasPrice(baseFee.truncate(GasInt))
   result.hash = tx.computeRlpHash
   result.input = tx.payload
   result.nonce = Quantity(tx.nonce)
@@ -157,8 +157,8 @@ proc populateTransactionObject*(tx: Transaction,
       result.chainId = chainId
 
   if tx.txType >= TxEip1559:
-    result.maxFeePerGas = Opt.some Quantity(tx.maxFeePerGas)
-    result.maxPriorityFeePerGas = Opt.some Quantity(tx.maxPriorityFeePerGas)
+    result.maxFeePerGas = Opt.some tx.maxFeePerGas
+    result.maxPriorityFeePerGas = Opt.some tx.maxPriorityFeePerGas
 
   if tx.txType == TxEip4844:
     result.maxFeePerBlobGas = Opt.some(tx.maxFeePerBlobGas)
@@ -166,6 +166,11 @@ proc populateTransactionObject*(tx: Transaction,
 
   if tx.txType == TxEip7702:
     result.authorizationList = Opt.some(tx.authorizationList)
+
+  if tx.txType == TxEip8141:
+    result.frames = Opt.some(tx.frames)
+    result.signatures = Opt.some(tx.signatures)
+    result.nonceKeys = Opt.some(tx.nonceKeys)
 
 proc populateBlockObject*(blockHash: Hash32,
                           blk: Block,
@@ -224,7 +229,9 @@ proc populateBlockObject*(blockHash: Hash32,
   result.slotNumber = header.slotNumber
 
 proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
-                      txIndex: uint64, header: Header, com: CommonRef): ReceiptObject =
+                      txIndex, firstLogIndex: uint64, header: Header,
+                      com: CommonRef): ReceiptObject =
+  ## `firstLogIndex` is the number of logs in the receipts before `rec`
   let
     sender = tx.recoverSenderCached()
     receipt = rec.to(Receipt)
@@ -244,7 +251,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
   if tx.contractCreation and sender.isSome:
     res.contractAddress = Opt.some(tx.creationAddress(sender[]))
 
-  for log in receipt.logs:
+  for i, log in receipt.logs:
     # TODO: Work everywhere with either `Hash32` as topic or `array[32, byte]`
     var topics: seq[Bytes32]
     for topic in log.topics:
@@ -252,9 +259,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
 
     let logObject = FilterLog(
       removed: false,
-      # TODO: Not sure what is difference between logIndex and TxIndex and how
-      # to calculate it.
-      logIndex: Opt.some(res.transactionIndex),
+      logIndex: Opt.some(Quantity(firstLogIndex + i.uint64)),
       # Note: the next 4 fields cause a lot of duplication of data, but the spec
       # is what it is. Not sure if other clients actually add this.
       transactionIndex: Opt.some(res.transactionIndex),
@@ -279,24 +284,27 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
     res.status = Opt.some(Quantity(receipt.status.uint64))
 
   let baseFeePerGas = header.baseFeePerGas.get(0.u256)
-  let gasPrice = effectiveGasPrice(tx, baseFeePerGas.truncate(GasInt))
-  res.effectiveGasPrice = Quantity(gasPrice)
+  res.effectiveGasPrice = effectiveGasPrice(tx, baseFeePerGas.truncate(GasInt))
 
   if tx.txType == TxEip4844:
     res.blobGasUsed = Opt.some(Quantity(tx.versionedHashes.len.uint64 * GAS_PER_BLOB.uint64))
     res.blobGasPrice = Opt.some(getBlobBaseFee(header.excessBlobGas.get(0'u64), com, com.toHardFork(header)))
+
+  if receipt.receiptType == Eip8141Receipt:
+    res.payer = Opt.some(receipt.payer)
+    res.frameReceipts = Opt.some(receipt.frameReceipts)
 
   return res
 
 proc createAccessList*(header: Header,
                        com: CommonRef,
                        chain: ForkedChainRef,
-                       args: TransactionArgs): AccessListResult =
+                       args: TransactionArgs): Result[AccessListResult, string] =
 
   template handleError(msg: string) =
-    return AccessListResult(
+    return ok(AccessListResult(
       error: Opt.some(msg),
-    )
+    ))
 
   var args = args
 
@@ -306,8 +314,7 @@ proc createAccessList*(header: Header,
 
   let
     txFrame = chain.txFrame(header.computeBlockHash)
-    parent  = txFrame.getBlockHeader(header.parentHash).valueOr:
-      handleError(error)
+    parent  = ? txFrame.getBlockHeader(header.parentHash)
     vmState = BaseVMState.new(parent, header, com, txFrame)
     fork    = com.toEVMFork(forkDeterminationInfo(header.number, header.timestamp))
     sender  = args.sender
@@ -329,7 +336,7 @@ proc createAccessList*(header: Header,
 
   while true:
     # Retrieve the current access list to expand
-    let accessList = prevTracer.accessList()
+    var accessList = prevTracer.accessList()
 
     # Set the accesslist to the last accessList
     # generated by prevTracer
@@ -340,22 +347,22 @@ proc createAccessList*(header: Header,
       txFrame = txFrame.txFrameBegin()
       tracer  = AccessListTracer.new(accessList, sender, to, precompiles)
       vmState = BaseVMState.new(parent, header, com, txFrame, tracer)
-      res     = rpcCallEvm(args, header, vmState).valueOr:
-                  vmState.dispose()
-                  txFrame.dispose()
-                  handleError("failed to call evm: " & error)
+      callRes = rpcCallEvm(args, header, vmState, DEFAULT_RPC_GAS_CAP)
 
     vmState.dispose()
     txFrame.dispose()
+
+    let res = callRes.valueOr:
+      return err(error)
 
     if res.isError:
       handleError("failed to apply transaction: " & res.error)
 
     if tracer.equal(prevTracer):
-      return AccessListResult(
-        accessList: accessList,
+      return ok(AccessListResult(
+        accessList: move accessList,
         gasUsed: Quantity res.gasUsed,
-      )
+      ))
 
     prevTracer = tracer
 
@@ -405,9 +412,9 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
   configObject.forkId = com.forkId(
     com.activationTime(fork).get(EthTime(0))
   ).hash
-  configObject.blobSchedule.max = Number com.maxBlobsPerBlock(fork)
-  configObject.blobSchedule.target = Number com.targetBlobsPerBlock(fork)
-  configObject.blobSchedule.baseFeeUpdateFraction = Number com.baseFeeUpdateFraction(fork)
+  configObject.blobSchedule.max = Number com.getMaxBlobsPerBlock(fork)
+  configObject.blobSchedule.target = Number com.getTargetBlobsPerBlock(fork)
+  configObject.blobSchedule.baseFeeUpdateFraction = Number com.getBlobBaseFeeUpdateFraction(fork)
 
   # Precompiles
   let

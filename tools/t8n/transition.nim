@@ -24,7 +24,7 @@ import
   ../../execution_chain/utils/utils,
   ../../execution_chain/core/pow/difficulty,
   ../../execution_chain/core/dao,
-  ../../execution_chain/core/executor/[process_transaction, executor_helpers],
+  ../../execution_chain/core/executor/[process_transaction, process_block, executor_helpers],
   ../../execution_chain/core/eip4844,
   ../../execution_chain/core/eip6110,
   ../../execution_chain/evm/tracer/json_tracer
@@ -114,6 +114,7 @@ proc toTxReceipt(receipt: StoredReceipt,
   let
     contractAddress = genAddress(tx, sender)
     rec = receipt.to(Receipt)
+
   TxReceipt(
     txType: tx.txType,
     root: if rec.isHash: rec.hash else: default(Hash32),
@@ -125,7 +126,9 @@ proc toTxReceipt(receipt: StoredReceipt,
     contractAddress: contractAddress,
     gasUsed: gasUsed,
     blockHash: default(Hash32),
-    transactionIndex: txIndex
+    transactionIndex: txIndex,
+    payer: rec.payer,
+    frameReceipts: rec.frameReceipts,
   )
 
 proc calcLogsHash(receipts: openArray[StoredReceipt]): Hash32 =
@@ -250,7 +253,7 @@ proc exec(ctx: TransContext,
   if ctx.env.parentBeaconBlockRoot.isSome:
     vmState.processBeaconBlockRoot(ctx.env.parentBeaconBlockRoot.value)
 
-  if vmState.com.isPragueOrLater(ctx.env.currentTimestamp) and
+  if vmState.fork >= FkPrague and
      ctx.env.blockHashes.len > 0:
     let
       prevNumber = ctx.env.currentNumber - 1
@@ -301,8 +304,9 @@ proc exec(ctx: TransContext,
       )
       continue
 
-    if vmState.com.isPragueOrLater(ctx.env.currentTimestamp):
-      vmState.blockLogs.addDepositLogs(vmState.txLogs, depositContractAddress)
+    if vmState.fork >= FkPrague:
+      parseDepositLogs(vmState.depositReqs, vmState.txLogs, depositContractAddress).isOkOr:
+        return err(t8nerr(ErrorEVM, error))
 
     let rec = vmState.makeReceipt(tx.txType)
     vmState.receipts.add rec
@@ -325,11 +329,11 @@ proc exec(ctx: TransContext,
       uncleReward = uncleReward * blockReward
       uncleReward = uncleReward div 8.u256
       vmState.mutateLedger:
-        ledger.addBalance(uncle.address, uncleReward)
+        ledger.addBalance(uncle.address, uncleReward, vmState.fork.checkEmptyAccount())
       mainReward += blockReward div 32.u256
 
     vmState.mutateLedger:
-      ledger.addBalance(ctx.env.currentCoinbase, mainReward)
+      ledger.addBalance(ctx.env.currentCoinbase, mainReward, vmState.fork.checkEmptyAccount())
 
   # Setup block access list tracker for post-execution system calls
   if vmState.balTrackerEnabled:
@@ -340,32 +344,19 @@ proc exec(ctx: TransContext,
     if vmState.balTrackerEnabled:
       for withdrawal in ctx.env.withdrawals.get:
         vmState.balTracker.trackAddBalanceChange(withdrawal.address, withdrawal.weiAmount)
-        vmState.ledger.addBalance(withdrawal.address, withdrawal.weiAmount)
+        vmState.ledger.addBalance(withdrawal.address, withdrawal.weiAmount, vmState.fork.checkEmptyAccount())
     else:
       for withdrawal in ctx.env.withdrawals.get:
-        vmState.ledger.addBalance(withdrawal.address, withdrawal.weiAmount)
+        vmState.ledger.addBalance(withdrawal.address, withdrawal.weiAmount, vmState.fork.checkEmptyAccount())
 
   let miner = ctx.env.currentCoinbase
   coinbaseStateClearing(vmState, miner, stateReward.isSome())
 
-  var
-    withdrawalReqs: seq[byte]
-    consolidationReqs: seq[byte]
-    builderDepositReqs: seq[byte]
-    builderExitReqs: seq[byte]
-
-  if vmState.com.isPragueOrLater(ctx.env.currentTimestamp):
-    # Execute EIP-7002 and EIP-7251 before calculating stateRoot
-    withdrawalReqs = processDequeueWithdrawalRequests(vmState).valueOr:
-      return err(t8nerr(ErrorConfig, error))
-    consolidationReqs = processDequeueConsolidationRequests(vmState).valueOr:
-      return err(t8nerr(ErrorConfig, error))
-
-    if vmState.com.isAmsterdamOrLater(ctx.env.currentTimestamp):
-      builderDepositReqs = processBuilderDepositRequests(vmState).valueOr:
-        return err(t8nerr(ErrorConfig, error))
-      builderExitReqs = processBuilderExitRequests(vmState).valueOr:
-        return err(t8nerr(ErrorConfig, error))
+  # Execute EIP-7002 and EIP-7251 before calculating stateRoot
+  var reqs: BlockRequests
+  reqs.deposit = move vmState.depositReqs
+  processBlockRequests(vmState, reqs).isOkOr:
+    return err(t8nerr(ErrorConfig, error))
 
   # Commit block access list tracker changes for post-execution system calls
   if vmState.balTrackerEnabled:
@@ -374,6 +365,8 @@ proc exec(ctx: TransContext,
   let
     ledger = vmState.ledger
     output = ExecOutput()
+
+  ledger.persist(vmState.fork.clearEmptyAccounts())
 
   ledger.postState(output.alloc)
   output.result = ExecutionResult(
@@ -402,28 +395,9 @@ proc exec(ctx: TransContext,
     output.result.blobGasUsed = Opt.some vmState.blobGasUsed
     output.result.currentExcessBlobGas = excessBlobGas
 
-  if vmState.com.isPragueOrLater(ctx.env.currentTimestamp):
-    var
-      depositReqs = parseDepositLogs(vmState.blockLogs).valueOr:
-        return err(t8nerr(ErrorEVM, error))
-      executionRequests: seq[seq[byte]]
-
-    template append(dst, reqType, reqData) =
-      if reqData.len > 0:
-        reqData.insert(reqType)
-        dst.add(move(reqData))
-
-    executionRequests.append(DEPOSIT_REQUEST_TYPE, depositReqs)
-    executionRequests.append(WITHDRAWAL_REQUEST_TYPE, withdrawalReqs)
-    executionRequests.append(CONSOLIDATION_REQUEST_TYPE, consolidationReqs)
-
-    if vmState.com.isAmsterdamOrLater(ctx.env.currentTimestamp):
-      executionRequests.append(BUILDER_DEPOSIT_REQUEST_TYPE, builderDepositReqs)
-      executionRequests.append(BUILDER_EXIT_REQUEST_TYPE, builderExitReqs)
-
-    let requestsHash = calcRequestsHash(executionRequests)
-    output.result.requestsHash = Opt.some(requestsHash)
-    output.result.requests = Opt.some(executionRequests)
+  if vmState.fork >= FkPrague:
+    output.result.requestsHash = Opt.some(calcRequestsHash(reqs, vmState.fork))
+    output.result.requests = Opt.some(executionRequests(reqs, vmState.fork))
 
   if vmState.balTrackerEnabled:
     let
@@ -432,7 +406,7 @@ proc exec(ctx: TransContext,
     output.result.blockAccessListHash = Opt.some(balHash)
     output.result.blockAccessList = Opt.some(bal)
 
-  if vmState.com.isAmsterdamOrLater(ctx.env.currentTimestamp):
+  if vmState.fork >= FkAmsterdam:
     output.result.gasUsed = max(vmState.blockExecutionGasUsed, vmState.blockStateGasUsed)
 
   ok(output)
@@ -445,6 +419,11 @@ proc setupAlloc(ledger: LedgerRef, alloc: GenesisAlloc) =
 
     for slot, value in acc.storage:
       ledger.setStorage(accAddr, slot, value)
+
+    # The pre-state must contain every alloc account, even empty ones that no
+    # transaction touches (their values never change, so the setters above do
+    # not mark them dirty).
+    ledger.touch(accAddr)
 
 method getAncestorHash(vmState: TestVMState; blockNumber: BlockNumber): Hash32 =
   # we can't raise exception here, it'll mess with EVM exception handler.
@@ -651,7 +630,7 @@ proc transitionAction*(ctx: var TransContext,
 
   vmState.mutateLedger:
     ledger.setupAlloc(ctx.alloc)
-    ledger.persist(clearEmptyAccount = false)
+    ledger.persist(clearEmptyAccounts = false)
 
   ? ctx.parseTxs(com.chainId)
   let res = ? exec(ctx, vmState, conf.stateReward, header, conf)

@@ -24,7 +24,7 @@ import
   ./op_handlers/[oph_defs,
                  oph_arithmetic, oph_hash, oph_envinfo, oph_blockdata,
                  oph_memory, oph_push, oph_dup, oph_swap, oph_log,
-                 oph_create, oph_call, oph_sysops, oph_eip8024]
+                 oph_create, oph_call, oph_sysops, oph_eip8024, oph_eip8141]
 
 const
   allHandlersList = [
@@ -42,6 +42,7 @@ const
     (VmOpExecCall,       "Call"),
     (VmOpExecSysOp,      "SysOp"),
     (VmOpExecEIP8024,    "EIP-8024"),
+    (VmOpExecEIP8141,    "EIP-8141"),
   ]
 
 # ------------------------------------------------------------------------------
@@ -116,6 +117,16 @@ const
           rc[fork][op].name = tab[op].name
           rc[fork][op].info = tab[op].info
           rc[fork][op].run  = tab[op].exec
+      rc
+
+  inlinedOps* = ## Ops per `fork` whose handler entry is `VmOpInlined`, i.e.
+                ## expanded by the dispatcher instead of called
+    block:
+      var rc: array[EVMFork, set[Op]]
+      for fork in EVMFork:
+        for op in Op:
+          if vmOpHandlers[fork][op].run == VmOpInlined:
+            rc[fork].incl op
       rc
 
 # ------------------------------------------------------------------------------

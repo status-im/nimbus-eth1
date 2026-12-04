@@ -17,23 +17,41 @@ import
   std/[atomics, typetraits],
   eth/common/[base, hashes],
   results,
-  "."/[aristo_compute, aristo_desc, aristo_get, aristo_layers, aristo_hike, aristo_vid]
+  ./[aristo_compute, aristo_desc, aristo_get, aristo_layers, aristo_hike, aristo_vid]
 
 # ------------------------------------------------------------------------------
 # Private functions
 # ------------------------------------------------------------------------------
+
+proc warmChildKeys(db: AristoTxRef; root: VertexID; vtx: VertexRef) =
+  var
+    rvids {.noinit.}: array[MAX_KEYS_FETCH, RootedVertexID]
+    keyvtxs: array[MAX_KEYS_FETCH, (HashKey, VertexRef)]
+    n = 0
+  for _, subvid in vtx.pairs:
+    if db.layersGetVtx((root, subvid)).isNone():
+      rvids[n] = (root, subvid)
+      inc n
+  if n > 0:
+    discard db.db.getKeysBe(
+      rvids.toOpenArray(0, n - 1), keyvtxs.toOpenArray(0, n - 1),
+      {GetVtxFlag.FillCache})
 
 proc retrieveLeaf(
     db: AristoTxRef;
     root: VertexID;
     path: NibblesBuf;
     next = VertexID(0),
+    warmKeys: static bool = false,
       ): Result[VertexRef,AristoError] =
   for step in stepUp(path, root, db, next):
     let vtx = step.valueOr:
       if error in HikeAcceptableStopsNotFound:
         return err(FetchPathNotFound)
       return err(error)
+
+    when warmKeys:
+      db.warmChildKeys(root, vtx)
 
     if vtx.vType in Leaves:
       return ok vtx
@@ -90,7 +108,7 @@ proc retrieveStatic[LeafType](
   # hit the node we're looking for or at least a branch from which we can
   # shorten the lookup. Level 0 is the trie root itself, which is `root` both
   # for the account trie and for a storage trie keyed by its `stoID`.
-  var path = NibblesBuf.fromBytes(leafPath.data)
+  var path = leafPath.to(NibblesBuf)
   var next: VertexID
 
   for sl in countdown(startLevel, 0):
@@ -238,7 +256,7 @@ proc fetchAccountHike*(
     return err(FetchAccInaccessible)
 
   # Extract the account payload from the leaf
-  if accHike.legs.len == 0 or accHike.legs[^1].wp.vtx.vType != AccLeaf:
+  if accHike.legs.len == 0 or accHike.legs[^1].vtx.vType != AccLeaf:
     return err(FetchAccPathWithoutLeaf)
 
   ok()
@@ -355,10 +373,10 @@ proc fetchSlot*(
     return ok 0'u256
 
   var
-    path = NibblesBuf.fromBytes(stoPath.data)
+    path = stoPath.to(NibblesBuf)
     next = VertexID(0)
 
-  if db.db.stoStatic and startLevel.isSome:
+  if db.db.stoStatic and startLevel.isSome and STO_PROBE_MIN_LEVEL <= startLevel[]:
     let (staticVtx, rest, nxt) = retrieveStatic[StoLeafRef](
         db, stoID, stoPath, startLevel[], false).valueOr:
       if error == FetchPathNotFound:
@@ -411,6 +429,20 @@ proc hasStorage*(
   ##
   let stoID = ?db.fetchStorageID(accPath)
   ok stoID.isValid
+
+proc warmPath(
+    db: AristoTxRef; root: VertexID; path: NibblesBuf; warmForStateRoot: bool) =
+  if warmForStateRoot:
+    discard db.retrieveLeaf(root, path, warmKeys = true)
+  else:
+    discard db.retrieveLeaf(root, path)
+
+template warmAccountPath*(db: AristoTxRef; accPath: Hash32; warmForStateRoot: bool) =
+  db.warmPath(STATE_ROOT_VID, NibblesBuf.fromBytes(accPath.data), warmForStateRoot)
+
+template warmSlotPath*(
+    db: AristoTxRef; stoID: VertexID; stoPath: Hash32; warmForStateRoot: bool) =
+  db.warmPath(stoID, NibblesBuf.fromBytes(stoPath.data), warmForStateRoot)
 
 # ------------------------------------------------------------------------------
 # End

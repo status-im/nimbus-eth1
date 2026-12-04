@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2022-2025 Status Research & Development GmbH
+# Copyright (c) 2022-2026 Status Research & Development GmbH
 # Licensed and distributed under either of
 #   * MIT license (license terms in the root directory or at https://opensource.org/licenses/MIT).
 #   * Apache v2 license (license terms in the root directory or at https://www.apache.org/licenses/LICENSE-2.0).
@@ -99,7 +99,7 @@ proc canAddPendingTransfer(
   except KeyError as e:
     raiseAssert(e.msg)
 
-proc addPendingTransfer(
+func addPendingTransfer(
     transfers: TableRef[NodeId, HashSet[ContentId]],
     nodeId: NodeId,
     contentId: ContentId,
@@ -114,7 +114,7 @@ proc addPendingTransfer(
     contentIds.incl(contentId)
     transfers[nodeId] = contentIds
 
-proc removePendingTransfer(
+func removePendingTransfer(
     transfers: TableRef[NodeId, HashSet[ContentId]],
     nodeId: NodeId,
     contentId: ContentId,
@@ -187,12 +187,12 @@ proc addContentOffer*(
   stream.rng[].generate(connectionId)
 
   # uTP protocol uses BE for all values in the header, incl. connection id.
-  var id = ConnectionId.fromBytesBE(connectionId)
+  var id = ConnectionId.fromBytesBE(distinctBase(connectionId))
 
   # Generate a new id if already existing to avoid using a duplicate
   if stream.contentOffers.contains(id):
     stream.rng[].generate(connectionId)
-    id = ConnectionId.fromBytesBE(connectionId)
+    id = ConnectionId.fromBytesBE(distinctBase(connectionId))
 
   debug "Register new incoming offer", contentKeys
 
@@ -215,12 +215,12 @@ proc addContentRequest*(
   stream.rng[].generate(connectionId)
 
   # uTP protocol uses BE for all values in the header, incl. connection id.
-  var id = ConnectionId.fromBytesBE(connectionId)
+  var id = ConnectionId.fromBytesBE(distinctBase(connectionId))
 
   # Generate a new id if already existing to avoid using a duplicate
   if stream.contentRequests.contains(id):
     stream.rng[].generate(connectionId)
-    id = ConnectionId.fromBytesBE(connectionId)
+    id = ConnectionId.fromBytesBE(distinctBase(connectionId))
 
   let contentRequest = ContentRequest(
     nodeId: nodeId,
@@ -259,7 +259,7 @@ template lenu32*(x: untyped): untyped =
 proc writeContentRequest(
     socket: UtpSocket[NodeAddress], stream: PortalStream, request: ContentRequest
 ) {.async: (raises: [CancelledError]).} =
-  var output = memoryOutput()
+  let output = memoryOutput()
   try:
     output.write(toBytes(request.content.lenu32, Leb128).toOpenArray())
     output.write(request.content)
@@ -379,7 +379,7 @@ proc readContentOffer(
     (Opt.some(offer.nodeId), offer.contentKeys, contentValues)
   )
 
-proc new(
+func new(
     T: type PortalStream,
     transport: UtpDiscv5Protocol,
     contentQueue: AsyncQueue[(Opt[NodeId], ContentKeysList, seq[seq[byte]])],
@@ -400,7 +400,7 @@ proc new(
 
   stream
 
-proc allowedConnection(
+func allowedConnection(
     stream: PortalStream, address: NodeAddress, connectionId: ConnectionId
 ): bool =
   if stream.contentRequests.contains(connectionId) and
@@ -444,11 +444,11 @@ proc handleIncomingConnection(
 
   # TODO: Is there a scenario where this can happen,
   # considering `allowRegisteredIdCallback`? If not, doAssert?
-  var fut = newFuture[void]("nimbus_portal.AcceptConnectionCallback")
+  let fut = newFuture[void]("nimbus_portal.AcceptConnectionCallback")
   fut.complete()
   return fut
 
-proc allowIncomingConnection(
+func allowIncomingConnection(
     r: UtpRouter[NodeAddress], remoteAddress: NodeAddress, connectionId: ConnectionId
 ): bool =
   let manager = getUserData[NodeAddress, StreamManager](r)
@@ -457,14 +457,14 @@ proc allowIncomingConnection(
     if allowedConnection(stream, remoteAddress, connectionId):
       return true
 
-proc new*(T: type StreamManager, d: protocol.Protocol): T =
+func new*(T: type StreamManager, d: protocol.Protocol): T =
+  const socketConfig = SocketConfig.init(
+    # Setting to none means that incoming sockets are in Connected state, which
+    # means they can send and receive data.
+    incomingSocketReceiveTimeout = Opt.none(Duration),
+    payloadSize = uint32(maxUtpPayloadSize),
+  )
   let
-    socketConfig = SocketConfig.init(
-      # Setting to none means that incoming sockets are in Connected state, which
-      # means they can send and receive data.
-      incomingSocketReceiveTimeout = none(Duration),
-      payloadSize = uint32(maxUtpPayloadSize),
-    )
     manager = StreamManager(streams: @[], rng: d.rng)
     utpOverDiscV5Protocol = UtpDiscv5Protocol.new(
       d, utpProtocolId, handleIncomingConnection, manager, allowIncomingConnection,
@@ -475,7 +475,7 @@ proc new*(T: type StreamManager, d: protocol.Protocol): T =
 
   return manager
 
-proc registerNewStream*(
+func registerNewStream*(
     m: StreamManager,
     contentQueue: AsyncQueue[(Opt[NodeId], ContentKeysList, seq[seq[byte]])],
     connectionTimeout = defaultConnectionTimeout,
