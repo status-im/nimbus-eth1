@@ -41,6 +41,7 @@ proc new*(_: type EthWireRef,
     txPool: txPool,
     node  : node,
     quota : setupTokenBucket(),
+    rejectedTxs: LruCache[Hash32, Moment].init(MAX_REJECTED_TXS),
     actionQueue : newAsyncQueue[ActionHandler](maxsize = MAX_ACTION_HANDLER),
     pendingTxGossip: newAsyncQueue[Hash32](maxsize = PENDING_TX_GOSSIP_MAX),
   )

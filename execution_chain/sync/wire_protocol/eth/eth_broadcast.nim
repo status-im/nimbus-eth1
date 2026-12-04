@@ -67,7 +67,8 @@ declareCounter nec_txgossip_add_tx_rejected,
   "Transactions received from peers that txPool.addTx rejected",
   labels = ["error"]
 declareCounter nec_txgossip_known_txs_skipped,
-  "Received transactions skipped before import as already in the pool"
+  "Received or announced transactions skipped as already in the pool, " &
+  "queued for import or recently rejected", labels = ["reason"]
 declareHistogram nec_txgossip_fetch_seconds,
   "Time a pooled transactions fetch of the announcements of a peer ran",
   buckets = [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0]
@@ -90,6 +91,10 @@ const
   MAX_PENDING_ANNOUNCED_PER_PEER* = 4096
     ## Announced hashes of one peer that may wait for or be in a fetch.
     ## Further announced hashes are ignored until the pending ones resolve.
+  MAX_REJECTED_TXS* = 16384
+    ## Recently rejected transactions that are remembered.
+  REJECTED_TX_TTL = chronos.minutes(5)
+    ## How long a rejected transaction is not imported or fetched again.
 
 func toSeconds(d: chronos.Duration): float64 =
   d.nanoseconds.float64 / 1_000_000_000.0
@@ -227,6 +232,20 @@ proc timedAddTx(wire: EthWireRef, tx: Transaction | PooledTransaction): auto =
     nec_txgossip_add_tx_rejected.inc(labelValues = [$res.error])
   res
 
+proc rememberRejected(wire: EthWireRef, txHash: Hash32, error: TxError) =
+  ## Already known transactions are in the pool, an invalid blob may come
+  ## from a peer sending a wrong sidecar for a valid transaction.
+  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob}:
+    wire.rejectedTxs.put(txHash, Moment.now())
+
+proc recentlyRejected(wire: EthWireRef, txHash: Hash32): bool =
+  let rejectedAt = wire.rejectedTxs.peek(txHash).valueOr:
+    return false
+  if Moment.now() - rejectedAt > REJECTED_TX_TTL:
+    wire.rejectedTxs.del(txHash)
+    return false
+  true
+
 proc syncerRunning*(wire: EthWireRef): bool =
   # Disable transactions gossip and processing when
   # the syncer is still busy
@@ -262,12 +281,15 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
     number = packet.transactions.len
 
   # Most transactions arrive from several peers. Skip the ones the pool has
-  # already before queuing anything, recording the sender so the transaction
-  # is not sent back to it.
+  # already, that are queued for import or that were rejected recently,
+  # before queuing anything. Record the sender so the transaction is not sent
+  # back to it.
   let peerId = peer.id
-  var fresh: seq[(int, Hash32)]
-    ## Index into `packet.transactions` and hash of each transaction not in
-    ## the pool. Indices rather than copies of the transactions.
+  var
+    fresh: seq[(int, Hash32)]
+      ## Index into `packet.transactions` and hash of each transaction to
+      ## import. Indices rather than copies of the transactions.
+    inPool, queued, rejected = 0
   for txIndex, tx in packet.transactions:
     if tx.txType == TxEip4844:
       # Disallow blob transaction broadcast
@@ -277,12 +299,22 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
       return
     let txHash = computeRlpHash(tx)
     if txHash in wire.txPool:
+      inc inPool
       wire.markSeen(txHash, peerId)
+    elif txHash in wire.queuedTxHashes:
+      inc queued
+      wire.markSeen(txHash, peerId)
+    elif wire.recentlyRejected(txHash):
+      inc rejected
     else:
       fresh.add (txIndex, txHash)
 
-  if fresh.len < packet.transactions.len:
-    nec_txgossip_known_txs_skipped.inc(packet.transactions.len - fresh.len)
+  if inPool > 0:
+    nec_txgossip_known_txs_skipped.inc(inPool, labelValues = ["in_pool"])
+  if queued > 0:
+    nec_txgossip_known_txs_skipped.inc(queued, labelValues = ["queued"])
+  if rejected > 0:
+    nec_txgossip_known_txs_skipped.inc(rejected, labelValues = ["rejected"])
   if fresh.len == 0:
     return
 
@@ -297,6 +329,8 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
   let memory = packet.transactions.len * sizeof(Transaction) + msgSize
   wire.queuedTxBytes += memory
   nec_txgossip_queued_tx_bytes.set(wire.queuedTxBytes.int64)
+  for (_, txHash) in fresh:
+    wire.queuedTxHashes.incl txHash
 
   wire.reqisterPeerAction(peerId, "TxPool consume incoming transactions"):
     try:
@@ -307,6 +341,7 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
         wire.markSeen(txHash, peerId)
 
         wire.timedAddTx(packet.transactions[txIndex]).isOkOr:
+          wire.rememberRejected(txHash, error)
           await sleepAsync(ZeroDuration)
           continue
 
@@ -315,6 +350,8 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
     finally:
       wire.queuedTxBytes -= memory
       nec_txgossip_queued_tx_bytes.set(wire.queuedTxBytes.int64)
+      for (_, txHash) in fresh:
+        wire.queuedTxHashes.excl txHash
 
 func supportsEth(peer: Peer): bool =
   peer.supports(eth71) or peer.supports(eth70) or peer.supports(eth69)
@@ -555,6 +592,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
         # retrigger a fetch instead of being silently dropped as
         # "already seen" until cleanupSeenTransactions ages it out.
         wire.seenTransactions.del(hash)
+        wire.rememberRejected(hash, error)
         await sleepAsync(ZeroDuration)
         continue
 
@@ -633,8 +671,8 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
     await peer.disconnect(BreachOfProtocol, notifyRemote = true)
     return
 
-  # Cross-peer dedupe: drop hashes already in the pool or being fetched
-  # already. The remaining (novel) hashes are the ones we
+  # Cross-peer dedupe: drop hashes already in the pool, recently rejected or
+  # being fetched already. The remaining (novel) hashes are the ones we
   # actually need to schedule a fetch for, up to the peer's limit.
   let
     nowTime = getTime()
@@ -645,10 +683,13 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
     novelTypes: seq[byte]
     novelSizes: seq[uint64]
     novelHashes: seq[Hash32]
-    overCap = 0
+    rejected, overCap = 0
   for i in 0 ..< packet.txHashes.len:
     let h = packet.txHashes[i]
     if h in wire.txPool:
+      continue
+    if wire.recentlyRejected(h):
+      inc rejected
       continue
     wire.seenTransactions.withValue(h, seen):
       seen[].lastSeen = nowTime
@@ -666,6 +707,9 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
       novelHashes.add h
 
   wire.updateSeenMetric()
+  if rejected > 0:
+    nec_txgossip_known_txs_skipped.inc(rejected,
+      labelValues = ["announced_rejected"])
   if overCap > 0:
     debug "Peer has too many pending announced hashes, ignoring some",
       ignored = overCap, remote = peer.remote

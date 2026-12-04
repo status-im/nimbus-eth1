@@ -11,10 +11,12 @@
 {.push raises: [].}
 
 import
-  std/[tables, times],
-  pkg/[chronos, chronos/ratelimit, eth/common],
+  std/[sets, tables, times],
+  pkg/[chronos, chronos/ratelimit, eth/common, minilru],
   ../../../core/[chain, tx_pool, pooled_txs],
   ../../../networking/p2p_types
+
+export minilru
 
 type
   # https://github.com/ethereum/devp2p/blob/b0c213de97978053a0f62c3ea4d23c0a3d8784bc/caps/eth.md#status-0x00
@@ -156,6 +158,10 @@ type
       ## for or in the action queue
     peerFetches*: Table[NodeId, PeerFetchRef]
       ## Running pooled transactions fetches per peer
+    queuedTxHashes*: HashSet[Hash32]
+      ## Transactions of queued Transactions packets not imported yet
+    rejectedTxs*: LruCache[Hash32, Moment]
+      ## Recently rejected received transactions and when
 
 proc append*(w: var RlpWriter, x: RawBlockAccessList) =
   w.appendRawBytes(distinctBase(x))

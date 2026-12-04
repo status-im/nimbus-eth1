@@ -852,6 +852,71 @@ suite "Tx propagation":
 
     waitFor runTest()
 
+  test "transactions queued for import are not queued again":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      for fut in env1.wire.actionHeartbeat:
+        await fut.cancelAndWait()
+
+      let
+        ptx = env1.makeSignedTx(0)
+        packet = TransactionsPacket(transactions: @[ptx.tx])
+        size = getEncodedLength(packet.transactions)
+      await env1.wire.handleTransactionsBroadcast(packet, peer, size)
+      await env1.wire.handleTransactionsBroadcast(packet, peer, size)
+      check env1.wire.actionQueue.len == 1
+
+      let action = await env1.wire.actionQueue.popFirst()
+      await action()
+      check ptx.tx.computeRlpHash in env1.txPool
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "recently rejected transactions are not imported or fetched again":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      for fut in env1.wire.actionHeartbeat:
+        await fut.cancelAndWait()
+
+      let
+        tx = Transaction(nonce: 1)  # unsigned, so rejected
+        txHash = tx.computeRlpHash
+        packet = TransactionsPacket(transactions: @[tx])
+        size = getEncodedLength(packet.transactions)
+      await env1.wire.handleTransactionsBroadcast(packet, peer, size)
+      check env1.wire.actionQueue.len == 1
+      let action = await env1.wire.actionQueue.popFirst()
+      await action()
+      check txHash notin env1.txPool
+
+      await env1.wire.handleTransactionsBroadcast(packet, peer, size)
+      check env1.wire.actionQueue.len == 0
+
+      # Not fetched when announced either, also once no longer seen.
+      env1.wire.seenTransactions.del(txHash)
+      await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+        txTypes: @[0'u8], txSizes: @[uint64(size)], txHashes: @[txHash]), peer)
+      check peer.id notin env1.wire.peerFetches
+
+      # Imported again once rejected long enough ago.
+      env1.wire.rejectedTxs.put(txHash, Moment.now() - chronos.minutes(6))
+      await env1.wire.handleTransactionsBroadcast(packet, peer, size)
+      check env1.wire.actionQueue.len == 1
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
   test "blob tx propagates via hash announce, never 0x02":
     proc runTest() {.async.} =
       let genesisPath = writeRecentGenesis()
