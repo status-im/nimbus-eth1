@@ -12,7 +12,7 @@
 
 import
   std/[sequtils, sets, algorithm, tables],
-  stew/[byteutils, leb128, endians2],
+  stew/[leb128, endians2],
   results,
   chronicles,
   chronos,
@@ -459,7 +459,7 @@ proc handlePing(p: PortalProtocol, ping: PingMessage, srcId: NodeId): seq[byte] 
 
 proc handleFindNodes(p: PortalProtocol, fn: FindNodesMessage): seq[byte] =
   if fn.distances.len == 0:
-    let enrs = List[ByteList[2048], 32](@[])
+    const enrs = List[ByteList[2048], 32](@[])
     encodeMessage(NodesMessage(total: 1, enrs: enrs))
   elif fn.distances.contains(0):
     # A request for our own record.
@@ -491,7 +491,7 @@ proc handleFindNodes(p: PortalProtocol, fn: FindNodesMessage): seq[byte] =
       encodeMessage(NodesMessage(total: 1, enrs: enrs))
     else:
       # invalid request, send empty back
-      let enrs = List[ByteList[2048], 32](@[])
+      const enrs = List[ByteList[2048], 32](@[])
       encodeMessage(NodesMessage(total: 1, enrs: enrs))
 
 proc handleFindContent(
@@ -850,7 +850,7 @@ proc offerImpl*(
 
   return await reqResponse[OfferMessage, AcceptMessage](p, dst, offer)
 
-proc recordsFromBytes(rawRecords: List[ByteList[2048], 32]): PortalResult[seq[Record]] =
+func recordsFromBytes(rawRecords: List[ByteList[2048], 32]): PortalResult[seq[Record]] =
   var records: seq[Record]
   for r in rawRecords.asSeq():
     let record = enr.Record.fromBytes(r.asSeq()).valueOr:
@@ -933,7 +933,7 @@ proc findContent*(
       await p.stream.connectTo(
         # uTP protocol uses BE for all values in the header, incl. connection id
         nodeAddress,
-        uint16.fromBytesBE(response.connectionId),
+        uint16.fromBytesBE(distinctBase(response.connectionId)),
       )
     )
 
@@ -988,7 +988,7 @@ proc findContent*(
       )
     )
 
-proc getContentKeys(o: OfferRequest): ContentKeysList =
+func getContentKeys(o: OfferRequest): ContentKeysList =
   case o.kind
   of Direct:
     var contentKeys: ContentKeysList
@@ -1087,15 +1087,18 @@ proc offer(
     # This should not happen as it comes a after succesfull talkreq/talkresp
     return err("Trying to connect to node with unknown address: " & $o.dst.id)
 
-  let socket =
-    ?(await p.stream.connectTo(nodeAddress, uint16.fromBytesBE(response.connectionId)))
+  let socket = ?(
+    await p.stream.connectTo(
+      nodeAddress, uint16.fromBytesBE(distinctBase(response.connectionId))
+    )
+  )
 
   case o.kind
   of Direct:
     for i, b in response.contentKeys:
       if b == Accepted:
         let content = o.contentList[i].content
-        var output = memoryOutput()
+        let output = memoryOutput()
         try:
           output.write(toBytes(content.lenu32, Leb128).toOpenArray())
           output.write(content)
@@ -1121,7 +1124,7 @@ proc offer(
             contentId = contentIdResult.get()
             contentResult = p.dbGet(contentKey, contentId)
 
-          var output = memoryOutput()
+          let output = memoryOutput()
           if contentResult.isOk():
             let content = contentResult.get()
             try:
@@ -1326,7 +1329,7 @@ proc contentLookup*(
 
   # Sort closestNodes so that nodes that are in range of the target content
   # are queried first
-  proc nodesCmp(x, y: DiscoveryNode): int =
+  func nodesCmp(x, y: DiscoveryNode): int =
     let
       xRadius = p.radiusCache.get(x.id)
       yRadius = p.radiusCache.get(y.id)
@@ -1452,7 +1455,7 @@ proc traceContentLookup*(
 
   # Sort closestNodes so that nodes that are in range of the target content
   # are queried first
-  proc nodesCmp(x, y: DiscoveryNode): int =
+  func nodesCmp(x, y: DiscoveryNode): int =
     let
       xRadius = p.radiusCache.get(x.id)
       yRadius = p.radiusCache.get(y.id)

@@ -519,9 +519,7 @@ proc runLedgerBasicOperationsTests() =
       ledger.setCode(addr2, code)
       ledger.persist(clearEmptyAccounts = false)
       check ledger.getCode(addr2) == code
-      let
-        key = contractHashKey(keccak256(code))
-        val = memDB.baseTxFrame().get(key.toOpenArray).valueOr: EmptyBlob
+      let val = memDB.baseTxFrame().getCodeByHash(keccak256(code)).valueOr: EmptyBlob
       check val == code
 
     test "Stateless: code written earlier in the block serves reads by hash":
@@ -692,6 +690,53 @@ proc runLedgerBasicOperationsTests() =
       check: fresh.getStateRoot() == stateRoot
       check: ledger.getStorage(target, 1.u256) == 100.u256
       check: ledger.getStorage(target, 2.u256) == 200.u256
+
+    test "RIPEMD160 touch survives the rollback of a failed call":
+      let frame = memDB.baseTxFrame()
+      var ledger = LedgerRef.init(frame)
+      ledger.touch(RIPEMD_ADDR)
+      ledger.persist(clearEmptyAccounts = false)
+
+      ledger = LedgerRef.init(frame)
+      var sp = ledger.beginSavePoint()
+      ledger.addBalance(RIPEMD_ADDR, 0.u256, checkEmptyAccount = true)
+      ledger.rollback(sp)
+      ledger.persist(clearEmptyAccounts = true)
+      check ledger.accountExists(RIPEMD_ADDR)
+
+      ledger = LedgerRef.init(frame)
+      sp = ledger.beginSavePoint()
+      ledger.addBalance(RIPEMD_ADDR, 0.u256, checkEmptyAccount = true)
+      ledger.ripemdSpecial()
+      ledger.rollback(sp)
+      ledger.persist(clearEmptyAccounts = true)
+      check:
+        not ledger.accountExists(RIPEMD_ADDR)
+        not LedgerRef.init(frame).accountExists(RIPEMD_ADDR)
+
+    test "RIPEMD160 touch does not outlive reinit":
+      let
+        frame = memDB.baseTxFrame()
+        ledger = LedgerRef.init(frame)
+      ledger.touch(RIPEMD_ADDR)
+      ledger.persist(clearEmptyAccounts = false)
+
+      ledger.ripemdSpecial()
+      ledger.reinit(frame.txFrameBegin())
+      ledger.persist(clearEmptyAccounts = true)
+      check ledger.accountExists(RIPEMD_ADDR)
+
+    test "RIPEMD160 touch does not outlive its transaction":
+      let
+        frame = memDB.baseTxFrame()
+        ledger = LedgerRef.init(frame)
+      ledger.touch(RIPEMD_ADDR)
+      ledger.persist(clearEmptyAccounts = false)
+
+      ledger.ripemdSpecial()
+      ledger.persist(clearEmptyAccounts = false)
+      ledger.persist(clearEmptyAccounts = true)
+      check ledger.accountExists(RIPEMD_ADDR)
 
     test "Ledger storage iterator":
       var ledger = LedgerRef.init(memDB.baseTxFrame(), storeSlotHash = true)

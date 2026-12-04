@@ -47,6 +47,7 @@ const
 
   # Errors used by Nimbus Portal but that are not part of current Portal JSON-RPC spec
   InvalidContentKeyError* = (code: -39008, msg: "Invalid content key")
+  InvalidContentValueError* = (code: -39009, msg: "Invalid content value")
 
 template rpcResponseError*(error: (int, string)): auto =
   (ref RpcResponseError)(code: error.code, msg: error.msg)
@@ -79,6 +80,9 @@ template userSpecifiedPayloadBlockedByClientError*(): auto =
 
 template invalidContentKeyError*(): auto =
   InvalidContentKeyError.rpcResponseError()
+
+template invalidContentValueError*(): auto =
+  InvalidContentValueError.rpcResponseError()
 
 type
   NodeInfo* = object
@@ -202,7 +206,8 @@ proc readValue*(
     r: var JsonReader[PortalJson], val: var NodeId
 ) {.gcsafe, raises: [IOError, JsonReaderError].} =
   try:
-    val = NodeId.fromHex(r.parseString())
+    # Not stint's `fromHex`, which asserts on prefixes such as `0o`
+    val = NodeId.fromBytesBE(hexToPaddedByteArray[32](r.parseString()))
   except ValueError as exc:
     r.raiseUnexpectedValue("NodeId parser error: " & exc.msg)
 
@@ -243,7 +248,7 @@ proc readValue*(
       of "clientInfo":
         val.clientInfo = r.parseString()
       of "dataRadius":
-        val.dataRadius = UInt256.fromHex(r.parseString())
+        val.dataRadius = UInt256.fromBytesBE(hexToPaddedByteArray[32](r.parseString()))
       of "capabilities":
         r.parseArray:
           val.capabilities.add(r.parseInt(uint16))

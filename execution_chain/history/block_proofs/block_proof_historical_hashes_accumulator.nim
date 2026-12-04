@@ -63,9 +63,12 @@ func verifyProof*(
     header: Header,
     proof: HistoricalHashesAccumulatorProof,
 ): bool =
+  let epochIndex = getEpochIndex(header)
+  if a.historicalEpochs.len().uint64 <= epochIndex:
+    return false
+
   let
-    epochIndex = getEpochIndex(header)
-    epochRecordHash = Digest(data: a.historicalEpochs[epochIndex])
+    epochRecordHash = Digest(data: distinctBase(a.historicalEpochs[epochIndex]))
 
     leave = hash_tree_root(header.computeRlpHash())
     headerRecordIndex = getHeaderRecordIndex(header, epochIndex)

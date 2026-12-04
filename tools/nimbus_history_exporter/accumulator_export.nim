@@ -97,4 +97,4 @@ proc printAccumulator*(config: HistoryExportConf) =
   echo "------------------"
   echo "Epoch Root"
   for i, epochRoot in accumulator.historicalEpochs:
-    echo &"{i.uint64:05} 0x{epochRoot.toHex()}"
+    echo &"{i.uint64:05} 0x{distinctBase(epochRoot).toHex()}"
