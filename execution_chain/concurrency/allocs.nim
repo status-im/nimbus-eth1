@@ -39,6 +39,38 @@ proc cCreateArray*(T: typedesc, size: Positive): ptr UncheckedArray[T] {.inline.
     doAssert not p.isNil(), "out of memory"
     cast[ptr UncheckedArray[T]](p)
 
+when defined(windows):
+  proc c_aligned_malloc(
+    size, alignment: csize_t
+  ): pointer {.importc: "_aligned_malloc", header: "<malloc.h>".}
+
+  proc c_aligned_free(p: pointer) {.importc: "_aligned_free", header: "<malloc.h>".}
+else:
+  proc c_posix_memalign(
+    p: var pointer, alignment, size: csize_t
+  ): cint {.importc: "posix_memalign", header: "<stdlib.h>".}
+
+proc cCreateArrayAlignedU*(
+    T: typedesc, size: Positive
+): ptr UncheckedArray[T] {.inline.} =
+  let alignment = csize_t(max(alignof(T), sizeof(pointer)))
+  let bytes = csize_t(size * sizeof(T))
+  when defined(windows):
+    let p = c_aligned_malloc(bytes, alignment)
+  else:
+    var p: pointer
+    if c_posix_memalign(p, alignment, bytes) != 0:
+      p = nil
+  doAssert not p.isNil(), "out of memory"
+  cast[ptr UncheckedArray[T]](p)
+
+proc cCreateArrayAligned*(
+    T: typedesc, size: Positive
+): ptr UncheckedArray[T] {.inline.} =
+  let p = cCreateArrayAlignedU(T, size)
+  zeroMem(p, size * sizeof(T))
+  p
+
 proc cResizeU*[T](
     p: ptr UncheckedArray[T], newSize: Positive
 ): ptr UncheckedArray[T] {.inline.} =
@@ -56,5 +88,11 @@ proc cResize*[T](
 
 proc cDealloc*(p: pointer) {.inline.} =
   c_free(p)
+
+proc cDeallocAligned*(p: pointer) {.inline.} =
+  when defined(windows):
+    c_aligned_free(p)
+  else:
+    c_free(p)
 
 {.pop.}

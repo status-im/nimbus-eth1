@@ -12,9 +12,14 @@
 
 import unittest2, ../../execution_chain/concurrency/allocs
 
-type Item = object
-  a: int64
-  b: array[3, int32]
+type
+  Item = object
+    a: int64
+    b: array[3, int32]
+
+  AlignedItem = object
+    a {.align: 64.}: int64
+    b {.align: 64.}: int32
 
 suite "Malloc allocation helpers":
   test "cCreateArray zeroes the memory":
@@ -29,6 +34,29 @@ suite "Malloc allocation helpers":
     for i in 0 ..< len:
       check p[i] == default(Item)
     cDealloc(p)
+
+  test "cCreateArrayAlignedU honours the type alignment":
+    check alignof(AlignedItem) == 64
+    for len in [1, 3, 100]:
+      let p = cCreateArrayAlignedU(AlignedItem, len)
+      check (cast[uint](p) and 63) == 0
+      for i in 0 ..< len:
+        p[i] = AlignedItem(a: i, b: int32(i))
+      for i in 0 ..< len:
+        check p[i].a == i
+      cDeallocAligned(p)
+
+  test "cCreateArrayAligned zeroes the memory":
+    let p = cCreateArrayAligned(AlignedItem, 16)
+    check (cast[uint](p) and 63) == 0
+    for i in 0 ..< 16:
+      check p[i] == default(AlignedItem)
+    cDeallocAligned(p)
+
+  test "cCreateArrayAligned uses at least pointer alignment":
+    let p = cCreateArrayAligned(byte, 3)
+    check (cast[uint](p) and uint(sizeof(pointer) - 1)) == 0
+    cDeallocAligned(p)
 
   test "cCreate zeroes a single value":
     let p = cCreate(Item)

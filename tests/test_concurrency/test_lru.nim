@@ -412,6 +412,17 @@ proc getOrReturn(lru: var ConcurrentLruCache[int, int], key: int): int =
   -1
 
 suite "ConcurrentLruCache Tests":
+  test "shards are cache line aligned":
+    for shardBits in [0, 2, 4]:
+      var lru: ConcurrentLruCache[int, int]
+      lru.init(1024, shardBits = shardBits)
+      check (cast[uint](lru.shards) and uint(CACHE_LINE_SIZE - 1)) == 0
+      for i in 0 ..< lru.numShards():
+        check (cast[uint](addr lru.shards[i].lock) and uint(CACHE_LINE_SIZE - 1)) == 0
+        check (cast[uint](addr lru.shards[i].usedCount) and uint(CACHE_LINE_SIZE - 1)) ==
+          0
+      lru.dispose()
+
   test "defaultShardBits":
     # Smallest shardBits b such that (1 shl b) >= cpuCount * 4
     check:

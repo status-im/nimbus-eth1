@@ -753,7 +753,7 @@ proc init*[K, V](
     # per-shard capacity (ceiling div); total effective capacity is shardCapacity * shardCount
     let shardCapacity = (capacity + shardCount - 1) div shardCount
     let shardInitialSize = (initialSize + shardCount - 1) div shardCount
-    let shards = cCreateArray(Shard[K, V], shardCount)
+    let shards = cCreateArrayAligned(Shard[K, V], shardCount)
     for i in 0 ..< shardCount:
       shards[i].cache = LruCache[K, V].init(shardCapacity, shardInitialSize)
       shards[i].lock.init()
@@ -795,7 +795,7 @@ proc dispose*[K, V](lru: var ConcurrentLruCache[K, V]) =
       for i in 0 ..< lru.numShards():
         lru.shards[i].cache.dispose()
         lru.shards[i].lock.dispose()
-      cDealloc(lru.shards)
+      cDeallocAligned(lru.shards)
       lru.shards = nil
     else:
       lru.cache.dispose()
