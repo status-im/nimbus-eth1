@@ -259,14 +259,20 @@ template verifyRlp(node: openArray[byte]): (HashKey, NibblesBuf) =
       if nChewOff == path.len:
         return ok(link)
       return err(PartTrkLeafPfxMismatch)
+    if nChewOff < segm.len:
+      # The path leaves the extension, so the key is not in the trie
+      return err(PartTrkLeafPfxMismatch)
   of 17:
     nChewOff = 1
     link = rlpNode.listElem(path[0].int).rlpNodeToBytes()
+    if link.len == 0:
+      # The branch has no child for the path, so the key is not in the trie
+      return err(PartTrkLinkExpected)
   else:
     return err(PartTrkGarbledNode)
 
   let nextKey = HashKey.fromBytes(link).valueOr:
-    return err(PartTrkLinkExpected)
+    return err(PartTrkGarbledNode)
 
   (nextKey, path.slice(nChewOff))
 
@@ -280,7 +286,8 @@ proc trackRlpNodes(
      {.gcsafe, raises: [RlpError]} =
   ## Verify rlp-encoded node chain created by `chainRlpNodes()`.
   if nextIndex > chain.high:
-    return err(PartTrkLinkExpected)
+    # A node on the path is missing, which proves nothing about the key
+    return err(PartTrkFollowUpKeyMismatch)
   if path.len == 0:
     return err(PartTrkEmptyPath)
 
@@ -308,10 +315,8 @@ proc trackRlpNodes(
       if visitedNodes.contains(nodeHash):
         return err(PartTrkFollowUpKeyMismatch)
       if nodeHash notin nodes:
-        if start:
-          return err(PartTrkFollowUpKeyMismatch)
-        else:
-          return err(PartTrkLinkExpected)
+        # A node on the path is missing, which proves nothing about the key
+        return err(PartTrkFollowUpKeyMismatch)
       visitedNodes.incl(nodeHash)
       nodes.getOrDefault(nodeHash)
   if path.len == 0:

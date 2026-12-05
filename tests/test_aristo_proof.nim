@@ -299,3 +299,20 @@ suite "Aristo proof verification":
       check:
         verifyRes1.isErr()
         verifyRes2.isErr()
+
+  test "Proof missing a node on the path of an existing key":
+    for i in 1..numValues:
+      let indexBytes = getBytes(i)
+      trie.put(keccak256(indexBytes).data, indexBytes)
+
+    let root = trie.rootHash()
+    for i in 1..numValues:
+      let
+        key = keccak256(getBytes(i))
+        proof = trie.getBranch(key.data)
+      # Each node of the path is missing in turn.
+      for missing in 0..proof.high:
+        let truncated = proof[0 ..< missing] & proof[missing + 1 .. ^1]
+        check:
+          verifyProof(truncated, root, key).isErr()
+          verifyProof(toNodesTable(truncated), root, key).isErr()
