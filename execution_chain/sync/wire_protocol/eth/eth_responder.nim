@@ -95,19 +95,18 @@ proc newBlockHashesThunk[PROTO](peer: Peer; data: Rlp) {.
   PROTO.rlpxWithPacketHandler(NewBlockHashesPacket, peer, data, [hashes]):
     await newBlockHashesUserHandler(peer, packet)
 
-proc transactionsUserHandler[PROTO](peer: Peer; packet: TransactionsPacket;
-                                    msgSize: int) {.
+proc transactionsUserHandler[PROTO](peer: Peer; packet: TransactionsPacket) {.
     async: (raises: [CancelledError, EthP2PError]).} =
   when trEthTraceGossipOk:
     trace trEthRecvReceived & "Transactions (0x02)", peer,
           transactions = packet.transactions.len
   let ctx = peer.networkState(PROTO)
-  await ctx.handleTransactionsBroadcast(packet, peer, msgSize)
+  await ctx.handleTransactionsBroadcast(packet, peer)
 
 proc transactionsThunk[PROTO](peer: Peer; data: Rlp) {.
     async: (raises: [CancelledError, EthP2PError]).} =
   PROTO.rlpxWithPacketHandler(TransactionsPacket, peer, data, [transactions]):
-    await transactionsUserHandler[PROTO](peer, packet, data.rawData.len)
+    await transactionsUserHandler[PROTO](peer, packet)
 
 
 proc getBlockHeadersUserHandler[PROTO](response: Responder;
@@ -386,9 +385,8 @@ proc eth69OrLaterPeerConnected[PROTO](peer: Peer) {.async: (
   peer.state(PROTO).latest = m.latest
   peer.state(PROTO).latestHash = m.latestHash
 
-  # Announce our pooled tx hashes to the new peer; only enqueues an
-  # action, the actual sends run in a background worker.
-  await ctx.scheduleTxAnnounceToNewPeer(peer)
+  # Announce our pooled tx hashes to the new peer, in the background.
+  ctx.scheduleTxAnnounceToNewPeer(peer)
 
 template registerCommonThunk(protocol: ProtocolInfo, PROTO: type) =
   registerMsg(protocol, NewBlockHashesMsg, "newBlockHashes",

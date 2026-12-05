@@ -34,13 +34,6 @@ declareHistogram nec_txgossip_hashes_per_announcement,
 declareHistogram nec_txgossip_hashes_per_request,
   "Hashes per sent GetPooledTransactions (0x09) request",
   buckets = countBuckets
-declareGauge nec_txgossip_action_queue_len,
-  "Actions waiting in the tx gossip action queue"
-declareHistogram nec_txgossip_action_queue_wait_seconds,
-  "Time an action waited in the tx gossip action queue before it ran",
-  buckets = [0.001, 0.01, 0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 300.0]
-declareGauge nec_txgossip_queued_tx_bytes,
-  "Estimated memory of received Transactions (0x02) packets waiting for or in import"
 declareGauge nec_txgossip_pending_announced_hashes,
   "Announced hashes waiting for or in a pooled transactions fetch"
 declareGauge nec_txgossip_pending_announced_hashes_peer_max,
@@ -48,7 +41,7 @@ declareGauge nec_txgossip_pending_announced_hashes_peer_max,
 declareGauge nec_txgossip_seen_transactions,
   "Entries in the seen transactions table"
 declareCounter nec_txgossip_dropped,
-  "Tx gossip items dropped because a queue was full", labels = ["reason"]
+  "Tx gossip items dropped", labels = ["reason"]
 declareHistogram nec_txgossip_add_tx_seconds,
   "Time spent in txPool.addTx for transactions received from peers",
   labels = ["result"],
@@ -58,17 +51,15 @@ declareCounter nec_txgossip_quota_waits,
   "Waits for the tx gossip quota", labels = ["operation"]
 declareCounter nec_txgossip_quota_wait_seconds,
   "Time spent waiting for the tx gossip quota", labels = ["operation"]
-declareHistogram nec_txgossip_action_run_seconds,
-  "Time an action of the tx gossip action queue ran", labels = ["action"],
-  buckets = [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0]
-declareGauge nec_txgossip_queued_actions_peer_max,
-  "Largest number of queued tx gossip actions of a single peer"
+declareHistogram nec_txgossip_transactions_handle_seconds,
+  "Time a received Transactions (0x02) message held the handler of its peer",
+  buckets = [0.0001, 0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
 declareCounter nec_txgossip_add_tx_rejected,
   "Transactions received from peers that txPool.addTx rejected",
   labels = ["error"]
 declareCounter nec_txgossip_known_txs_skipped,
   "Received or announced transactions skipped as already in the pool, " &
-  "queued for import or recently rejected", labels = ["reason"]
+  "being imported or recently rejected", labels = ["reason"]
 declareHistogram nec_txgossip_fetch_seconds,
   "Time a pooled transactions fetch of the announcements of a peer ran",
   buckets = [0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0]
@@ -91,7 +82,7 @@ const
   MAX_PENDING_ANNOUNCED_PER_PEER* = 4096
     ## Announced hashes of one peer that may wait for or be in a fetch.
     ## Further announced hashes are ignored until the pending ones resolve.
-  MAX_REJECTED_TXS* = 16384
+  MAX_REJECTED_TXS* = 65536
     ## Recently rejected transactions that are remembered.
   REJECTED_TX_TTL = chronos.minutes(5)
     ## How long a rejected transaction is not imported or fetched again.
@@ -118,44 +109,6 @@ template awaitQuota(bcParam: EthWireRef, costParam: float, protocolIdParam: stri
   except CatchableError as exc:
     debug "Error while waiting broadcast quota",
       cost = cost, protocolId = protocolId, msg = exc.msg
-
-template reqisterAction(wire: EthWireRef, actionDesc: string, body) =
-  block:
-    let queuedAt = Moment.now()
-    proc actionHandler(): Future[void] {.async: (raises: [CancelledError]).} =
-      let start = Moment.now()
-      nec_txgossip_action_queue_wait_seconds.observe(
-        (start - queuedAt).toSeconds())
-      debug "Invoking broadcast action", desc=actionDesc
-      try:
-        body
-      finally:
-        nec_txgossip_action_run_seconds.observe(
-          (Moment.now() - start).toSeconds(), labelValues = [actionDesc])
-
-    await wire.actionQueue.addLast(actionHandler)
-    nec_txgossip_action_queue_len.set(wire.actionQueue.len.int64)
-
-proc updateQueuedActions(wire: EthWireRef, peerId: NodeId, delta: int) =
-  let n = wire.queuedActions.getOrDefault(peerId) + delta
-  if n <= 0:
-    wire.queuedActions.del(peerId)
-  else:
-    wire.queuedActions[peerId] = n
-  var peerMax = 0
-  for v in wire.queuedActions.values:
-    peerMax = max(peerMax, v)
-  nec_txgossip_queued_actions_peer_max.set(peerMax.int64)
-
-template reqisterPeerAction(wire: EthWireRef, peerId: NodeId,
-                            actionDesc: string, body) =
-  ## `reqisterAction()` counted against the queued actions of `peerId`.
-  wire.updateQueuedActions(peerId, 1)
-  wire.reqisterAction(actionDesc):
-    try:
-      body
-    finally:
-      wire.updateQueuedActions(peerId, -1)
 
 func allowedOpsPerSecondCost(n: int): float =
   const replenishRate = (maxOperationQuota / fullReplenishTime.nanoseconds.float)
@@ -265,9 +218,9 @@ proc syncerRunning*(wire: EthWireRef): bool =
 
 proc handleTransactionsBroadcast*(wire: EthWireRef,
                                   packet: TransactionsPacket,
-                                  peer: Peer,
-                                  msgSize: int) {.async: (raises: [CancelledError]).} =
-  ## `msgSize` is the encoded size of the transaction list.
+                                  peer: Peer) {.async: (raises: [CancelledError]).} =
+  ## Imports the transactions in the handler of the sending peer, so a peer
+  ## sending faster than they are imported waits for its own messages.
   nec_txgossip_txs_per_message.observe(
     packet.transactions.len.int64, labelValues = ["transactions"])
 
@@ -281,15 +234,16 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
     number = packet.transactions.len
 
   # Most transactions arrive from several peers. Skip the ones the pool has
-  # already, that are queued for import or that were rejected recently,
-  # before queuing anything. Record the sender so the transaction is not sent
-  # back to it.
-  let peerId = peer.id
+  # already, that another peer's message is importing or that were rejected
+  # recently. Record the sender so the transaction is not sent back to it.
+  let
+    start = Moment.now()
+    peerId = peer.id
   var
     fresh: seq[(int, Hash32)]
       ## Index into `packet.transactions` and hash of each transaction to
       ## import. Indices rather than copies of the transactions.
-    inPool, queued, rejected = 0
+    inPool, importing, rejected = 0
   for txIndex, tx in packet.transactions:
     if tx.txType == TxEip4844:
       # Disallow blob transaction broadcast
@@ -301,8 +255,8 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
     if txHash in wire.txPool:
       inc inPool
       wire.markSeen(txHash, peerId)
-    elif txHash in wire.queuedTxHashes:
-      inc queued
+    elif txHash in wire.importingTxHashes:
+      inc importing
       wire.markSeen(txHash, peerId)
     elif wire.recentlyRejected(txHash):
       inc rejected
@@ -311,47 +265,35 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
 
   if inPool > 0:
     nec_txgossip_known_txs_skipped.inc(inPool, labelValues = ["in_pool"])
-  if queued > 0:
-    nec_txgossip_known_txs_skipped.inc(queued, labelValues = ["queued"])
+  if importing > 0:
+    nec_txgossip_known_txs_skipped.inc(importing, labelValues = ["importing"])
   if rejected > 0:
     nec_txgossip_known_txs_skipped.inc(rejected, labelValues = ["rejected"])
   if fresh.len == 0:
     return
 
-  if wire.actionQueue.full:
-    debug "Action queue full, dropping transaction broadcast",
-      number = packet.transactions.len
-    nec_txgossip_dropped.inc(labelValues = ["transactions_queue_full"])
-    return
-
-  # Decoded objects plus their variable size parts, which take about as much
-  # as their encoding. The whole packet stays alive while queued.
-  let memory = packet.transactions.len * sizeof(Transaction) + msgSize
-  wire.queuedTxBytes += memory
-  nec_txgossip_queued_tx_bytes.set(wire.queuedTxBytes.int64)
   for (_, txHash) in fresh:
-    wire.queuedTxHashes.incl txHash
+    wire.importingTxHashes.incl txHash
+  try:
+    for (txIndex, txHash) in fresh:
+      # Mark the sender before addTx: the pool's onAddedTx callback fires
+      # synchronously inside addTx and the sender must already be excluded
+      # from the rebroadcast.
+      wire.markSeen(txHash, peerId)
 
-  wire.reqisterPeerAction(peerId, "TxPool consume incoming transactions"):
-    try:
-      for (txIndex, txHash) in fresh:
-        # Mark the sender before addTx: the pool's onAddedTx callback fires
-        # synchronously inside addTx and the sender must already be excluded
-        # from the rebroadcast.
-        wire.markSeen(txHash, peerId)
-
-        wire.timedAddTx(packet.transactions[txIndex]).isOkOr:
-          wire.rememberRejected(txHash, error)
-          await sleepAsync(ZeroDuration)
-          continue
-
+      wire.timedAddTx(packet.transactions[txIndex]).isOkOr:
+        wire.rememberRejected(txHash, error)
         await sleepAsync(ZeroDuration)
-        awaitQuota(wire, txPoolProcessCost, "adding into txpool")
-    finally:
-      wire.queuedTxBytes -= memory
-      nec_txgossip_queued_tx_bytes.set(wire.queuedTxBytes.int64)
-      for (_, txHash) in fresh:
-        wire.queuedTxHashes.excl txHash
+        continue
+
+      await sleepAsync(ZeroDuration)
+      awaitQuota(wire, txPoolProcessCost, "adding into txpool")
+  finally:
+    for (_, txHash) in fresh:
+      wire.importingTxHashes.excl txHash
+    wire.updateSeenMetric()
+    nec_txgossip_transactions_handle_seconds.observe(
+      (Moment.now() - start).toSeconds())
 
 func supportsEth(peer: Peer): bool =
   peer.supports(eth71) or peer.supports(eth70) or peer.supports(eth69)
@@ -625,6 +567,7 @@ proc fetchLoop(wire: EthWireRef, peer: Peer, fetch: PeerFetchRef)
       finally:
         nec_txgossip_fetch_seconds.observe((Moment.now() - start).toSeconds())
         wire.updatePendingAnnounced(peerId, -batch.txHashes.len)
+        wire.updateSeenMetric()
   finally:
     if wire.peerFetches.getOrDefault(peerId) == fetch:
       wire.peerFetches.del(peerId)
@@ -881,19 +824,24 @@ proc announcePooledTxsToPeer(wire: EthWireRef, peer: Peer)
     awaitQuota(wire, txGossipCost, "announce pool to new peer")
     i = j
 
-proc scheduleTxAnnounceToNewPeer*(wire: EthWireRef, peer: Peer)
+proc announceToNewPeer(wire: EthWireRef, peer: Peer)
     {.async: (raises: [CancelledError]).} =
+  try:
+    await wire.announcePooledTxsToPeer(peer)
+  finally:
+    wire.newPeerAnnounces.del(peer.id)
+
+proc scheduleTxAnnounceToNewPeer*(wire: EthWireRef, peer: Peer) =
+  ## Announce our pooled transactions to a new peer in the background.
   if wire.syncerRunning():
     return
   if wire.txPool.len == 0:
     return
-  if wire.actionQueue.full:
-    debug "Action queue full, skipping tx announce to new peer"
-    nec_txgossip_dropped.inc(labelValues = ["new_peer_announce_queue_full"])
+  if peer.id in wire.newPeerAnnounces:
     return
-
-  wire.reqisterAction("Announce pooled txs to new peer"):
-    await wire.announcePooledTxsToPeer(peer)
+  let announce = wire.announceToNewPeer(peer)
+  if not announce.finished():
+    wire.newPeerAnnounces[peer.id] = announce
 
 proc tickerLoop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
   while true:
@@ -908,35 +856,26 @@ proc tickerLoop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
       res = await race(wire.cleanupTimer, wire.brUpdateTimer)
 
     if res == wire.cleanupTimer:
-      wire.reqisterAction("Periodical cleanup"):
-        await wire.cleanupSeenTransactions()
+      await wire.cleanupSeenTransactions()
 
     if res == wire.brUpdateTimer:
-      wire.reqisterAction("Periodical blockRangeUpdate"):
-        let
-          packet = BlockRangeUpdatePacket(
-            earliest: 0,
-            latest: wire.chain.latestNumber,
-            latestHash: wire.chain.latestHash,
-          )
+      let
+        packet = BlockRangeUpdatePacket(
+          earliest: 0,
+          latest: wire.chain.latestNumber,
+          latestHash: wire.chain.latestHash,
+        )
 
-        for peer in wire.peers69OrLater:
-          try:
-            await peer.blockRangeUpdate(packet)
-          except EthP2PError as exc:
-            debug "Broadcast block range update failed",
-              msg=exc.msg
-          awaitQuota(wire, blockRangeUpdateCost, "broadcast blockRangeUpdate")
+      for peer in wire.peers69OrLater:
+        try:
+          await peer.blockRangeUpdate(packet)
+        except EthP2PError as exc:
+          debug "Broadcast block range update failed",
+            msg=exc.msg
+        awaitQuota(wire, blockRangeUpdateCost, "broadcast blockRangeUpdate")
 
 proc setupTokenBucket*(): TokenBucket =
   TokenBucket.new(maxOperationQuota.int, fullReplenishTime)
-
-proc actionLoop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
-  while true:
-    let action = await wire.actionQueue.popFirst()
-    nec_txgossip_action_queue_len.set(wire.actionQueue.len.int64)
-    await action()
-    wire.updateSeenMetric()
 
 proc stop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
   # Detach the pool callback first so a late addTx cannot touch the
@@ -947,8 +886,8 @@ proc stop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
   var waitedFutures = @[wire.tickerHeartbeat.cancelAndWait()]
   if not wire.txGossipHeartbeat.isNil:
     waitedFutures.add wire.txGossipHeartbeat.cancelAndWait()
-  for fut in wire.actionHeartbeat:
-    waitedFutures.add fut.cancelAndWait()
+  for announce in wire.newPeerAnnounces.values:
+    waitedFutures.add announce.cancelAndWait()
   for fetch in wire.peerFetches.values:
     if not fetch.loop.isNil:
       waitedFutures.add fetch.loop.cancelAndWait()

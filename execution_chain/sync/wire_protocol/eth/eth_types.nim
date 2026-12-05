@@ -126,8 +126,6 @@ type
       ## and an `initHashSet[NodeId]()` allocates 128 slots of 40 bytes to hold
       ## a single 32-byte id - 5KiB per announced transaction.
 
-  ActionHandler* = proc(): Future[void] {.async: (raises: [CancelledError]).}
-
   PeerFetchRef* = ref object
     ## Pooled transactions fetch of one peer, one request at a time.
     pending*: NewPooledTransactionHashesPacket
@@ -141,25 +139,19 @@ type
     quota* : TokenBucket
     seenTransactions*: Table[Hash32, SeenObject]
     tickerHeartbeat*: Future[void].Raising([CancelledError])
-    actionHeartbeat*: seq[Future[void].Raising([CancelledError])]
-    actionQueue*: AsyncQueue[ActionHandler]
     gossipEnabled*: bool
     cleanupTimer*: Future[void].Raising([CancelledError])
     brUpdateTimer*: Future[void].Raising([CancelledError])
     pendingTxGossip*: AsyncQueue[Hash32]
     txGossipHeartbeat*: Future[void].Raising([CancelledError])
-    queuedTxBytes*: int
-      ## Estimated memory of received Transactions packets waiting for or in
-      ## import
     pendingAnnounced*: Table[NodeId, int]
       ## Announced hashes per peer waiting for or in a pooled transactions fetch
-    queuedActions*: Table[NodeId, int]
-      ## Transactions imports and pooled transactions fetches per peer waiting
-      ## for or in the action queue
     peerFetches*: Table[NodeId, PeerFetchRef]
       ## Running pooled transactions fetches per peer
-    queuedTxHashes*: HashSet[Hash32]
-      ## Transactions of queued Transactions packets not imported yet
+    importingTxHashes*: HashSet[Hash32]
+      ## Transactions of received Transactions messages being imported
+    newPeerAnnounces*: Table[NodeId, Future[void].Raising([CancelledError])]
+      ## Running announcements of our pooled transactions to new peers
     rejectedTxs*: LruCache[Hash32, Moment]
       ## Recently rejected received transactions and when
 
