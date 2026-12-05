@@ -139,6 +139,14 @@ proc readValue(reader: var JsonReader[JGenesis], value: var seq[byte])
   wrapError:
     value = hexToSeqByte(reader.readValue(string))
 
+proc readValue(reader: var JsonReader[JGenesis], value: var ExtraData)
+    {.gcsafe, raises: [SerializationError, IOError].} =
+  wrapError:
+    let data = hexToSeqByte(reader.readValue(string))
+    if data.len > 32:
+      reader.raiseUnexpectedValue("extraData exceeds 32 bytes")
+    value = toExtraData(data)
+
 proc readValue(reader: var JsonReader[JGenesis], value: var Address)
     {.gcsafe, raises: [SerializationError, IOError].} =
   wrapError:
@@ -281,7 +289,7 @@ proc loadGenesisFromFolder(inputPath: string): Genesis =
     error "Error when looking for genesis file", path=inputPath, msg=exc.msg
     nil
 
-proc loadGenesis(inputPath: string): Genesis =
+proc loadGenesis*(inputPath: string): Genesis =
   if isDir(inputPath):
     loadGenesisFromFolder(inputPath)
   else:

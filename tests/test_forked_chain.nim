@@ -116,7 +116,7 @@ proc makeBlk(txFrame: CoreDbTxRef, number: BlockNumber, parentBlk: Block): Block
 
 proc makeBlk(txFrame: CoreDbTxRef, number: BlockNumber, parentBlk: Block, extraData: byte): Block =
   var blk = txFrame.makeBlk(number, parentBlk)
-  blk.header.extraData = @[extraData]
+  blk.header.extraData = toExtraData([extraData])
   blk
 
 template checkHeadHash(chain: ForkedChainRef, hashParam: Hash32) =

@@ -13,6 +13,7 @@ import
   chronicles,
   eth/common/[hashes, headers, base, eth_types_rlp],
   web3/eth_api_types,
+  ../../execution_api/engine_client,
   ../engine/types,
   ../engine/engine,
   ../engine/header_store,
@@ -33,7 +34,8 @@ proc verifyOutputRoot(
     blkTag = BlockTag(kind: bidNumber, number: Quantity(blkNum))
     (backend, backendIdx) = ?(opEngine.executionBackendFor(GetBlockByNumber))
     blk = ?((await backend.eth_getBlockByNumber(blkTag, false)).tagBackend(backendIdx))
-    header = convHeader(blk)
+    header = toBlockHeader(blk).valueOr:
+      return err((VerificationError, error, backendIdx))
 
   if header.number != blkNum:
     let e = (VerificationError, "op-stack block number mismatch", backendIdx)

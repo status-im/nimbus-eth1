@@ -17,7 +17,7 @@ import
   eth/common/eth_types_rlp,
   eth/rlp,
   eth/trie/[ordered_trie, trie_defs],
-  ../../execution_chain/beacon/web3_eth_conv,
+  ../../execution_api/engine_client,
   ../../execution_chain/constants,
   ./types,
   ./header_store,
@@ -28,36 +28,6 @@ logScope:
   topics = "vp_engine"
 
 const HISTORY_SERVE_WINDOW = 8191'u64
-
-func convHeader*(blk: eth_api_types.BlockObject): Header =
-  let nonce = blk.nonce.valueOr:
-    default(Bytes8)
-
-  return Header(
-    parentHash: blk.parentHash,
-    ommersHash: blk.sha3Uncles,
-    coinbase: blk.miner,
-    stateRoot: blk.stateRoot,
-    transactionsRoot: blk.transactionsRoot,
-    receiptsRoot: blk.receiptsRoot,
-    logsBloom: blk.logsBloom,
-    difficulty: blk.difficulty,
-    number: base.BlockNumber(distinctBase(blk.number)),
-    gasLimit: GasInt(blk.gasLimit.uint64),
-    gasUsed: GasInt(blk.gasUsed.uint64),
-    timestamp: ethTime(blk.timestamp),
-    extraData: seq[byte](blk.extraData),
-    mixHash: Bytes32(distinctBase(blk.mixHash)),
-    nonce: nonce,
-    baseFeePerGas: blk.baseFeePerGas,
-    withdrawalsRoot: blk.withdrawalsRoot,
-    blobGasUsed: blk.blobGasUsed.u64,
-    excessBlobGas: blk.excessBlobGas.u64,
-    parentBeaconBlockRoot: blk.parentBeaconBlockRoot,
-    requestsHash: blk.requestsHash,
-    blockAccessListHash: blk.blockAccessListHash,
-    slotNumber: blk.slotNumber,
-  )
 
 func isEIP2935Active(engine: RpcVerificationEngine, header: Header): bool =
   engine.eip2935ForkTime.isSome() and header.timestamp >= engine.eip2935ForkTime.get()
@@ -115,7 +85,8 @@ proc getTrustedHeader(
   let
     (backend, backendIdx) = ?(engine.executionBackendFor(GetBlockByHash))
     blk = ?((await backend.eth_getBlockByHash(hash, false)).tagBackend(backendIdx))
-    header = convHeader(blk)
+    header = toBlockHeader(blk).valueOr:
+      return err((VerificationError, error, backendIdx))
 
   if header.computeBlockHash != hash:
     return err(
@@ -158,7 +129,8 @@ proc getTrustedBlock(
     blk = ?(
       (await backend.eth_getBlockByHash(hash, fullTransactions)).tagBackend(backendIdx)
     )
-    header = convHeader(blk)
+    header = toBlockHeader(blk).valueOr:
+      return err((VerificationError, error, backendIdx))
 
   if header.computeBlockHash != hash:
     return err(
@@ -333,7 +305,8 @@ proc walkBlocks(
           err((BackendFetchError, "block download failed or cancelled", backendIdx))
       let
         blk = ?(futBlk.value().tagBackend(backendIdx))
-        h = convHeader(blk)
+        h = toBlockHeader(blk).valueOr:
+          return err((VerificationError, error, backendIdx))
       downloadedHeaders[blk.hash] = h
 
     while nextNum > fetchNum:
@@ -475,11 +448,10 @@ proc getBlock*(
     )
 
   # verify the block
-  ?(
-    (await engine.verifyHeader(anchor, trust, convHeader(blk), blk.hash)).tagBackend(
-      backendIdx
-    )
-  )
+  let header = toBlockHeader(blk).valueOr:
+    return err((VerificationError, error, backendIdx))
+
+  ?((await engine.verifyHeader(anchor, trust, header, blk.hash)).tagBackend(backendIdx))
 
   ?(verifyBlock(blk, fullTransactions).tagBackend(backendIdx))
 
@@ -516,11 +488,10 @@ proc getBlock*(
     )
 
   # verify the block
-  ?(
-    (await engine.verifyHeader(anchor, trust, convHeader(blk), blk.hash)).tagBackend(
-      backendIdx
-    )
-  )
+  let header = toBlockHeader(blk).valueOr:
+    return err((VerificationError, error, backendIdx))
+
+  ?((await engine.verifyHeader(anchor, trust, header, blk.hash)).tagBackend(backendIdx))
 
   ?(verifyBlock(blk, fullTransactions).tagBackend(backendIdx))
 
@@ -541,7 +512,8 @@ proc getHeader*(
     (backend, backendIdx) = ?(engine.executionBackendFor(GetBlockByHash))
     blk = ?((await backend.eth_getBlockByHash(blockHash, false)).tagBackend(backendIdx))
 
-  let header = convHeader(blk)
+  let header = toBlockHeader(blk).valueOr:
+    return err((VerificationError, error, backendIdx))
 
   if blockHash != blk.hash:
     return err(
@@ -583,7 +555,8 @@ proc getHeader*(
     blk =
       ?((await backend.eth_getBlockByNumber(blockTag, false)).tagBackend(backendIdx))
 
-  let header = convHeader(blk)
+  let header = toBlockHeader(blk).valueOr:
+    return err((VerificationError, error, backendIdx))
 
   if n != header.number:
     return err(

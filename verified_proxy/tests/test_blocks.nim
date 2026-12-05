@@ -12,6 +12,7 @@ import
   unittest2,
   chronos,
   web3/[eth_api_types, eth_api],
+  ../../execution_api/engine_client,
   ../engine/header_store,
   ../engine/blocks,
   ../engine/types,
@@ -35,7 +36,7 @@ suite "test verified blocks":
       let blk = getBlockFromJson("verified_proxy/tests/data/" & blockName & ".json")
 
       ts.loadBlock(blk)
-      engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
+      engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
 
       let verifiedBlk = waitFor frontend.eth_getBlockByHash(blk.hash, true)
 
@@ -51,7 +52,7 @@ suite "test verified blocks":
     let blk = getBlockFromJson("verified_proxy/tests/data/sepolia_amsterdam.json")
 
     ts.loadBlock(blk)
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
 
     let
       fullBlk = waitFor frontend.eth_getBlockByHash(blk.hash, true)
@@ -81,8 +82,8 @@ suite "test verified blocks":
     engine.headerStore.clear()
 
     ts.loadBlock(blk)
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     var verifiedBlk = waitFor frontend.eth_getBlockByNumber(numberTag, true)
     check:
@@ -119,8 +120,8 @@ suite "test verified blocks":
 
       ts.loadBlock(blk)
       if i == sourceBlockNum:
-        engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-        engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+        engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+        engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     # the walk reaches at most maxBlockWalk blocks below the anchor
     for i in targetBlockNum + 1 ..< sourceBlockNum:
@@ -157,8 +158,8 @@ suite "test verified blocks":
 
       ts.loadBlock(blk)
       if i == sourceBlockNum:
-        engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-        engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+        engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+        engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     # with an archive backend the walk is skipped in favour of EIP-2935, which
     # is not active on the test fixtures
@@ -185,7 +186,7 @@ suite "test verified blocks":
       hash = blk.hash
 
     ts.loadBlock(blk)
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
 
     let
       uncleCountByHash = waitFor frontend.eth_getUncleCountByBlockHash(hash)

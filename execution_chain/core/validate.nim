@@ -63,9 +63,7 @@ proc validateHeader(
 ): Result[void, string] =
   ## Validate that the header is structurally sound: all checks that do not
   ## require block bodies, blobs etc
-  if header.isGenesis:
-    if header.extraData.len > 32:
-      return err("Header.extraData larger than 32 bytes")
+  if header.isGenesis():
     return ok()
 
   template inDAOExtraRange(blockNumber: BlockNumber): bool =
@@ -76,9 +74,6 @@ proc validateHeader(
     let DAOHigh = daoForkBlock + DAOForkExtraRange
     daoForkBlock <= blockNumber and
       blockNumber < DAOHigh
-
-  if header.extraData.len > 32:
-    return err("Header.extraData larger than 32 bytes")
 
   if header.gasUsed < 0 or header.gasUsed > header.gasLimit:
     return err("gasUsed should be non negative and smaller or equal gasLimit")

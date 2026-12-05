@@ -63,9 +63,9 @@ proc setupTestingRpc*(ben: BeaconEngineRef, server: RpcServer) =
             Opt.none(seq[TxItemRef])
         extra =
           if extraData.isSome:
-            Opt.some(distinctBase(extraData.get))
+            Opt.some(toExtraData(distinctBase(extraData.get)))
           else:
-            Opt.none(seq[byte])
+            Opt.none(ExtraData)
         bundle = ben.generateTestingBundle(parentHash, attrs, txs, extra).valueOr:
           raise newException(ValueError, error)
         timestamp = ethTime bundle.payload.timestamp

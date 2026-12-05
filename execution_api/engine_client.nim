@@ -34,24 +34,24 @@ export
 type
   FixedBytes[N: static int] = engine_api_types.FixedBytes[N]
 
-template wrapTry(body: untyped) =
+template wrapTry(body: untyped): untyped =
   try:
     body
   except ValueError as e:
-    return err(e.msg)
+    err(e.msg)
   except RpcResponseError as ex:
-    return err(toJsonError(ex))
+    err(toJsonError(ex))
   except JsonRpcError as ex:
-    return err(ex.msg)
+    err(ex.msg)
   except JsonReaderError as ex:
-    return err(ex.formatMsg("rpc"))
+    err(ex.formatMsg("rpc"))
   except CatchableError as ex:
-    return err(ex.msg)
+    err(ex.msg)
 
-template wrapTrySimpleRes(body: untyped) =
+template wrapTrySimpleRes(body: untyped): untyped =
   wrapTry:
     let res = waitFor body
-    return ok(res)
+    ok(res)
 
 proc forkchoiceUpdatedV1*(client: RpcClient,
       update: ForkchoiceState,
@@ -306,8 +306,10 @@ proc maybeBool(n: Opt[Quantity]): Opt[bool] =
     return Opt.none(bool)
   Opt.some(n.get.bool)
 
-proc toBlockHeader*(bc: BlockObject): Header =
-  Header(
+proc toBlockHeader*(bc: BlockObject): Result[Header, string] =
+  if bc.extraData.len > 32:
+    return err("extraData exceeds the 32-byte limit")
+  ok(Header(
     number         : distinctBase(bc.number),
     parentHash     : bc.parentHash,
     nonce          : toBlockNonce(bc.nonce),
@@ -318,7 +320,7 @@ proc toBlockHeader*(bc: BlockObject): Header =
     receiptsRoot   : bc.receiptsRoot,
     coinbase       : bc.miner,
     difficulty     : bc.difficulty,
-    extraData      : bc.extraData.data,
+    extraData      : toExtraData(bc.extraData.data),
     mixHash        : Bytes32 bc.mixHash,
     gasLimit       : bc.gasLimit.GasInt,
     gasUsed        : bc.gasUsed.GasInt,
@@ -331,7 +333,7 @@ proc toBlockHeader*(bc: BlockObject): Header =
     requestsHash   : bc.requestsHash,
     blockAccessListHash: bc.blockAccessListHash,
     slotNumber     : bc.slotNumber,
-  )
+  ))
 
 func vHashes(x: Opt[seq[Hash32]]): seq[VersionedHash] =
   if x.isNone: return
@@ -478,28 +480,28 @@ proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
 proc blockNumber*(client: RpcClient): Result[uint64, string] =
   wrapTry:
     let res = waitFor client.eth_blockNumber()
-    return ok(res.uint64)
+    ok(res.uint64)
 
 proc headerByNumber*(client: RpcClient, number: uint64): Result[Header, string] =
   wrapTry:
     let res = waitFor client.eth_getBlockByNumber(blockId(number), false)
     if res.isNil:
       return err("failed to get blockHeader: " & $number)
-    return ok(res.toBlockHeader)
+    res.toBlockHeader()
 
 proc headerByHash*(client: RpcClient, hash: Hash32): Result[Header, string] =
   wrapTry:
     let res = waitFor client.eth_getBlockByHash(hash, false)
     if res.isNil:
       return err("failed to get block: " & hash.data.toHex)
-    return ok(res.toBlockHeader)
+    res.toBlockHeader()
 
 proc latestHeader*(client: RpcClient): Result[Header, string] =
   wrapTry:
     let res = waitFor client.eth_getBlockByNumber(blockId("latest"), false)
     if res.isNil:
       return err("failed to get latest blockHeader")
-    return ok(res.toBlockHeader)
+    res.toBlockHeader()
 
 proc latestBlock*(client: RpcClient): Result[Block, string] =
   wrapTry:
@@ -507,11 +509,11 @@ proc latestBlock*(client: RpcClient): Result[Block, string] =
     if res.isNil:
       return err("failed to get latest blockHeader")
     let output = Block(
-      header: toBlockHeader(res),
+      header: ?toBlockHeader(res),
       transactions: toTransactions(res.transactions),
       withdrawals: res.withdrawals,
     )
-    return ok(output)
+    ok(output)
 
 proc blockByNumber*(client: RpcClient, number: uint64): Result[Block, string] =
   wrapTry:
@@ -519,18 +521,18 @@ proc blockByNumber*(client: RpcClient, number: uint64): Result[Block, string] =
     if res.isNil:
       return err("failed to get block " & $number)
     let output = Block(
-      header: toBlockHeader(res),
+      header: ?toBlockHeader(res),
       transactions: toTransactions(res.transactions),
       withdrawals: res.withdrawals,
     )
-    return ok(output)
+    ok(output)
 
 proc namedHeader*(client: RpcClient, name: string): Result[Header, string] =
   wrapTry:
     let res = waitFor client.eth_getBlockByNumber(name, false)
     if res.isNil:
       return err("failed to get named blockHeader")
-    return ok(res.toBlockHeader)
+    res.toBlockHeader()
 
 proc sendTransaction*(
     client: RpcClient, tx: PooledTransaction): Result[void, string] =
@@ -540,50 +542,50 @@ proc sendTransaction*(
     let txHash = keccak256(encodedTx)
     if txHash != getHash:
       return err("sendTransaction: tx hash mismatch")
-    return ok()
+    ok()
 
 proc balanceAt*(client: RpcClient, address: Address): Result[UInt256, string] =
   wrapTry:
     let res = waitFor client.eth_getBalance(address, blockId("latest"))
-    return ok(res)
+    ok(res)
 
 proc balanceAt*(client: RpcClient, address: Address, number: eth_types.BlockNumber): Result[UInt256, string] =
   wrapTry:
     let res = waitFor client.eth_getBalance(address, blockId(number))
-    return ok(res)
+    ok(res)
 
 proc nonceAt*(client: RpcClient, address: Address): Result[AccountNonce, string] =
   wrapTry:
     let res = waitFor client.eth_getTransactionCount(address, blockId("latest"))
-    return ok(res.AccountNonce)
+    ok(res.AccountNonce)
 
 proc txReceipt*(client: RpcClient, txHash: Hash32): Result[RPCReceipt, string] =
   wrapTry:
     let res = waitFor client.eth_getTransactionReceipt(txHash)
     if res.isNil:
       return err("failed to get receipt: " & txHash.data.toHex)
-    return ok(res.toRPCReceipt)
+    ok(res.toRPCReceipt)
 
 proc getReceipt*(client: RpcClient, txHash: Hash32): Result[ReceiptObject, string] =
   wrapTry:
     let res = waitFor client.eth_getTransactionReceipt(txHash)
     if res.isNil:
       return err("failed to get receipt: " & txHash.data.toHex)
-    return ok(res)
+    ok(res)
 
 proc txByHash*(client: RpcClient, txHash: Hash32): Result[RPCTx, string] =
   wrapTry:
     let res = waitFor client.eth_getTransactionByHash(txHash)
     if res.isNil:
       return err("failed to get transaction: " & txHash.data.toHex)
-    return ok(res.toRPCTx)
+    ok(res.toRPCTx)
 
 proc storageAt*(client: RpcClient, address: Address, slot: UInt256): Result[FixedBytes[32], string] =
   wrapTry:
     let res = waitFor client.eth_getStorageAt(address, slot, blockId("latest"))
-    return ok(res)
+    ok(res)
 
 proc storageAt*(client: RpcClient, address: Address, slot: UInt256, number: eth_types.BlockNumber): Result[FixedBytes[32], string] =
   wrapTry:
     let res = waitFor client.eth_getStorageAt(address, slot, blockId(number))
-    return ok(res)
+    ok(res)

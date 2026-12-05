@@ -87,7 +87,7 @@ func convLCHeader*(lcHeader: ForkyLightClientHeader): Result[Header, string] =
         gasLimit: GasInt(p.gas_limit),
         gasUsed: GasInt(p.gas_used),
         timestamp: EthTime(p.timestamp),
-        extraData: seq[byte](p.extra_data),
+        extraData: toExtraData(seq[byte](p.extra_data)),
         mixHash: p.prev_randao.data.to(Bytes32),
         nonce: default(Bytes8),
         baseFeePerGas: Opt.some(p.base_fee_per_gas),
