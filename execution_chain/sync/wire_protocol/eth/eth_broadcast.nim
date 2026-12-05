@@ -30,7 +30,13 @@ const
   blockRangeUpdateTicker = chronos.minutes(2)
   SOFT_RESPONSE_LIMIT* = 2 * 1024 * 1024
   # https://github.com/ethereum/devp2p/blob/master/caps/eth.md#newpooledtransactionhashes-0x08
-  MAX_TX_HASH_ANNOUNCE = 4096
+  MAX_TX_HASH_ANNOUNCE* = 4096
+  MAX_TXS_BROADCAST* = 4096
+    ## Transactions (0x02) messages with more transactions are rejected. The
+    ## spec sets no limit, this client sends at most `maxTxsPerFlush`.
+  MAX_POOLED_TXS_REQUEST* = 256
+    ## Hashes per GetPooledTransactions request, so also the most
+    ## transactions a PooledTransactions response may hold.
   PENDING_TX_GOSSIP_MAX* = 2048
   txGossipDebounce = chronos.milliseconds(250)
   maxTxsPerFlush* = 256
@@ -281,7 +287,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
       res: Opt[PooledTransactionsPacket]
       sumSize = 0'u64
 
-    while i < numTx:
+    while i < numTx and msg.txHashes.len < MAX_POOLED_TXS_REQUEST:
       let size = packet.txSizes[i]
       if sumSize + size > SOFT_RESPONSE_LIMIT.uint64:
         if msg.txHashes.len == 0:
