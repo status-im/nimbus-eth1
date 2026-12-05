@@ -83,21 +83,19 @@ export
 # ------------------------------------------------------------------------------
 
 proc new*(T: type TxPoolRef;
-          chain: ForkedChainRef,
-          flags: set[TxPoolFlags] = {}): T =
+          chain: ForkedChainRef): T =
   ## Constructor, returns a new tx-pool descriptor.
   new result
-  result.init(chain, flags)
+  result.init(chain)
 
 proc refresh*(xp: TxPoolRef) =
   # Refresh pool so it can adjust after a jump to the latest head. Any
   # previosly pooled data will be lost.
   let
     chain = xp.chain
-    flags = xp.flags
   xp.dispose()
   xp[].reset
-  xp.init(chain, flags)
+  xp.init(chain)
 
 # ------------------------------------------------------------------------------
 # TxPoolRef public getters

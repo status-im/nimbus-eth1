@@ -355,11 +355,6 @@ proc packerVmExec*(
   if txs.isSome:
     for item in txs.get:
       ?pst.vmExecPackItem(item)
-  elif xp.isOrdered:
-    for item in xp.byOrder:
-      let rc = pst.vmExecGrabItem(item)
-      if rc == StopCollecting:
-        break
   else:
     for item in xp.byPriceAndNonce:
       let rc = pst.vmExecGrabItem(item)
