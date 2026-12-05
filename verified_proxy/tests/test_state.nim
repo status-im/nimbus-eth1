@@ -14,9 +14,9 @@ import
   web3/[eth_api, eth_api_types],
   stew/byteutils,
   eth/common/[base, eth_types_rlp],
-  ../engine/blocks,
   ../engine/types,
   ../engine/header_store,
+  ../../execution_api/engine_client,
   ./test_utils,
   ./test_api_backend
 
@@ -55,8 +55,8 @@ suite "test state verification":
     # this is for optimistic state fetch
     ts.loadAccessList(tx, blk, accessList)
 
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     let
       verifiedBalance = waitFor frontend.eth_getBalance(address, latestTag)

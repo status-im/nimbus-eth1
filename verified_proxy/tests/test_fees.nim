@@ -14,7 +14,6 @@ import
   web3/[eth_api, eth_api_types],
   eth/common/eth_types_rlp,
   ../../execution_api/engine_client,
-  ../engine/blocks,
   ../engine/types,
   ../engine/header_store,
   ./test_utils,
