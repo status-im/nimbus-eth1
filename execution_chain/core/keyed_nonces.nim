@@ -31,6 +31,9 @@ const
   KEYED_NONCE_FIRST_USE* = STATE_BYTES_PER_STORAGE_SET * COST_PER_STATE_BYTE
   LEGACY_NONCE_KEYS* = default(seq[UInt256])
   NONCE_MANAGER = address"8250968c12e01a19d6f667b9b2f3b3a4d0e51cb7"
+  NONCE_MANAGER_CODE = [0x60'u8, 0x00, 0x60, 0x00, 0xfd]
+    ## Canonical runtime code of the nonce manager.
+    ## It reverts on every call, so only the protocol writes keyed nonces.
   KEYED_NONCE_ACCESS* = COLD_STORAGE_ACCESS_8038 + STORAGE_WRITE_8038
 
 template nonceSeq*(tx: ptr Transaction): uint64 =
@@ -109,7 +112,8 @@ proc checkNonceSet*(vmState: BaseVMState, tx: Transaction): Result[void, string]
   ## Check the transaction's nonce domain against its sequence.
 
   ## The empty key set requires the sender's account nonce to equal the
-  ## sequence. A keyed set at [`MAX_NONCE_SEQ`][mns] requires every
+  ## sequence. A keyed set requires the nonce manager to hold its
+  ## canonical code. A keyed set at [`MAX_NONCE_SEQ`][mns] requires every
   ## selected key to be unused; any other keyed set requires every
   ## selected key to hold the sequence.
 
@@ -118,6 +122,13 @@ proc checkNonceSet*(vmState: BaseVMState, tx: Transaction): Result[void, string]
       vmState.balTracker.trackAddressAccess(tx.sender)
     let nonce = vmState.readOnlyLedger.getNonce(tx.sender)
     return checkSequence(nonce, tx.nonceSeq)
+
+  # Keyed nonces live in the storage of the nonce manager.
+  # A chain whose manager lacks its canonical code cannot hold them.
+  if vmState.balTrackerEnabled:
+    vmState.balTracker.trackAddressAccess(NONCE_MANAGER)
+  if vmState.readOnlyLedger.getCodeHash(NONCE_MANAGER) != keccak256(NONCE_MANAGER_CODE):
+    return err("nonce manager missing")
 
   for nonceKey in tx.nonceKeys:
     let
