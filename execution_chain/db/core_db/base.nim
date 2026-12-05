@@ -171,6 +171,15 @@ proc get*(kvt: CoreDbTxRef; key: openArray[byte]): CoreDbRc[seq[byte]] =
   else:
     err(rc.error.toError(""))
 
+proc get*(kvt: CoreDbTxRef; key: openArray[byte]; onData: KvpDataProc): CoreDbRc[void] =
+  let rc = kvt.kvt.get(key, onData)
+  if rc.isOk:
+    ok()
+  elif rc.error == GetNotFound:
+    err(rc.error.toError("", KvtNotFound))
+  else:
+    err(rc.error.toError(""))
+
 proc getOrEmpty*(kvt: CoreDbTxRef; key: openArray[byte]): CoreDbRc[seq[byte]] =
   ## Variant of `get()` returning an empty `seq[byte]` if the key is not found
   ## on the database.
@@ -411,6 +420,21 @@ proc fetchSlot*(
   let res = acc.aTx.fetchSlot(accPath, stoPath).valueOr:
     return err(error.toError(""))
   ok res
+
+template warmAccountPath*(acc: CoreDbTxRef; accPath: Hash32; warmForStateRoot: bool) =
+  acc.aTx.warmAccountPath(accPath, warmForStateRoot)
+
+proc warmStorageID*(acc: CoreDbTxRef; accPath: Hash32): Opt[VertexID] =
+  let stoID = acc.aTx.fetchStorageID(accPath).valueOr:
+    return Opt.none(VertexID)
+  if stoID.isValid:
+    Opt.some(stoID)
+  else:
+    Opt.none(VertexID)
+
+template warmSlotPath*(
+    acc: CoreDbTxRef; stoID: VertexID; stoPath: Hash32; warmForStateRoot: bool) =
+  acc.aTx.warmSlotPath(stoID, stoPath, warmForStateRoot)
 
 proc mergeSlots*(
     acc: CoreDbTxRef,

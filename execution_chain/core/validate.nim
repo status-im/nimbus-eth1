@@ -11,7 +11,7 @@
 {.push raises: [], gcsafe.}
 
 import
-  std/[sequtils, sets, strformat],
+  std/strformat,
   pkg/blscurve, # Kludge: needed to compile `eip4844` -- sometimes :)
   ../db/ledger,
   ../common/common,
@@ -19,35 +19,30 @@ import
   ../[transaction, constants],
   ../utils/utils,
   ../block_access_list/bal_validation,
-  ./[dao, eip4844, eip7702, eip7691, gaslimit, withdrawals],
+  ./[dao, eip4844, eip7702, eip7691, gaslimit, withdrawals, eip8141, keyed_nonces],
   ./pow/difficulty,
   stew/objects,
   results
 
-from stew/byteutils
-  import nil
-
 export
   results
-
-const
-  daoForkBlockExtraData* =
-    byteutils.hexToByteArray[13](DAOForkBlockExtra).toSeq
 
 # ------------------------------------------------------------------------------
 # Private validator functions
 # ------------------------------------------------------------------------------
 
 # https://eips.ethereum.org/EIPS/eip-7928
-func validateBlockAccessList*(
+func validateBlockAccessList(
     com: CommonRef,
     header: Header,
     blockAccessList: Opt[BlockAccessListRef],
-    skipPreExecBalCheck: bool): Result[void, string] =
-
+    skipPreExecBalCheck: bool,
+): Result[void, string] =
   if com.isAmsterdamOrLater(header.timestamp):
     if header.blockAccessListHash.isNone:
       return err("Post-Amsterdam block header must have blockAccessListHash")
+    if header.slotNumber.isNone:
+      return err("Post-Amsterdam block header must have slotNumber")
     if not skipPreExecBalCheck:
       if blockAccessList.isNone:
         return err("Post-Amsterdam block must have blockAccessList")
@@ -56,22 +51,21 @@ func validateBlockAccessList*(
   else:
     if header.blockAccessListHash.isSome:
       return err("Pre-Amsterdam block header must not have blockAccessListHash")
+    if header.slotNumber.isSome:
+      return err("Pre-Amsterdam block header must not have slotNumber")
     if blockAccessList.isSome:
       return err("Pre-Amsterdam block must not have blockAccessList")
 
   return ok()
 
-proc validateHeader*(
-    com: CommonRef;
-    blk: Block;
-    blockAccessList: Opt[BlockAccessListRef];
-    skipPreExecBalCheck: bool;
-    parentHeader: Header;
-    txFrame: CoreDbTxRef;
-      ): Result[void,string] =
-  template header: Header = blk.header
-  # TODO this code is used for validating uncles also, though these get passed
-  #      an empty body - avoid this by separating header and block validation
+proc validateHeader(
+    com: CommonRef, header: Header, parent: Header, txFrame: CoreDbTxRef
+): Result[void, string] =
+  ## Validate that the header is structurally sound: all checks that do not
+  ## require block bodies, blobs etc
+  if header.isGenesis():
+    return ok()
+
   template inDAOExtraRange(blockNumber: BlockNumber): bool =
     # EIP-799
     # Blocks with block numbers in the range [1_920_000, 1_920_009]
@@ -81,23 +75,20 @@ proc validateHeader*(
     daoForkBlock <= blockNumber and
       blockNumber < DAOHigh
 
-  if header.gasUsed == 0 and 0 < blk.transactions.len:
-    return err("zero gasUsed but transactions present");
-
   if header.gasUsed < 0 or header.gasUsed > header.gasLimit:
     return err("gasUsed should be non negative and smaller or equal gasLimit")
 
-  if header.number != parentHeader.number + 1:
+  if header.number != parent.number + 1:
     return err("Blocks must be numbered consecutively")
 
-  if header.timestamp <= parentHeader.timestamp:
+  if header.timestamp <= parent.timestamp:
     return err("timestamp must be strictly later than parent")
 
   if header.gasLimit > GAS_LIMIT_MAXIMUM:
     return err("gasLimit exceeds GAS_LIMIT_MAXIMUM")
 
   if com.daoForkSupport and inDAOExtraRange(header.number) and not com.isShanghaiOrLater(header.timestamp):
-    if header.extraData.data() != daoForkBlockExtraData:
+    if header.extraData != DAOForkBlockExtra:
       return err("header extra data should be marked DAO")
 
   if com.proofOfStake(header, txFrame):
@@ -114,47 +105,58 @@ proc validateHeader*(
     if header.ommersHash != EMPTY_UNCLE_HASH:
       return err("Invalid ommers hash in a post-merge block")
   else:
-    let calcDiffc = com.calcDifficulty(header.timestamp, parentHeader)
+    let calcDiffc = com.calcDifficulty(header.timestamp, parent)
     if header.difficulty < calcDiffc:
       return err("provided header difficulty is too low")
 
-  ? com.validateWithdrawals(header, blk.withdrawals)
-  ? com.validateEip4844Header(header, parentHeader, blk.transactions)
-  ? com.validateGasLimitOrBaseFee(header, parentHeader)
-  ? com.validateBlockAccessList(header, blockAccessList, skipPreExecBalCheck)
+  if com.isCancunOrLater(header.timestamp):
+    if header.parentBeaconBlockRoot.isNone:
+      return err("Post-Cancun block header must have parentBeaconBlockRoot")
+  else:
+    if header.parentBeaconBlockRoot.isSome:
+      return err("Pre-Cancun block header must not have parentBeaconBlockRoot")
+
+  if com.isPragueOrLater(header.timestamp):
+    if header.requestsHash.isNone:
+      return err("Post-Prague block header must have requestsHash")
+  else:
+    if header.requestsHash.isSome:
+      return err("Pre-Prague block header must not have requestsHash")
+
+  ?com.validateGasLimitOrBaseFee(header, parent)
 
   ok()
 
-proc validateUncles(com: CommonRef; header: Header; txFrame: CoreDbTxRef,
-                    uncles: openArray[Header]): Result[void,string] =
-  let hasUncles = uncles.len > 0
-  let shouldHaveUncles = header.ommersHash != EMPTY_UNCLE_HASH
-
-  if not hasUncles and not shouldHaveUncles:
-    # optimization to avoid loading ancestors from DB, since the block has
-    # no uncles
+proc validateUncles(
+    com: CommonRef,
+    blockHash: Hash32,
+    header: Header,
+    txFrame: CoreDbTxRef,
+    uncles: openArray[Header],
+): Result[void, string] =
+  if header.ommersHash == EMPTY_UNCLE_HASH:
+    if uncles.len > 0:
+      return err("Block has uncles but header suggests uncles should be empty")
     return ok()
-  if hasUncles and not shouldHaveUncles:
-    return err("Block has uncles but header suggests uncles should be empty")
-  if shouldHaveUncles and not hasUncles:
+
+  if uncles.len == 0:
     return err("Header suggests block should have uncles but block has none")
 
-  # Check for duplicates
-  var uncleSet = HashSet[Hash32]()
-  for uncle in uncles:
-    let uncleHash = uncle.computeBlockHash
-    if uncleHash in uncleSet:
-      return err("Block contains duplicate uncles")
-    else:
-      uncleSet.incl uncleHash
+  if uncles.len > MAX_UNCLES:
+    return err("Number of uncles exceed limit.")
 
   let
     recentAncestorHashes = ?txFrame.getAncestorsHashes(MAX_UNCLE_DEPTH + 1, header)
     recentUncleHashes = ?txFrame.getUncleHashes(recentAncestorHashes)
-    blockHash = header.computeBlockHash
 
+  # Capped to MAX_UNCLES == 2
+  var uncleHashes: ArrayBuf[MAX_UNCLES, Hash32]
   for uncle in uncles:
     let uncleHash = uncle.computeBlockHash
+
+    if uncleHash in uncleHashes.data():
+      return err("Block contains duplicate uncles")
+    uncleHashes.add uncleHash
 
     if uncleHash == blockHash:
       return err("Uncle has same hash as block")
@@ -170,7 +172,7 @@ proc validateUncles(com: CommonRef; header: Header; txFrame: CoreDbTxRef,
     # ensure that the uncle was built off of one of the canonical chain
     # blocks.
     if (uncle.parentHash notin recentAncestorHashes) or
-       (uncle.parentHash == header.parentHash):
+        (uncle.parentHash == header.parentHash):
       return err("Uncle's parent is not an ancestor")
 
     if uncle.number >= header.number:
@@ -182,13 +184,46 @@ proc validateUncles(com: CommonRef; header: Header; txFrame: CoreDbTxRef,
       return err("Uncle's parent must me older")
 
     let uncleParent = ?txFrame.getBlockHeader(uncle.parentHash)
-    ?com.validateHeader(
-      Block.init(uncle, BlockBody()),
-      Opt.none(BlockAccessListRef),
-      false,
-      uncleParent,
-      txFrame
-    )
+    ?com.validateHeader(uncle, uncleParent, txFrame)
+
+  if uncles.computeRlpHash() != header.ommersHash:
+    return err("Uncles do not match ommersHash")
+
+  ok()
+
+proc validateBlock(
+    com: CommonRef,
+    blockHash: Hash32,
+    blk: Block,
+    blockAccessList: Opt[BlockAccessListRef],
+    skipPreExecBalCheck: bool,
+    skipUncles: bool,
+    parent: Header,
+    txFrame: CoreDbTxRef,
+): Result[void, string] =
+  ## Validate that the block body conforms to the header: txRoot, withdrawals,
+  ## blob gas, RLP size, and structural consistency. Assumes `validateHeader`
+  ## has already passed.
+  template header(): Header =
+    blk.header
+
+  if header.gasUsed == 0 and 0 < blk.transactions.len:
+    return err("zero gasUsed but transactions present")
+
+  if blk.transactions.calcTxRoot != header.txRoot:
+    return err("Mismatched txRoot")
+
+  if not skipUncles: # Uncles check needs access to parent history of uncles
+    ?com.validateUncles(blockHash, header, txFrame, blk.uncles)
+
+  ?com.validateWithdrawals(header, blk.withdrawals)
+  ?com.validateEip4844Header(header, parent, blk.transactions)
+
+  if com.isOsakaOrLater(header.timestamp):
+    if rlp.getEncodedLength(blk) > MAX_RLP_BLOCK_SIZE:
+      return err("Post-Osaka block exceeded MAX_RLP_BLOCK_SIZE")
+
+  ?com.validateBlockAccessList(header, blockAccessList, skipPreExecBalCheck)
 
   ok()
 
@@ -264,11 +299,6 @@ func validateTxBasic*(
     return err("invalid tx: chain id mismatch, got: " &
       $derivedChainId & " expected: " & $com.chainId)
 
-  # EIP-2681: a nonce of 2^64-1 can never be included since executing the
-  # transaction would overflow the account nonce.
-  if tx.nonce >= high(uint64):
-    return err("invalid tx: nonce at maximum")
-
   if validateFork:
     if tx.txType == TxEip2930 and fork < Berlin:
       return err("invalid tx: EIP-2930 Tx type detected before Berlin")
@@ -285,6 +315,10 @@ func validateTxBasic*(
     if tx.txType == TxEip8141 and fork < Bogota:
       return err("invalid tx: EIP-8141 Tx type detected before Bogota")
 
+  # The total must be the larger of the two
+  if tx.maxFeePerGasNorm < tx.maxPriorityFeePerGasNorm:
+    return err(&"invalid tx: maxFee is smaller than maxPriorityFee. maxFee={tx.maxFeePerGas}, maxPriorityFee={tx.maxPriorityFeePerGasNorm}")
+
   if fork >= Shanghai and tx.contractCreation:
     if fork >= Amsterdam:
       if tx.payload.len > EIP7954_MAX_INITCODE_SIZE:
@@ -292,9 +326,18 @@ func validateTxBasic*(
     elif tx.payload.len > EIP3860_MAX_INITCODE_SIZE:
       return err("invalid tx: initcode size exceeds EIP-3860 maximum")
 
-  # The total must be the larger of the two
-  if tx.maxFeePerGasNorm < tx.maxPriorityFeePerGasNorm:
-    return err(&"invalid tx: maxFee is smaller than maxPriorityFee. maxFee={tx.maxFeePerGas}, maxPriorityFee={tx.maxPriorityFeePerGasNorm}")
+  if tx.txType == TxEip8141:
+    if tx.nonceSeq >= MAX_NONCE_SEQ:
+      return err("invalid tx: nonceSeq at maximum")
+
+    ? validateNonceKeys(tx)
+
+    return validateTxEip8141(tx, intrinsic)
+
+  # EIP-2681: a nonce of 2^64-1 can never be included since executing the
+  # transaction would overflow the account nonce.
+  if tx.nonce >= high(uint64):
+    return err("invalid tx: nonce at maximum")
 
   let
     minGasLimit = intrinsic.minGasLimit
@@ -382,59 +425,66 @@ proc validateTransaction*(
 
   let
     ledger  = vmState.ledger
-    baseFee = vmState.blockCtx.baseFeePerGas
-    balance = ledger.getBalance(sender)
-    nonce = ledger.getNonce(sender)
 
-  # Note that the following check bears some plausibility but is _not_
-  # covered by the EIP-1559 reference (sort of) pseudo code, for details
-  # see `https://eips.ethereum.org/EIPS/eip-1559#specification`_
-  #
-  # Rather this check is needed for surviving the post-London unit test
-  # eest/state_tests/stEIP1559/lowGasLimit.json
-  #
-  # Interestingly, the hive tests do not use this particular test but rather
-  # eest/blockchain_tests/stEIP1559/lowGasLimit.json
-  # from a parallel tests series which look like somehow expanded versions.
-  #
-  # The parallel lowGasLimit.json test never triggers the case checked below
-  # as the paricular transaction is omitted (the txs list is just set empty.)
-  if vmState.blockCtx.gasLimit < tx.gasLimit:
-    return err(&"invalid tx: block header gasLimit exceeded. maxLimit={vmState.blockCtx.gasLimit}, gasLimit={tx.gasLimit}")
+  if tx.txType == TxEip8141:
+    if tx.nonceSeq >= MAX_NONCE_SEQ:
+      return err(&"invalid tx: nonceSeq at maximum")
+  else:
+    let
+      baseFee = vmState.blockCtx.baseFeePerGas
+      balance = ledger.getBalance(sender)
 
-  # ensure that the user was willing to at least pay the base fee
-  if tx.maxFeePerGasNorm < baseFee.u256:
-    return err(&"invalid tx: maxFee is smaller than baseFee. maxFee={tx.maxFeePerGas}, baseFee={baseFee}")
+    # ensure that the user was willing to at least pay the base fee
+    if tx.maxFeePerGasNorm < baseFee.u256:
+      return err(&"invalid tx: maxFee is smaller than baseFee. maxFee={tx.maxFeePerGas}, baseFee={baseFee}")
 
-  # the signer must be able to fully afford the transaction
-  let gasCost = tx.gasCost().valueOr:
-    return err("invalid tx: not enough cash for gas. required balance exceeds 256 bits")
+    # Note that the following check bears some plausibility but is _not_
+    # covered by the EIP-1559 reference (sort of) pseudo code, for details
+    # see `https://eips.ethereum.org/EIPS/eip-1559#specification`_
+    #
+    # Rather this check is needed for surviving the post-London unit test
+    # eest/state_tests/stEIP1559/lowGasLimit.json
+    #
+    # Interestingly, the hive tests do not use this particular test but rather
+    # eest/blockchain_tests/stEIP1559/lowGasLimit.json
+    # from a parallel tests series which look like somehow expanded versions.
+    #
+    # The parallel lowGasLimit.json test never triggers the case checked below
+    # as the paricular transaction is omitted (the txs list is just set empty.)
+    if vmState.blockCtx.gasLimit < tx.gasLimit:
+      return err(&"invalid tx: block header gasLimit exceeded. maxLimit={vmState.blockCtx.gasLimit}, gasLimit={tx.gasLimit}")
 
-  if balance < gasCost:
-    return err(&"invalid tx: not enough cash for gas. avail={balance}, require={gasCost}")
+    # the signer must be able to fully afford the transaction
+    let gasCost = tx.gasCost().valueOr:
+      return err("invalid tx: not enough cash for gas. required balance exceeds 256 bits")
 
-  if balance - gasCost < tx.value:
-    return err(&"invalid tx: not enough cash to send. avail={balance}, availMinusGas={balance-gasCost}, require={tx.value}")
+    if balance < gasCost:
+      return err(&"invalid tx: not enough cash for gas. avail={balance}, require={gasCost}")
 
-  if not skipNonceCheck:
-    if tx.nonce != nonce:
-      return err(&"invalid tx: account nonce mismatch. txNonce={tx.nonce}, accNonce={nonce}")
+    if balance - gasCost < tx.value:
+      return err(&"invalid tx: not enough cash to send. avail={balance}, availMinusGas={balance-gasCost}, require={tx.value}")
 
-  if tx.nonce == high(uint64):
-    return err(&"invalid tx: nonce at maximum")
+    # EIP-3607 Reject transactions from senders with deployed code
+    # The EIP spec claims this attack never happened before
+    # Clients might choose to disable this rule for RPC calls like
+    # `eth_call` and `eth_estimateGas`
+    # EOA = Externally Owned Account
+    let
+      code = ledger.getCode(sender)
+      delegated = code.isDelegation()
+    if code.len > 0 and not (delegated and vmState.hardFork >= Prague):
+      return err(&"invalid tx: sender is not an EOA. sender={sender.toHex}, codeLen={code.len}")
 
-  # EIP-3607 Reject transactions from senders with deployed code
-  # The EIP spec claims this attack never happened before
-  # Clients might choose to disable this rule for RPC calls like
-  # `eth_call` and `eth_estimateGas`
-  # EOA = Externally Owned Account
-  let
-    code = ledger.getCode(sender)
-    delegated = code.isDelegation()
-  if code.len > 0 and not (delegated and vmState.hardFork >= Prague):
-    return err(&"invalid tx: sender is not an EOA. sender={sender.toHex}, codeLen={code.len}")
+    if not skipNonceCheck:
+      let
+        nonce = ledger.getNonce(sender)
+      if tx.nonce != nonce:
+        return err(&"invalid tx: account nonce mismatch. txNonce={tx.nonce}, accNonce={nonce}")
 
-  if tx.txType == TxEip4844:
+    if tx.nonce == high(uint64):
+      return err(&"invalid tx: nonce at maximum")
+
+  if tx.txType == TxEip4844 or (tx.txType == TxEip8141 and tx.versionedHashes.len  > 0):
     # ensure that the user was willing to at least pay the current data gasprice
     let
       excessBlobGas = vmState.blockCtx.excessBlobGas
@@ -445,30 +495,20 @@ proc validateTransaction*(
 
   ok()
 
-# ------------------------------------------------------------------------------
-# Public functions, extracted from test_blockchain_json
-# ------------------------------------------------------------------------------
-
-proc validateHeaderAndKinship*(
-    com: CommonRef;
-    blk: Block;
-    blockAccessList: Opt[BlockAccessListRef];
+proc validateHeaderAndBlock*(
+    com: CommonRef,
+    blockHash: Hash32,
+    blk: Block,
+    blockAccessList: Opt[BlockAccessListRef],
     skipPreExecBalCheck: bool,
-    parent: Header;
-    txFrame: CoreDbTxRef
-      ): Result[void, string] =
-  template header: Header = blk.header
-
-  if header.isGenesis:
-    return ok()
-
-  ? com.validateHeader(blk, blockAccessList, skipPreExecBalCheck, parent, txFrame)
-
-  if blk.uncles.len > MAX_UNCLES:
-    return err("Number of uncles exceed limit.")
-
-  if not com.proofOfStake(header, txFrame):
-    ? com.validateUncles(header, txFrame, blk.uncles)
+    skipUncles: bool,
+    parent: Header,
+    txFrame: CoreDbTxRef,
+): Result[void, string] =
+  ?com.validateHeader(blk.header, parent, txFrame)
+  ?com.validateBlock(
+    blockHash, blk, blockAccessList, skipPreExecBalCheck, skipUncles, parent, txFrame
+  )
 
   ok()
 

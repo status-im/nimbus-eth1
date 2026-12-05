@@ -18,4 +18,5 @@ import
   ./networking/test_devp2p_eth71,
   ./networking/test_devp2p_snap,
   ./networking/test_peer_limits,
+  ./networking/test_rlpx_hello,
   ./networking/test_tx_broadcast

@@ -20,7 +20,7 @@ const
   eestType = "state_tests"
 
 const skipFiles = [
-  ""
+  "",
 ]
 
 runEESTSuite(

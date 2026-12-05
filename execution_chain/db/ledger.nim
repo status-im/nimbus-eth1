@@ -149,6 +149,7 @@ type
       ## Dirty accounts are those that were modified since the last `persist`
       ## call - if a transaction is persisted, they are either written to the
       ## txFrame or collected in `held` to be batch-saved later.
+    ripemdTouched: bool
     code: LruCache[Hash32, CodeBytesRef]
       ## The code cache provides two main benefits:
       ##
@@ -466,7 +467,8 @@ proc persistCode(acc: AccountRef, ledger: LedgerRef, hold: bool) =
       # Defer the write until the block is accepted, see `storeHeldCode`
       ledger.heldCode[acc.statement.codeHash] = acc.code
       return
-    let rc = ledger.txFrame.persistCodeByHash(acc.statement.codeHash, acc.code.bytes())
+    let rc = ledger.txFrame.persistCodeByHash(
+      acc.statement.codeHash, acc.code.bytes(), acc.code.storedJumpdests())
     if rc.isErr:
       warn "persistCode failed",
        codeHash=acc.statement.codeHash, error=rc.error
@@ -724,6 +726,7 @@ proc reinit*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
     "reinit txFrame must be a direct child of the ledger's current frame"
   ledger.txFrame = txFrame
   ledger.txFrame.collectWitness = ledger.collectWitness
+  ledger.ripemdTouched = false
   ledger.fatalError = Opt.none(string)
   ledger.balOverlay = Opt.none(BlockAccessListOverlay)
   ledger.heldAccounts.reset()
@@ -756,6 +759,18 @@ proc recordCodeRead(ledger: LedgerRef, address: Address, codeHash: Hash32) =
   if ledger.collectWitness and ledger.writtenCode(codeHash).isNone():
     ledger.witnessKeys[(address, Opt.none(UInt256))] = true
 
+proc loadCode(ledger: LedgerRef, codeHash: Hash32): Result[CodeBytesRef, string] =
+  var
+    jumpdests: seq[byte]
+    rc = ledger.txFrame.getCodeByHash(codeHash, jumpdests)
+  if rc.isErr:
+    return err(rc.error)
+
+  if jumpdests.len > 0:
+    ok(CodeBytesRef.init(move(rc.value), move(jumpdests), persisted = true))
+  else:
+    ok(CodeBytesRef.init(move(rc.value), persisted = true))
+
 proc getCode*(ledger: LedgerRef,
               address: Address,
               returnHash: static[bool] = false): auto =
@@ -770,7 +785,7 @@ proc getCode*(ledger: LedgerRef,
 
   if acc.code.isNil:
     acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
-      var rc = ledger.txFrame.getCodeByHash(acc.statement.codeHash)
+      let rc = ledger.loadCode(acc.statement.codeHash)
       if rc.isErr:
         # A non-empty code hash with no code in the database: record a fatalError
         # but still return empty code so the async EVM continues.
@@ -778,9 +793,8 @@ proc getCode*(ledger: LedgerRef,
         ledger.fatalError = Opt.some("getCode(): failed to fetch code from database")
         CodeBytesRef()
       else:
-        let newCode = CodeBytesRef.init(move(rc.value), persisted = true)
-        ledger.code.put(acc.statement.codeHash, newCode)
-        newCode
+        ledger.code.put(acc.statement.codeHash, rc.value)
+        rc.value
 
   when returnHash:
     (acc.statement.codeHash, acc.code)
@@ -800,14 +814,13 @@ proc getOriginalCode*(ledger: LedgerRef, address: Address): CodeBytesRef =
 
   if acc.originalCode.isNil:
     acc.originalCode = ledger.cachedCode(codeHash).valueOr:
-      var rc = ledger.txFrame.getCodeByHash(codeHash)
+      let rc = ledger.loadCode(codeHash)
       if rc.isErr:
         warn "getCodeByHash failed", codeHash, error = rc.error
         CodeBytesRef()
       else:
-        let newCode = CodeBytesRef.init(move(rc.value), persisted = true)
-        ledger.code.put(codeHash, newCode)
-        newCode
+        ledger.code.put(codeHash, rc.value)
+        rc.value
 
   acc.originalCode
 
@@ -1159,11 +1172,8 @@ proc selfDestruct8246*(ledger: LedgerRef, address: Address): bool =
 proc selfDestructLen*(ledger: LedgerRef): int =
   ledger.savePoint.selfDestruct.len
 
-proc ripemdSpecial*(ledger: LedgerRef) =
-  let acc = ledger.getAccount(RIPEMD_ADDR, false)
-  if not acc.isNil and acc.statement.isEmpty():
-    ledger.addJournal JournalEntry(kind: Flags, address: RIPEMD_ADDR, flags: acc.flags)
-    discard ledger.makeDirty(RIPEMD_ADDR, acc)
+template ripemdSpecial*(ledger: LedgerRef) =
+  ledger.ripemdTouched = true
 
 template getWitnessKeys*(ledger: LedgerRef): WitnessTable =
   ledger.witnessKeys
@@ -1209,6 +1219,13 @@ proc persist*(
 
   # make sure all savePoint already committed
   doAssert(ledger.savePoint.parentSavePoint.isNil)
+
+  if ledger.ripemdTouched:
+    ledger.ripemdTouched = false
+    if clearEmptyAccounts:
+      let acc = ledger.getAccount(RIPEMD_ADDR, false)
+      if not acc.isNil and acc.statement.isEmpty():
+        discard ledger.makeDirty(RIPEMD_ADDR, acc)
 
   let useDiff = hold or ledger.heldAccounts.len > 0
 
@@ -1315,7 +1332,7 @@ proc storeHeldCode*(ledger: LedgerRef): Result[void, string] =
   ## Write the code `holdCode` kept back, once its block is accepted.
   for codeHash, code in ledger.heldCode:
     if not code.persisted:
-      ledger.txFrame.persistCodeByHash(codeHash, code.bytes()).isOkOr:
+      ledger.txFrame.persistCodeByHash(codeHash, code.bytes(), code.storedJumpdests()).isOkOr:
         return err("storeHeldCode(): " & error)
       code.persisted = true
   ledger.heldCode.clear()

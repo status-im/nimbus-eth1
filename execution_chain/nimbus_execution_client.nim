@@ -22,6 +22,7 @@ import
   ./core/chain/forked_chain/chain_serialize,
   ./db/aristo/aristo_compute,
   ./db/core_db/persistent,
+  ./db/legacy_code_migration,
   ./sync/wire_protocol,
   ./common/genesis,
   ./portal/portal,
@@ -401,6 +402,13 @@ proc setupCommonRef*(
 
   preventLoadingDataDirForTheWrongNetwork(coreDB, config, params)
 
+  if config.migrateCode:
+    proc running(): bool =
+      not ProcessState.stopIt(notice("Shutting down", reason = it))
+
+    coreDB.migrateLegacyCode(running).isOkOr:
+      warn "Contract code migration failed, legacy code records remain in use", error
+
   # Must not snap sync on a non-empty state DB.
   var emptyStateDb = false
   if config.cmd != NimbusCmd.`import`:
@@ -416,6 +424,7 @@ proc setupCommonRef*(
     optimisticStatePrefetch = config.parallelSenderRecovery and
         config.optimisticStatePrefetch and not disableParallelFeatures,
     balStatePrefetch = config.balStatePrefetch and not disableParallelFeatures,
+    balStatePrefetchWarmWrites = config.balStatePrefetchWarmWrites,
     balParallelExecution = config.balParallelExecution and
         not config.statelessProvider and not disableParallelFeatures,
     parallelSenderRecovery = config.parallelSenderRecovery and not disableParallelFeatures,

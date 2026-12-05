@@ -57,6 +57,7 @@ const
   defaultOptimisticStatePrefetch* = false
   defaultBalStatePrefetch* = false
   defaultBalStatePrefetchWorkers* = 0
+  defaultBalStatePrefetchWarmWrites* = true
   maxBalStatePrefetchWorkers* = 64
   defaultBalParallelExecution* = false
   defaultBalPruning* = true
@@ -78,6 +79,7 @@ type
     Debug                         ## enable debug_ set of RPC API
     Admin                         ## enable admin_ set of RPC API
     Testing                       ## enable testing_ set of RPC API
+    Trace                         ## enable trace_ set of RPC API
 
   ExecutionClientConf* = object
     ## Main configuration for the execution client - when updating, coordinate
@@ -373,6 +375,13 @@ type
       desc: "Skip checking that the genesis block matches the selected network"
       name: "debug-rewrite-datadir-id".}: bool
 
+    migrateCode* {.
+      hidden
+      defaultValue: true
+      desc: "Rewrite legacy contract code records at startup so that they " &
+        "include the jump destination bitmap"
+      name: "debug-migrate-code".}: bool
+
     aristoDbMaxSnapshots* {.
       hidden
       defaultValue: defaultMaxSnapshots
@@ -418,6 +427,13 @@ type
         "prefetching thread pool (0 = twice the number of taskpool threads, " &
         "at most 64)"
       name: "debug-bal-state-prefetch-workers".}: int
+
+    balStatePrefetchWarmWrites* {.
+      hidden
+      defaultValue: defaultBalStatePrefetchWarmWrites
+      desc: "Warm the trie paths that a block writes to in a second pass " &
+        "of the block access list state prefetch"
+      name: "debug-bal-state-prefetch-warm-writes".}: bool
 
     balParallelExecutionFlag* {.
       hidden
@@ -792,6 +808,7 @@ proc getRpcFlags(api: openArray[string]): set[RpcFlag] =
     of "debug": result.incl RpcFlag.Debug
     of "admin": result.incl RpcFlag.Admin
     of "testing": result.incl RpcFlag.Testing
+    of "trace": result.incl RpcFlag.Trace
     else:
       error "Unknown RPC API: ", name=item
       quit QuitFailure

@@ -156,8 +156,8 @@ func calcExcessBlobGas*(com: CommonRef, parent: Header, fork: HardFork): uint64 
 
 # https://eips.ethereum.org/EIPS/eip-4844
 func validateEip4844Header*(
-    com: CommonRef, header, parentHeader: Header,
-    txs: openArray[Transaction]): Result[void, string] =
+    com: CommonRef, header, parent: Header, txs: openArray[Transaction]
+): Result[void, string] =
 
   if not com.isCancunOrLater(header.timestamp):
     if header.blobGasUsed.isSome:
@@ -179,7 +179,7 @@ func validateEip4844Header*(
     headerBlobGasUsed = header.blobGasUsed.get()
     blobGasUsed = blobGasUsed(txs)
     headerExcessBlobGas = header.excessBlobGas.get
-    excessBlobGas = calcExcessBlobGas(com, parentHeader, fork)
+    excessBlobGas = calcExcessBlobGas(com, parent, fork)
     maxBlobGasPerBlock = com.getMaxBlobGasPerBlock(fork)
 
   if blobGasUsed > maxBlobGasPerBlock:

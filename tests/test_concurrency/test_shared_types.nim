@@ -351,21 +351,6 @@ suite "SharedTable with move-only values Tests":
       dispose(v)
     t.dispose()
 
-  test "pop does not leak move-only values":
-    # Removing an owning value via pop (and disposing the result) must return all
-    # shared memory; via del the value would be abandoned and leaked instead.
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var t = SharedTable[int, SharedBytes].init()
-      t[1] = SharedBytes.init([1'u8, 2, 3, 4, 5, 6, 7, 8])
-      t[2] = SharedBytes.init([9'u8, 9])
-      var popped = t.pop(1)
-      popped.unsafeGet().dispose()
-      for v in t.mvalues():
-        v.dispose()
-      t.dispose()
-    check getOccupiedSharedMem() == before
-
   test "holds nested SharedTable values":
     var outer = SharedTable[CollKey, SharedTable[int, int]].init()
 
@@ -656,18 +641,6 @@ suite "SharedSeq with object element Tests":
     dispose(b)
     dispose(a) # safe no-op on the moved-from value
 
-  test "init/dispose does not leak shared memory":
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var ss = SharedSeq[Elem].init(
-        @[
-          Elem(id: 1'u32, tag: 'a', score: 1'i64),
-          Elem(id: 2'u32, tag: 'b', score: 2'i64),
-        ]
-      )
-      dispose(ss)
-    check getOccupiedSharedMem() == before
-
 suite "SharedSeq growth Tests":
   test "add, index and len on a growing SharedSeq":
     var s: SharedSeq[int]
@@ -745,6 +718,25 @@ suite "SharedSeq growth Tests":
       s.capacity == 8192
     s.dispose()
 
+  test "reserve sizes capacity exactly and keeps the contents":
+    var s: SharedSeq[int]
+    s.add(7)
+    s.add(8)
+    s.reserve(100)
+    check:
+      s.len == 2
+      s.capacity == 100
+      s[0] == 7
+      s[1] == 8
+    s.reserve(50)
+    check s.capacity == 100
+    for i in 2 ..< 100:
+      s.add(i)
+    check:
+      s.len == 100
+      s.capacity == 100
+    s.dispose()
+
   test "init with zeroed produces zero-filled elements":
     var s = SharedSeq[int].init(5, zeroed = true)
     check s.len == 5
@@ -820,24 +812,92 @@ suite "SharedSeq growth Tests":
     dispose(b)
     dispose(a) # safe no-op on the moved-from value
 
-  test "grow/dispose does not leak shared memory":
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var s: SharedSeq[int]
-      for i in 0 ..< 50: # forces several growth doublings
-        s.add(i)
-      s.dispose()
-    check getOccupiedSharedMem() == before
+type
+  PosEntry = object
+    key: int
+    bucket: int32
 
-  test "grown SharedSeq of move-only SharedBytes values does not leak":
-    let before = getOccupiedSharedMem()
-    for _ in 0 ..< 100:
-      var s: SharedSeq[SharedBytes]
-      s.add(SharedBytes.init(@[1.byte, 2, 3]))
-      s.add(SharedBytes.init(@[4.byte, 5, 6, 7]))
-      # The outer SharedSeq does not own its elements' memory: dispose each
-      # element before disposing the backing storage.
-      for e in s.mitems():
-        e.dispose()
-      s.dispose()
-    check getOccupiedSharedMem() == before
+  TagKey = distinct int
+
+  TagEntry = object
+    key: TagKey
+    bucket: int32
+
+func `==`(a, b: TagKey): bool {.borrow.}
+
+template indexHash(key: int): uint64 =
+  uint64(key shr 3)
+
+template indexHash(key: TagKey): uint64 =
+  (uint64(uint32(int(key)) * 0x9E3779B1'u32) shl 32) or uint64(int(key) and 7)
+
+template indexKey(e: PosEntry | TagEntry): untyped =
+  e.key
+
+template init(T: typedesc, k, b: untyped): untyped =
+  T(key: k, bucket: b)
+
+suite "PosTable Tests":
+  test "getOrAdd and find return positions in insertion order":
+    var t: PosTable[int, PosEntry]
+    check t.find(1) == -1
+
+    for i in 0 ..< 1000:
+      check t.getOrAdd(i * 7) == (int32(i), true)
+    check t.len == 1000
+    for i in 0 ..< 1000:
+      check:
+        t.find(i * 7) == i
+        t.getOrAdd(i * 7) == (int32(i), false)
+        t[int32(i)].key == i * 7
+    check t.find(3) == -1
+    t.dispose()
+
+  test "truncate drops the newest entries and keeps older ones reachable":
+    var t: PosTable[int, PosEntry]
+    for i in 0 ..< 500:
+      discard t.getOrAdd(i)
+
+    t.truncate(450)
+    check t.len == 450
+    for i in 0 ..< 500:
+      check t.find(i) == (if i < 450: int32(i) else: -1)
+
+    t.truncate(100)
+    check t.len == 100
+    for i in 0 ..< 500:
+      check t.find(i) == (if i < 100: int32(i) else: -1)
+
+    for i in 0 ..< 300:
+      check t.getOrAdd(1000 + i) == (int32(100 + i), true)
+    for i in 0 ..< 100:
+      check t.find(i) == i
+
+    t.truncate(0)
+    check:
+      t.len == 0
+      t.find(0) == -1
+
+    t.dispose()
+    t.dispose()
+    check t.len == 0
+
+  test "tags tell apart keys that share buckets across growth and truncation":
+    var t: PosTable[TagKey, TagEntry]
+    for i in 0 ..< 2000:
+      check t.getOrAdd(TagKey(i * 3)) == (int32(i), true)
+    for i in 0 ..< 2000:
+      check:
+        t.find(TagKey(i * 3)) == i
+        t.find(TagKey(i * 3 + 1)) == -1
+
+    t.truncate(1500)
+    t.truncate(200)
+    for i in 0 ..< 2000:
+      check t.find(TagKey(i * 3)) == (if i < 200: int32(i) else: -1)
+
+    for i in 0 ..< 500:
+      check t.getOrAdd(TagKey(10_000 + i)) == (int32(200 + i), true)
+    for i in 0 ..< 200:
+      check t.find(TagKey(i * 3)) == i
+    t.dispose()

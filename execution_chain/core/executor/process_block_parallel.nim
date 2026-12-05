@@ -27,13 +27,14 @@ import
   ./process_transaction,
   ./executor_helpers,
   eth/common/transaction_utils,
+  eth/common/receipts_rlp,
   taskpools,
   results,
   stew/assign2
 
 from ../../transaction/call_types import intrinsicGas, IntrinsicGas
 
-const 
+const
   optimisticPrefetchMinTxs {.intdefine.} = 5
   balPrefetchChunkSize {.intdefine.} = 16
 static:
@@ -55,13 +56,14 @@ type
     sender: Address
     senderReady: Atomic[bool]
 
-  BalPrefetchChunk = tuple[accIdx, slotStart, slotEnd: int] # slotEnd is exclusive
+  BalPrefetchChunk = tuple[accIdx, slotStart, slotEnd: int, warm: bool] # slotEnd is exclusive
 
   BalPrefetchCtx* = object
     txFrame: CoreDbTxRef
     fork: EVMFork
     balPtr: ptr BlockAccessList
     chunks: seq[BalPrefetchChunk]
+    warmForStateRoot: bool
     nextIndex: Atomic[int]
     cancelled: Atomic[bool]
 
@@ -84,6 +86,8 @@ type
     blockStateGasUsed: GasInt
     blobGasUsed: uint64
     status: bool
+    payer: Opt[Address]
+    frameReceipts: SharedBytes
     logs: SharedBytes
     error: SharedString
     preempted: bool
@@ -205,30 +209,46 @@ template withSenderParallel*(
     for f in futs.mitems():
       discard sync(f)
 
-template slotCount(accChanges: AccountChanges): int =
-  accChanges.storageReads.len + accChanges.storageChanges.len
+template slotCount(accChanges: AccountChanges, warm = false): int =
+  if warm:
+    accChanges.storageChanges.len
+  else:
+    accChanges.storageReads.len + accChanges.storageChanges.len
 
-func buildBalPrefetchChunks(bal: BlockAccessList, chunks: var seq[BalPrefetchChunk]) =
+template isWritten(accChanges: AccountChanges): bool =
+  accChanges.storageChanges.len > 0 or accChanges.balanceChanges.len > 0 or
+    accChanges.nonceChanges.len > 0 or accChanges.codeChanges.len > 0
+
+func addBalPrefetchChunks(
+    chunks: var seq[BalPrefetchChunk], bal: BlockAccessList, warm: bool) =
   ## Split each account's storage slots into chunks so that the slots of large
   ## contracts are fetched by many workers in parallel. The first chunk of each
   ## account also fetches the account and the remaining chunks follow in
   ## round-robin order across accounts.
-  chunks = newSeqOfCap[BalPrefetchChunk](bal.len)
+  let first = chunks.len
   for accIdx in 0 ..< bal.len:
-    chunks.add (accIdx, 0, min(balPrefetchChunkSize, bal[accIdx].slotCount))
+    if not warm or bal[accIdx].isWritten():
+      chunks.add (accIdx, 0, min(balPrefetchChunkSize, bal[accIdx].slotCount(warm)), warm)
 
-  var c = 0
+  var c = first
   while c < chunks.len:
     let
-      (accIdx, _, prevEnd) = chunks[c]
-      numSlots = bal[accIdx].slotCount
+      (accIdx, _, prevEnd, _) = chunks[c]
+      numSlots = bal[accIdx].slotCount(warm)
     if prevEnd < numSlots:
-      chunks.add (accIdx, prevEnd, min(prevEnd + balPrefetchChunkSize, numSlots))
+      chunks.add (accIdx, prevEnd, min(prevEnd + balPrefetchChunkSize, numSlots), warm)
     inc c
+
+func buildBalPrefetchChunks(
+    bal: BlockAccessList, warmWrites: bool, chunks: var seq[BalPrefetchChunk]) =
+  chunks = newSeqOfCap[BalPrefetchChunk](if warmWrites: 2 * bal.len else: bal.len)
+  chunks.addBalPrefetchChunks(bal, warm = false)
+  if warmWrites:
+    chunks.addBalPrefetchChunks(bal, warm = true)
 
 proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
   template isCancelled(): bool =
-    ctx[].cancelled.load(moAcquire)
+    ctx[].cancelled.load(moRelaxed)
 
   let len = ctx[].chunks.len
   while true:
@@ -240,25 +260,39 @@ proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
       break
 
     let
-      (accIdx, slotStart, slotEnd) = ctx[].chunks[i]
+      (accIdx, slotStart, slotEnd, warm) = ctx[].chunks[i]
       accChanges = addr ctx[].balPtr[][accIdx]
 
     # Precompile contracts don't exist in the state trie and don't get loaded
     # when called so we don't prefetch them. The BAL can contain precompile addresses
-    # but in most cases the state trie account is not actually fetched. The edge
-    # case here is when a precompile contract receives a value transfer which will
-    # load the account to update the balance but unfortunately we can't determine
-    # if this was the case or not from the information in the BAL so we ignore this.
-    if accChanges[].slotCount == 0 and isPrecompile(ctx[].fork, accChanges[].address):
+    # but in most cases the state trie account is not actually fetched.
+    if accChanges[].slotCount == 0 and not accChanges[].isWritten() and
+        isPrecompile(ctx[].fork, accChanges[].address):
       continue
 
     let accPath = accChanges[].address.computeAccPath
+
+    if warm:
+      if slotStart == 0:
+        ctx[].txFrame.warmAccountPath(accPath, ctx[].warmForStateRoot)
+      if slotStart < slotEnd and not isCancelled():
+        let stoID = ctx[].txFrame.warmStorageID(accPath).valueOr:
+          continue
+        for k in slotStart ..< slotEnd:
+          if isCancelled():
+            break
+          ctx[].txFrame.warmSlotPath(
+            stoID, computeSlotKey(accChanges[].storageChanges[k].slot),
+            ctx[].warmForStateRoot)
+      continue
 
     if slotStart == 0:
       discard ctx[].txFrame.fetchAccount(accPath)
 
     let numReads = accChanges[].storageReads.len
     for k in slotStart ..< slotEnd:
+      if isCancelled():
+        break
       let slot =
         if k < numReads:
           accChanges[].storageReads[k]
@@ -269,7 +303,8 @@ proc balPrefetchWorker*(ctx: ptr BalPrefetchCtx): bool {.nimcall.} =
   true
 
 template withBalPrefetchParallel*(
-    vmState: BaseVMState, bal: Opt[BlockAccessListRef], body: untyped
+    vmState: BaseVMState, bal: Opt[BlockAccessListRef], warmForStateRoot: bool,
+    body: untyped
 ) =
   let balRef = bal.get()
 
@@ -279,7 +314,8 @@ template withBalPrefetchParallel*(
   # during block execution; this avoids locking on the frame data structures.
   ctx.txFrame = vmState.ledger.txFrame.parent()
   ctx.fork = vmState.fork
-  buildBalPrefetchChunks(balRef[], ctx.chunks)
+  buildBalPrefetchChunks(balRef[], vmState.com.balStatePrefetchWarmWrites, ctx.chunks)
+  ctx.warmForStateRoot = warmForStateRoot
   ctx.nextIndex.store(0, moRelease)
   ctx.cancelled.store(false, moRelease)
 
@@ -301,15 +337,16 @@ template withBalPrefetchParallel*(
     for f in futs.mitems():
       discard sync(f)
 
-proc packLogs(logs: openArray[Log]): SharedBytes =
+func packedLogsSize(logs: openArray[Log]): int =
   var size = sizeof(uint32)
   for log in logs:
     size +=
       sizeof(Address) + sizeof(uint32) + log.topics.len * sizeof(Topic) + sizeof(uint32) +
       log.data.len
+  size
 
+proc packLogs(logs: openArray[Log], packed: var openArray[byte]): int =
   var
-    packed = SharedBytes.init(size, zeroed = false)
     pos = 0
 
   template put(src: pointer, n: int) =
@@ -329,10 +366,17 @@ proc packLogs(logs: openArray[Log]): SharedBytes =
     putLen(log.data.len)
     if log.data.len > 0:
       put(unsafeAddr log.data[0], log.data.len)
+  pos
 
+proc packLogs(logs: openArray[Log]): SharedBytes =
+  var
+    size = packedLogsSize(logs)
+    packed = SharedBytes.init(size, zeroed = false)
+
+  doAssert packLogs(logs, packed.data(asOpenArray = true)) == size
   packed
 
-proc unpackLogs(buf: openArray[byte]): seq[Log] =
+proc unpackLogs(buf: openArray[byte], output: var seq[Log]): int =
   var pos = 0
 
   template get(dst: pointer, n: int) =
@@ -356,7 +400,59 @@ proc unpackLogs(buf: openArray[byte]): seq[Log] =
       log.data = newSeqUninit[byte](dataLen)
       get(addr log.data[0], dataLen)
 
-  logs
+  output = move(logs)
+  pos
+
+proc packFrameReceipts(receipts: openArray[FrameReceipt]): SharedBytes =
+  var size = sizeof(uint32)
+  for rec in receipts:
+    size +=
+      sizeof(uint8) +
+      sizeof(GasInt) +
+      sizeof(GasInt) +
+      packedLogsSize(rec.logs)
+
+  var
+    packed = SharedBytes.init(size, zeroed = false)
+    pos = 0
+
+  template put(src: pointer, n: int) =
+    copyMem(addr packed[pos], src, n)
+    pos += n
+
+  template putLen(v: int) =
+    var x = uint32(v)
+    put(addr x, sizeof(uint32))
+
+  putLen(receipts.len)
+  for rec in receipts:
+    put(addr rec.status, sizeof(uint8))
+    put(addr rec.gasUsed, sizeof(GasInt))
+    put(addr rec.stateGasUsed, sizeof(GasInt))
+    pos += packLogs(rec.logs, packed.toOpenArray(pos))
+
+  packed
+
+proc unpackFrameReceipts(buf: openArray[byte]): seq[FrameReceipt] =
+  var pos = 0
+
+  template get(dst: pointer, n: int) =
+    copyMem(dst, unsafeAddr buf[pos], n)
+    pos += n
+
+  template getLen(): int =
+    var x: uint32
+    get(addr x, sizeof(uint32))
+    int(x)
+
+  var recs = newSeq[FrameReceipt](getLen())
+  for rec in recs.mitems:
+    get(addr rec.status, sizeof(uint8))
+    get(addr rec.gasUsed, sizeof(GasInt))
+    get(addr rec.stateGasUsed, sizeof(GasInt))
+    pos += unpackLogs(buf.toOpenArray(pos, buf.len-1), rec.logs)
+
+  move(recs)
 
 proc processTxTask(
     ctx: ptr BalParallelTxCtx, e: ptr BalParallelTxEntry
@@ -420,6 +516,9 @@ proc processTxTask(
   e[].blockStateGasUsed = vmState.blockStateGasUsed
   e[].blobGasUsed = vmState.blobGasUsed
   e[].status = vmState.status
+  if vmState.frameEnabled():
+    e[].payer = vmState.payer()
+    e[].frameReceipts = packFrameReceipts(vmState.frameReceipts)
   if not ctx[].blooms.isNil():
     calcLogsBloom(vmState.txLogs, ctx[].blooms[e[].txIndex])
   if vmState.txLogs.len > 0:
@@ -432,7 +531,7 @@ proc processTransactionsParallel*(
     transactions: seq[Transaction],
     balRef: BlockAccessListRef,
     skipReceipts: bool,
-    collectLogs: bool,
+    collectDeposits: bool,
 ): Result[void, string] =
   doAssert vmState.fork >= FkAmsterdam
   doAssert not vmState.com.statelessProvider
@@ -470,6 +569,7 @@ proc processTransactionsParallel*(
     for i in 0 ..< n:
       entries[i].logs.dispose()
       entries[i].error.dispose()
+      entries[i].frameReceipts.dispose()
 
   vmState.ledger.applyBlockAccessList(balRef[], n)
 
@@ -517,11 +617,20 @@ proc processTransactionsParallel*(
           $vmState.blockExecutionGasUsed & ", stateGas=" & $vmState.blockStateGasUsed
       )
 
+    if entries[i].frameReceipts.len > 0:
+      # only need payer and receipts to create EIP-8141 receipts
+      vmState.frameCtx.snapshot = FrameSnapshotRef(
+        payer: entries[i].payer,
+        receipts: unpackFrameReceipts(entries[i].frameReceipts.data(asOpenArray = true)),
+      )
+    else:
+      vmState.frameCtx.snapshot = nil
+
     if entries[i].logs.len > 0:
-      vmState.txLogs = unpackLogs(entries[i].logs.data(asOpenArray = true))
+      doAssert(unpackLogs(entries[i].logs.data(asOpenArray = true), vmState.txLogs) == entries[i].logs.len)
     else:
       vmState.txLogs.setLen(0)
-    if collectLogs:
+    if collectDeposits:
       ?parseDepositLogs(vmState.depositReqs, vmState.txLogs, depositContractAddress)
 
     if not skipReceipts:

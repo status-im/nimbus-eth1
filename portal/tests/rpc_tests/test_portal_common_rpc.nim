@@ -132,6 +132,15 @@ procSuite "Portal Common JSON-RPC API":
 
     await tc.stop()
 
+  asyncTest "portal_historyGetEnr with invalid node id":
+    let tc = await setupHistoryTest(rng)
+
+    for nodeId in ["0o1", "0O1", "0xzz"]:
+      expect RpcResponseError:
+        discard await tc.client.call("portal_historyGetEnr", %[nodeId], PortalJson)
+
+    await tc.stop()
+
   asyncTest "portal_historyDeleteEnr":
     let
       tc = await setupHistoryTest(rng)

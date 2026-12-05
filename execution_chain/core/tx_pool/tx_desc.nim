@@ -58,6 +58,7 @@ type
     XP_ORDERED
     XP_SKIP_BLOB_WRAPPER_VALIDATION
     XP_SKIP_SIZE_VALIDATION
+    XP_SKIP_BALANCE_VALIDATION
 
   TxAddedObserver = proc(item: TxItemRef) {.gcsafe, raises: [].}
 
@@ -428,15 +429,15 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       error = error
     return err(txErrorBasicValidation)
 
-  let
-    nonce = xp.getNonce(sender)
-
-  if ptx.tx.nonce < nonce:
-    debug "Transaction rejected: Nonce too small",
-      txNonce = ptx.tx.nonce,
-      nonce = nonce,
-      sender = sender
-    return err(txErrorNonceTooSmall)
+  if ptx.tx.txType != TxEip8141:
+    let
+      nonce = xp.getNonce(sender)
+    if ptx.tx.nonce < nonce:
+      debug "Transaction rejected: Nonce too small",
+        txNonce = ptx.tx.nonce,
+        nonce = nonce,
+        sender = sender
+      return err(txErrorNonceTooSmall)
 
   if ptx.tx.txType == TxEip4844 and XP_SKIP_BLOB_WRAPPER_VALIDATION notin xp.flags:
     ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
@@ -447,6 +448,20 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
 
   if not xp.classifyValid(ptx.tx, sender):
     return err(txErrorTxInvalid)
+
+  if XP_SKIP_BALANCE_VALIDATION notin xp.flags:
+    # A max gas fee of 2^256 or more cannot be covered by any balance
+    let cost = ptx.tx.gasCost().valueOr:
+      debug "Invalid transaction: max gas fee exceeds 256 bits",
+        txHash = id
+      return err(txErrorTxInvalid)
+
+    # The balance must cover the max gas fee and then the value
+    let balance = xp.vmState.ledger.getBalance(sender)
+    if balance < cost or balance - cost < ptx.tx.value:
+      debug "Invalid transaction: sender cannot pay for it",
+        txHash = id, sender, balance
+      return err(txErrorTxInvalid)
 
   if xp.idTab.len >= MAX_POOL_SIZE:
     xp.removeExpiredTxs()

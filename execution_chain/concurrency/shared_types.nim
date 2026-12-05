@@ -10,14 +10,13 @@
 
 # This module contains "shared" variants of standard library container types
 # which, unlike their standard library counterparts, do not use any GC memory
-# and instead store their data in memory allocated on the shared heap. This is
+# and instead store their data in memory allocated with malloc. This is
 # needed to support multi-threaded use cases when using refc. None of these
 # types are thread-safe.
 
 {.push raises: [], gcsafe.}
 
-import std/[hashes, math, typetraits], results, ./type_traits
-from system/ansi_c import c_realloc, c_free
+import std/[hashes, math, typetraits], results, ./[allocs, type_traits]
 
 export hashes, results
 
@@ -34,7 +33,7 @@ type
 const seqInitialCapacity = 16
 
 proc reallocTo[E](s: var SharedSeq[E], newCap: int) =
-  s.data = cast[ptr UncheckedArray[E]](c_realloc(s.data, csize_t(newCap * sizeof(E))))
+  s.data = cResizeU(s.data, newCap)
   s.cap = newCap
 
 proc init*[E](T: type SharedSeq[E], len: int, zeroed = true): SharedSeq[E] =
@@ -57,7 +56,7 @@ proc init*[E](T: type SharedSeq[E], values: openArray[E]): SharedSeq[E] =
 
 proc dispose*[E](s: var SharedSeq[E]) =
   if not s.data.isNil():
-    c_free(s.data)
+    cDealloc(s.data)
     s.data = nil
   s.count = 0
   s.cap = 0
@@ -83,6 +82,9 @@ template data*[E](s: SharedSeq[E], asOpenArray: static bool = false): auto =
   else:
     s.toSeq()
 
+template toOpenArray*[E](s: SharedSeq[E], offset: int): openArray[E] =
+  s.data.toOpenArray(offset, s.count - 1)
+  
 proc `[]`*[E](s: SharedSeq[E], i: int): lent E =
   s.data[i]
 
@@ -109,6 +111,10 @@ proc setLen*[E](s: var SharedSeq[E], newLen: int, zeroed = true, exact = false) 
   if zeroed and newLen > s.count:
     zeroMem(addr s.data[s.count], (newLen - s.count) * sizeof(E))
   s.count = newLen
+
+proc reserve*[E](s: var SharedSeq[E], cap: int) =
+  if cap > s.cap:
+    s.reallocTo(cap)
 
 proc add*[E](s: var SharedSeq[E], value: E) =
   # Not `sink`: E is always a `supportsCopyMem` type here, and the compiler
@@ -249,10 +255,8 @@ proc grow[K, V](s: var SharedTable[K, V], newAllocated: int) =
     old = s.entries
     oldAllocated = s.allocated
 
-  # createShared zero-initializes the memory so every slot starts out unused.
-  s.entries = cast[ptr UncheckedArray[SharedTableEntry[K, V]]](createShared(
-    SharedTableEntry[K, V], newAllocated
-  ))
+  # cCreateArray zero-initializes the memory so every slot starts out unused.
+  s.entries = cCreateArray(SharedTableEntry[K, V], newAllocated)
   s.allocated = newAllocated
 
   for i in 0 ..< oldAllocated:
@@ -260,7 +264,7 @@ proc grow[K, V](s: var SharedTable[K, V], newAllocated: int) =
       s.rawInsert(old[i].subhash, old[i].key, old[i].value)
 
   if oldAllocated > 0:
-    deallocShared(old)
+    cDealloc(old)
 
 proc init*[K, V](T: type SharedTable[K, V], initialSize: int = 0): T =
   ## Create an empty table. If `initialSize` > 0, eagerly allocate enough slots
@@ -272,15 +276,13 @@ proc init*[K, V](T: type SharedTable[K, V], initialSize: int = 0): T =
   if initialSize > 0:
     let allocated =
       max(initialCapacity, nextPowerOfTwo(int(ceil(initialSize.float / fillRatio))))
-    result.entries = cast[ptr UncheckedArray[SharedTableEntry[K, V]]](createShared(
-      SharedTableEntry[K, V], allocated
-    ))
+    result.entries = cCreateArray(SharedTableEntry[K, V], allocated)
     result.allocated = allocated
 
 proc dispose*[K, V](s: var SharedTable[K, V]) =
   ## Free the shared memory held by the table. Safe to call more than once.
   if s.allocated > 0:
-    deallocShared(s.entries)
+    cDealloc(s.entries)
     s.entries = nil
     s.allocated = 0
     s.used = 0
@@ -508,3 +510,116 @@ iterator mpairs*[K, V](s: var SharedTable[K, V]): (lent K, var V) =
     for i in 0 ..< s.allocated:
       if s.entries[i].used:
         yield (s.entries[i].key, s.entries[i].value)
+
+# PosTable keeps its entries in insertion order with an open addressing index
+# over them, so that an entry can be referred to by its position. Keys live in
+# the entries; a bucket holds a position + 1, 0 being empty. Entries are only
+# ever removed from the end, which keeps every older entry's probe sequence
+# intact under linear probing.
+
+type
+  PosTable*[K, E] = object
+    entries: SharedSeq[E]
+    buckets: SharedSeq[uint32]
+
+const
+  posTableInitialBuckets = 64
+  posTableMaxBuckets = 1 shl 31
+
+template len*(t: PosTable): int32 =
+  cast[int32](t.entries.len)
+
+template `[]`*[K, E](t: PosTable[K, E], pos: int32): E =
+  assert pos >= 0 and pos < t.len
+  t.entries[pos]
+
+iterator items*[K, E](t: PosTable[K, E]): lent E =
+  for i in 0 ..< t.entries.len:
+    yield t.entries[i]
+
+template mask(t: PosTable): uint32 =
+  cast[uint32](t.buckets.len) - 1
+
+template tagged(t: PosTable, h: uint64, pos: int32): uint32 =
+  (uint32(h shr 32) and not t.mask) or uint32(pos + 1)
+
+template posOf(t: PosTable, bucket: uint32): int32 =
+  cast[int32]((bucket and t.mask) - 1)
+
+func probe[K, E](t: PosTable[K, E], key: K, h: uint64): int32 {.inline.} =
+  mixin indexKey
+  let
+    mask = t.mask
+    tag = uint32(h shr 32) and not mask
+  result = cast[int32](h and mask)
+  while true:
+    let bucket = t.buckets.data[result]
+    if bucket == 0 or ((bucket and not mask) == tag and
+        t.entries.data[t.posOf(bucket)].indexKey == key):
+      return
+    result = cast[int32]((uint32(result) + 1) and mask)
+
+proc rehash[K, E](t: var PosTable[K, E], size: int) =
+  mixin indexHash, indexKey
+  if size == t.buckets.len:
+    zeroMem(t.buckets.data, size * sizeof(uint32))
+  else:
+    doAssert size <= posTableMaxBuckets, "PosTable is full"
+    t.entries.reserve(size div 2)
+    t.buckets.dispose()
+    t.buckets = SharedSeq[uint32].init(size)
+  for i in 0'i32 ..< t.len:
+    let h = indexHash(t.entries.data[i].indexKey)
+    var b = cast[int32](h and t.mask)
+    while t.buckets.data[b] != 0:
+      b = cast[int32]((uint32(b) + 1) and t.mask)
+    t.buckets.data[b] = t.tagged(h, i)
+    t.entries.data[i].bucket = b
+
+func find*[K, E](t: PosTable[K, E], key: K): int32 {.inline.} =
+  mixin indexHash
+  if t.buckets.len > 0:
+    t.posOf(t.buckets.data[t.probe(key, indexHash(key))])
+  else:
+    -1
+
+proc getOrAdd*[K, E](
+    t: var PosTable[K, E], key: K
+): tuple[pos: int32, added: bool] {.inline.} =
+  ## Position of the key's entry, adding a fresh one if there is none. The
+  ## load stays below one half.
+  mixin init, indexHash
+  static:
+    doAssert supportsCopyMem(E), "E must be a non-GC type"
+
+  if t.buckets.len == 0:
+    t.buckets = SharedSeq[uint32].init(posTableInitialBuckets)
+
+  let h = indexHash(key)
+  var b = t.probe(key, h)
+  if t.buckets.data[b] != 0:
+    return (t.posOf(t.buckets.data[b]), false)
+
+  if (t.entries.len + 1) * 2 > t.buckets.len:
+    t.rehash(t.buckets.len * 2)
+    b = t.probe(key, h)
+  let pos = t.len
+  t.entries.add(E.init(key, b))
+  t.buckets.data[b] = t.tagged(h, pos)
+  (pos, true)
+
+proc truncate*[K, E](t: var PosTable[K, E], len: int32) =
+  ## Drop the entries after the first `len`, clearing their buckets.
+  assert len in 0'i32 .. t.len
+  let dropped = t.len - len
+  if dropped > len and int(dropped) * 8 >= t.buckets.len:
+    t.entries.setLen(len)
+    t.rehash(t.buckets.len)
+  else:
+    for i in len ..< t.len:
+      t.buckets.data[t.entries.data[i].bucket] = 0
+    t.entries.setLen(len)
+
+proc dispose*[K, E](t: var PosTable[K, E]) =
+  t.entries.dispose()
+  t.buckets.dispose()

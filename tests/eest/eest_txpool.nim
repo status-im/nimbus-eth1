@@ -131,6 +131,7 @@ proc runTest(env: TestEnv, unit: BlockchainUnitEnv, statelessEnabled = false): R
         XP_ORDERED,
         XP_SKIP_BLOB_WRAPPER_VALIDATION,
         XP_SKIP_SIZE_VALIDATION,
+        XP_SKIP_BALANCE_VALIDATION,
       }
     )
 

@@ -85,7 +85,7 @@ func updateAccumulator*(a: var HistoricalHashesAccumulator, header: Header) =
   if a.currentEpoch.len() == EPOCH_SIZE:
     let epochHash = hash_tree_root(a.currentEpoch)
 
-    doAssert(a.historicalEpochs.add(epochHash.data))
+    doAssert(a.historicalEpochs.add(Bytes32(epochHash.data)))
     a.currentEpoch = EpochRecord.init(@[])
 
   let headerRecord = HeaderRecord(
@@ -103,7 +103,7 @@ func finishAccumulator*(
   # doAssert(a.currentEpoch[^1].totalDifficulty >= TERMINAL_TOTAL_DIFFICULTY)
   let epochHash = hash_tree_root(a.currentEpoch)
 
-  doAssert(a.historicalEpochs.add(epochHash.data))
+  doAssert(a.historicalEpochs.add(Bytes32(epochHash.data)))
 
   FinishedHistoricalHashesAccumulator(historicalEpochs: a.historicalEpochs)
 

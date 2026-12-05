@@ -299,6 +299,12 @@ proc configurationMain*() =
         config.balStatePrefetch == false
         config.balParallelExecution == false
 
+    test "debug-bal-state-prefetch-warm-writes":
+      let disabled = makeConfig(@["--debug-bal-state-prefetch-warm-writes=false"])
+      check:
+        makeConfig(@[]).balStatePrefetchWarmWrites == true
+        disabled.balStatePrefetchWarmWrites == false
+
     test "debug-parallel enables all parallel features":
       let config = makeConfig(@["--debug-parallel"])
       check:

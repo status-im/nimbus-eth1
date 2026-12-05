@@ -114,7 +114,7 @@ func build_stateless_input*(
     gas_limit: header.gasLimit,
     gas_used: header.gasUsed,
     timestamp: uint64(header.timestamp),
-    extra_data: List[byte, MAX_EXTRA_DATA_BYTES].init(@(header.extraData.data())),
+    extra_data: ByteList[MAX_EXTRA_DATA_BYTES].init(@(header.extraData.data())),
     base_fee_per_gas: base_fee_per_gas,
     block_hash: Digest(data: block_hash.data),
     transactions: transactions,

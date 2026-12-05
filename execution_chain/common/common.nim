@@ -131,6 +131,10 @@ type
       ## Use the supplied block access list to prefetch the accounts and storage
       ## slots of a block on background threads.
 
+    balStatePrefetchWarmWrites*: bool
+      ## Warm the trie paths that a block writes to in a second pass of the
+      ## block access list state prefetch.
+
     balParallelExecution*: bool
       ## Execute the transactions of a block in parallel on background threads
       ## using the supplied block access list.
@@ -222,6 +226,7 @@ proc init(com         : CommonRef,
           statelessWitnessValidation: bool,
           optimisticStatePrefetch: bool,
           balStatePrefetch: bool,
+          balStatePrefetchWarmWrites: bool,
           balParallelExecution: bool,
           parallelSenderRecovery: bool,
           emptyStateDb: bool) =
@@ -267,6 +272,7 @@ proc init(com         : CommonRef,
   com.statelessWitnessValidation = statelessWitnessValidation
   com.optimisticStatePrefetch = optimisticStatePrefetch
   com.balStatePrefetch = balStatePrefetch
+  com.balStatePrefetchWarmWrites = balStatePrefetchWarmWrites
   com.balParallelExecution = balParallelExecution
   com.parallelSenderRecovery = parallelSenderRecovery
 
@@ -294,6 +300,7 @@ proc new*(
     statelessWitnessValidation = false;
     optimisticStatePrefetch = false;
     balStatePrefetch = false;
+    balStatePrefetchWarmWrites = true;
     balParallelExecution = false;
     parallelSenderRecovery = false;
     emptyStateDb = false;
@@ -312,6 +319,7 @@ proc new*(
     statelessWitnessValidation,
     optimisticStatePrefetch,
     balStatePrefetch,
+    balStatePrefetchWarmWrites,
     balParallelExecution,
     parallelSenderRecovery,
     emptyStateDb)
@@ -326,6 +334,7 @@ proc new*(
     statelessWitnessValidation = false;
     optimisticStatePrefetch = false;
     balStatePrefetch = false;
+    balStatePrefetchWarmWrites = true;
     balParallelExecution = false;
     parallelSenderRecovery = false;
     emptyStateDb = false;
@@ -344,6 +353,7 @@ proc new*(
     statelessWitnessValidation,
     optimisticStatePrefetch,
     balStatePrefetch,
+    balStatePrefetchWarmWrites,
     balParallelExecution,
     parallelSenderRecovery,
     emptyStateDb)
@@ -362,6 +372,7 @@ proc refresh*(com: CommonRef) =
     statelessWitnessValidation = com.statelessWitnessValidation,
     optimisticStatePrefetch = com.optimisticStatePrefetch,
     balStatePrefetch = com.balStatePrefetch,
+    balStatePrefetchWarmWrites = com.balStatePrefetchWarmWrites,
     balParallelExecution = com.balParallelExecution,
     parallelSenderRecovery = com.parallelSenderRecovery,
     emptyStateDb = false)

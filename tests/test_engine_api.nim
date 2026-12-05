@@ -15,6 +15,8 @@ import
   json_rpc/rpcserver,
   unittest2
 
+from web3/engine_api import engine_getPayloadV3
+
 import
   eth/common/keys,
   ../execution_api/conversions,
@@ -471,6 +473,35 @@ proc runZeroFinalizedHashSyncTest(env: TestEnv): Result[void, string] =
 
   ok()
 
+proc hugeBlockNumberSyncTest(env: TestEnv): Result[void, string] =
+  let hc = HeaderChainRef.init(env.chain)
+  hc.start(proc() = discard)
+  defer: hc.destroy()
+
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    fcuRes = ? client.forkchoiceUpdated(Version.V1,
+      ForkchoiceState(headBlockHash: header.computeBlockHash),
+      Opt.some(PayloadAttributes(timestamp: w3Qty(getTime().toUnix + 1))))
+    bundle = ? client.getPayload(Version.V1, fcuRes.payloadId.get)
+
+  # The parent is unknown, so the block number cannot be validated
+  var payload = bundle.executionPayload
+  payload.parentHash = payload.blockHash
+  payload.blockNumber = w3Qty(1'u64 shl 63)
+  payload.blockHash =
+    payload.blockHeader(Opt.none(Hash32), Opt.none(Hash32)).computeBlockHash
+
+  discard ? client.newPayloadV1(payload)
+  let res = ? client.forkchoiceUpdated(Version.V1,
+    ForkchoiceState(headBlockHash: payload.blockHash))
+  if res.payloadStatus.status != PayloadExecutionStatus.syncing:
+    return err("forkchoiceUpdated should return syncing, got: " &
+      $res.payloadStatus.status)
+
+  ok()
+
 proc payloadIdTargetGasLimitTest(env: TestEnv): Result[void, string] =
   let
     header = ? env.client.latestHeader()
@@ -615,6 +646,37 @@ proc newPayloadV4ParamsTest(env: TestEnv): Result[void, string] =
 
     if res.validationError.isSome:
       return err("validationError should empty")
+
+  ok()
+
+template failsWithUnsupportedFork(call: untyped): bool =
+  try:
+    discard waitFor call
+    false
+  except RpcResponseError as exc:
+    exc.code == engineApiUnsupportedFork
+  except CatchableError:
+    false
+
+proc olderMethodsRejectLaterForkTest(env: TestEnv): Result[void, string] =
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(getTime().toUnix + 1),
+      withdrawals:           Opt.some(newSeq[WithdrawalV1]()),
+      parentBeaconBlockRoot: Opt.some(default(Hash32)),
+    )
+    fcuRes = ? client.forkchoiceUpdated(Version.V3,
+      ForkchoiceState(headBlockHash: header.computeBlockHash), Opt.some(attr))
+    id = fcuRes.payloadId.get
+
+  if not failsWithUnsupportedFork(client.engine_getPayloadV3(id)):
+    return err("getPayloadV3 of a Prague payload should fail with unsupported fork")
+
+  let payload = (? client.getPayload(Version.V4, id)).executionPayload
+  if not failsWithUnsupportedFork(client.engine_newPayloadV2(payload)):
+    return err("newPayloadV2 of a Prague payload should fail with unsupported fork")
 
   ok()
 
@@ -932,6 +994,11 @@ const testList = [
     testProc: runZeroFinalizedHashSyncTest
   ),
   TestSpec(
+    name: "Sync to a head with a block number above int64",
+    fork: MergeFork,
+    testProc: hugeBlockNumberSyncTest
+  ),
+  TestSpec(
     name: "payloadId depends on targetGasLimit",
     fork: Amsterdam,
     testProc: payloadIdTargetGasLimitTest
@@ -945,6 +1012,11 @@ const testList = [
     name: "newPayloadV4 params",
     fork: Prague,
     testProc: newPayloadV4ParamsTest
+  ),
+  TestSpec(
+    name: "Older methods reject payloads of a later fork",
+    fork: Prague,
+    testProc: olderMethodsRejectLaterForkTest
   ),
   TestSpec(
     name: "Genesis block hash should canonical",

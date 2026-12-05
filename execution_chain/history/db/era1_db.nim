@@ -38,7 +38,7 @@ proc getEra1File(db: Era1DB, era: Era1): Result[Era1File, string] =
   let name =
     if db.accumulator.isSome:
       let root = db.accumulator.value().historicalEpochs[era.int]
-      era1FileName(db.network, era, Digest(data: root))
+      era1FileName(db.network, era, Digest(data: distinctBase(root)))
     else:
       try:
         db.filenames[uint64 era]
@@ -62,7 +62,7 @@ proc getEra1File(db: Era1DB, era: Era1): Result[Era1File, string] =
   db.files.add(f)
   ok(f)
 
-proc new*(
+func new*(
     T: type Era1DB,
     path: string,
     network: string,

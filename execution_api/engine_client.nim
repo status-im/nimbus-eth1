@@ -362,6 +362,10 @@ proc toTransaction(tx: TransactionObject): Transaction =
     R               : tx.r,
     S               : tx.s,
     authorizationList: authList(tx.authorizationList),
+    sender          : tx.`from`,
+    frames          : tx.frames.get(@[]),
+    signatures      : tx.signatures.get(@[]),
+    nonceKeys       : tx.nonceKeys.get(@[]),
   )
 
 proc toTransactions*(txs: openArray[TxOrHash]): seq[Transaction] =
@@ -388,6 +392,8 @@ type
     effectiveGasPrice*: UInt256
     blobGasUsed*: Opt[uint64]
     blobGasPrice*: Opt[UInt256]
+    payer*: Opt[Address]
+    frameReceipts*: Opt[seq[FrameReceipt]]
 
   RPCTx* = object
     txType*: TxType
@@ -412,6 +418,9 @@ type
     maxFeePerBlobGas*: Opt[UInt256]
     versionedHashes*: Opt[seq[VersionedHash]]
     authorizationList*: Opt[seq[Authorization]]
+    frames*: seq[TransactionFrame]
+    signatures*: seq[FrameSignature]
+    nonceKeys*: seq[UInt256]
 
 proc toRPCReceipt(rec: ReceiptObject): RPCReceipt =
   RPCReceipt(
@@ -432,6 +441,8 @@ proc toRPCReceipt(rec: ReceiptObject): RPCReceipt =
     effectiveGasPrice: rec.effectiveGasPrice,
     blobGasUsed: maybeU64(rec.blobGasUsed),
     blobGasPrice: rec.blobGasPrice,
+    payer: rec.payer,
+    frameReceipts: rec.frameReceipts,
   )
 
 proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
@@ -461,6 +472,9 @@ proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
     else:
       Opt.none(seq[VersionedHash]),
     authorizationList: tx.authorizationList,
+    frames: tx.frames.get(@[]),
+    signatures: tx.signatures.get(@[]),
+    nonceKeys: tx.nonceKeys.get(@[]),
   )
 
 proc blockNumber*(client: RpcClient): Result[uint64, string] =
@@ -524,9 +538,8 @@ proc sendTransaction*(
     client: RpcClient, tx: PooledTransaction): Result[void, string] =
   wrapTry:
     let encodedTx = rlp.encode(tx)
-    let res = waitFor client.eth_sendRawTransaction(encodedTx)
-    let txHash = computeRlpHash(tx)
-    let getHash = res
+    let getHash = waitFor client.eth_sendRawTransaction(encodedTx)
+    let txHash = keccak256(encodedTx)
     if txHash != getHash:
       return err("sendTransaction: tx hash mismatch")
     ok()

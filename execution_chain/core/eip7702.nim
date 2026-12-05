@@ -47,17 +47,7 @@ func authority*(auth: Authorization): Opt[Address] =
 
   ok(keccak256(pubkey).to(Address))
 
-func isDelegation*(code: openArray[byte]): bool =
-  ## Returns true if `code` is a well-formed EIP-7702 delegation designator: the
-  ## EIP7702_DELEGATION_PREFIX (0xef0100) followed by a 20-byte address, for
-  ## EIP7702_DELEGATION_SIZE (23) bytes total.
-  code.len == EIP7702_DELEGATION_SIZE and
-    code[0] == EIP7702_DELEGATION_PREFIX[0] and
-    code[1] == EIP7702_DELEGATION_PREFIX[1] and
-    code[2] == EIP7702_DELEGATION_PREFIX[2]
-
-template isDelegation*(code: CodeBytesRef): bool =
-  isDelegation(code.bytes())
+export isDelegation
 
 func addressToDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
   assign(result.toOpenArray(0, 2), EIP7702_DELEGATION_PREFIX)
