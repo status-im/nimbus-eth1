@@ -66,7 +66,7 @@ proc importTxAndAssembleBlock(xp: TxPoolRef, blk: EthBlock): Result[EthBlock, st
     xp.slotNumber = blk.header.slotNumber.value
 
   xp.setWithdrawals(blk.withdrawals)
-  xp.com.extraData = blk.header.extraData.toString()
+  xp.com.extraData = blk.header.extraData
 
   for tx in blk.transactions:
     xp.addTx(tx).isOkOr:

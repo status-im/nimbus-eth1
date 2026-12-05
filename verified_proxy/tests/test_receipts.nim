@@ -14,9 +14,9 @@ import
   chronos,
   web3/[eth_api, eth_api_types],
   eth/common/eth_types_rlp,
-  ../engine/blocks,
   ../engine/types,
   ../engine/header_store,
+  ../../execution_api/engine_client,
   ./test_utils,
   ./test_api_backend
 
@@ -37,8 +37,8 @@ suite "test receipts verification":
 
     ts.loadBlockReceipts(blk, rxs)
     ts.loadReceipt(rxs[0].transactionHash, rxs[0])
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     var verified = waitFor frontend.eth_getBlockReceipts(numberTag)
     check:
@@ -77,8 +77,8 @@ suite "test receipts verification":
     # update block tags because getLogs (uses)-> getReceipts (uses)-> getHeader
     ts.loadBlockReceipts(blk, rxs)
     ts.loadLogs(logs)
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     for tag in tags:
       let filterOptions = FilterOptions(
@@ -118,8 +118,8 @@ suite "test receipts verification":
 
     ts.loadBlockReceipts(blk, rxs)
     ts.loadLogs(rxs.mapIt(it.logs).concat()) # also load non-Transfer logs
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     block:
       let filterOptions = FilterOptions(
@@ -190,8 +190,8 @@ suite "test receipts verification":
     # update block tags because getLogs (uses)-> getReceipts (uses)-> getHeader
     ts.loadBlockReceipts(blk, rxs)
 
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     # filter options without any tags would test resolving default "latest"
     let filterOptions = FilterOptions(

@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2022-2025 Status Research & Development GmbH
+# Copyright (c) 2022-2026 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
 #    http://www.apache.org/licenses/LICENSE-2.0)
@@ -28,6 +28,9 @@ export
 
 func pp*(b: seq[byte]): string =
   b.toHex.pp(hex = true)
+
+func pp*[N](b: ArrayBuf[N, byte]): string =
+  b.data().toHex.pp(hex = true)
 
 func pp*(a: Address): string =
   a.toHex[32 .. 39]

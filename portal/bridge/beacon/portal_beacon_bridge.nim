@@ -395,7 +395,7 @@ proc runBeacon*(config: PortalBridgeConf) {.raises: [CatchableError].} =
       # light_client_finality_update and light_client_optimistic_update if that
       # is something that works.
       await sleepAsync(
-        nanoseconds(lightClientOptimisticUpdateSlotOffset(cfg.timeParams).nanoseconds)
+        nanoseconds(syncCommitteeMessageSlotOffset(cfg.timeParams).nanoseconds)
       )
 
       lastOptimisticUpdateSlot = (

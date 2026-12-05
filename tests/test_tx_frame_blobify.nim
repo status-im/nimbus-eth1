@@ -375,7 +375,7 @@ suite "TxFrame blobify round-trip":
     let canonical = xp.assembleBlock(parent).get.blk
     xp.removeNewBlockTxs(canonical)
     var shared = canonical
-    shared.header.extraData = @[1'u8]
+    shared.header.extraData = toExtraData([1'u8])
 
     let xp2 = TxPoolRef.new(chain)
     xp2.feeRecipient = feeRecipient

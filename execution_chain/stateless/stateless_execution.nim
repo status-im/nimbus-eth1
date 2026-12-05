@@ -186,7 +186,7 @@ func toBlock(
       gasLimit: p.gas_limit,
       gasUsed: p.gas_used,
       timestamp: EthTime(p.timestamp),
-      extraData: p.extra_data.asSeq(),
+      extraData: toExtraData(p.extra_data.asSeq()),
       mixHash: Bytes32(p.prev_randao.data),
       nonce: default(Bytes8),
       baseFeePerGas: Opt.some(p.base_fee_per_gas),

@@ -105,6 +105,7 @@ suite "supportsSharedMem Tests":
       supportsSharedMem((int, uint16))
       supportsSharedMem((int, array[4, byte]))
       supportsSharedMem(Address)
+      supportsSharedMem(Header)
       supportsSharedMem(RangeAlias)
       supportsSharedMem(range[0 .. 100])
       supportsSharedMem(WithRange)
@@ -145,7 +146,6 @@ suite "supportsSharedMem Tests":
       not supportsSharedMem(tuple[a: int, b: string])
       not supportsSharedMem((int, string))
       not supportsSharedMem((int, seq[byte]))
-      not supportsSharedMem(Header)
 
   test "a variant branch holding GC memory is rejected":
     check:

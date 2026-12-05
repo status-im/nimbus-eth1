@@ -275,7 +275,7 @@ func to*(g: GenesisHeader, _: type Header): Header =
     gasLimit: g.gasLimit.GasInt,
     gasUsed: g.gasUsed.GasInt,
     timestamp: g.timestamp.EthTime,
-    extraData: g.extraData.data,
+    extraData: toExtraData(g.extraData.data),
     mixHash: g.mixHash,
     nonce: g.nonce,
     baseFeePerGas: g.baseFeePerGas,

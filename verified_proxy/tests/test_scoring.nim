@@ -15,11 +15,11 @@ import
   stint,
   web3/[eth_api, eth_api_types],
   eth/common/[base, eth_types_rlp],
-  ../engine/blocks,
   ../engine/engine,
   ../engine/rpc_frontend,
   ../engine/header_store,
   ../engine/types,
+  ../../execution_api/engine_client,
   ./test_utils,
   ./test_api_backend
 
@@ -57,8 +57,8 @@ suite "backend scoring":
     check (waitFor engine.syncOnce()).isOk()
     let frontend1 = engine.getExecutionApiFrontend()
 
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     let res = waitFor frontend1.eth_getBalance(address, latestTag)
 
@@ -94,8 +94,8 @@ suite "backend scoring":
     check (waitFor engine.syncOnce()).isOk()
     let frontend2 = engine.getExecutionApiFrontend()
 
-    engine.setAnchor(convHeader(blk), blk.hash, Optimistic)
-    engine.setAnchor(convHeader(blk), blk.hash, Finalized)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
+    engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
 
     let res = waitFor frontend2.eth_getBalance(address, latestTag)
 

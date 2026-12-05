@@ -63,8 +63,8 @@ func u256*(x: FixedBytes[32]): UInt256 =
 func ethTime*(x: Web3Quantity): EthTime =
   EthTime(x)
 
-func ethBlob*(x: Web3ExtraData): seq[byte] =
-  distinctBase x
+func ethBlob*(x: Web3ExtraData): ExtraData =
+  toExtraData(distinctBase x)
 
 func ethWithdrawal*(x: WithdrawalV1): Withdrawal =
   Withdrawal(
@@ -143,8 +143,8 @@ func w3Qty*(x: uint64): Web3Quantity =
 func w3Qty*(x: int64): Web3Quantity =
   Web3Quantity(x)
 
-func w3ExtraData*(x: seq[byte]): Web3ExtraData =
-  Web3ExtraData x
+func w3ExtraData*(x: ExtraData): Web3ExtraData =
+  Web3ExtraData(@(x.data()))
 
 func w3Withdrawal*(w: common.Withdrawal): WithdrawalV1 =
   WithdrawalV1(

@@ -178,7 +178,7 @@ func getEthBlock*(blck: ForkyTrustedBeaconBlock, res: var EthBlock): bool =
       gasLimit: GasInt(payload.gas_limit),
       gasUsed: GasInt(payload.gas_used),
       timestamp: EthTime(payload.timestamp),
-      extraData: payload.extra_data.asSeq(),
+      extraData: toExtraData(payload.extra_data.asSeq()),
       mixHash: Bytes32(payload.prev_randao.data),
       nonce: default(Bytes8),
       baseFeePerGas: Opt.some(payload.base_fee_per_gas),
