@@ -18,10 +18,11 @@ import
   web3/eth_api_types,
   web3/conversions,
   ../../tools/common/types,
-  ../../execution_chain/core/tx_pool,
-  ../../execution_chain/core/tx_pool/tx_desc,
+  ../../execution_chain/core/[tx_pool, pooled_txs],
+  ../../execution_chain/core/tx_pool/[tx_desc, tx_item],
   ../../execution_chain/core/chain/forked_chain,
   ../../execution_chain/common/common,
+  ../../execution_chain/transaction,
   ./eest_helpers
 
 proc parseBlocks*(node: openArray[BlockDescNode]): seq[BlockDesc] =
@@ -54,6 +55,13 @@ func toString(x: openArray[byte]): string =
   for c in x:
     result.add char(c)
 
+proc toTxItems(list: openArray[Transaction]): Result[seq[TxItemRef], string] =
+  var res: seq[TxItemRef]
+  for tx in list:
+    let item = ? tx.toItem()
+    res.add(item)
+  ok(move(res))
+
 proc importTxAndAssembleBlock(xp: TxPoolRef, blk: EthBlock): Result[EthBlock, string] =
   xp.prevRandao   = blk.header.mixHash
   xp.timestamp    = blk.header.timestamp
@@ -68,14 +76,14 @@ proc importTxAndAssembleBlock(xp: TxPoolRef, blk: EthBlock): Result[EthBlock, st
   xp.setWithdrawals(blk.withdrawals)
   xp.com.extraData = blk.header.extraData
 
-  for tx in blk.transactions:
-    xp.addTx(tx).isOkOr:
-      return err($error)
-
   let
+    txs = ? toTxItems(blk.transactions)
     # Override gasLimit
     gasLimit = Opt.some(blk.header.gasLimit)
-    res = ? xp.assembleBlock(xp.chain.latestHash, someBaseFee = true, gasLimit = gasLimit)
+    res = ? xp.assembleBlock(xp.chain.latestHash,
+              someBaseFee = true,
+              gasLimit = gasLimit,
+              txs = Opt.some(txs))
     blockHash = res.blk.header.computeBlockHash
     expectedBlockHash = blk.header.computeBlockHash
 
@@ -127,13 +135,7 @@ proc importTxAndAssembleBlock(xp: TxPoolRef, blk: EthBlock): Result[EthBlock, st
 proc runTest(env: TestEnv, unit: BlockchainUnitEnv, statelessEnabled = false): Result[void, string] =
   let
     blocks = parseBlocks(unit.blocks)
-    xp = TxPoolRef.new(env.chain, flags = {
-        XP_ORDERED,
-        XP_SKIP_BLOB_WRAPPER_VALIDATION,
-        XP_SKIP_SIZE_VALIDATION,
-        XP_SKIP_BALANCE_VALIDATION,
-      }
-    )
+    xp = TxPoolRef.new(env.chain)
 
   var
     latestStateRoot = unit.genesisBlockHeader.stateRoot

@@ -54,12 +54,6 @@ type
     slotNumber  : uint64 ## EIP-7843
     targetGasLimit: Opt[uint64]
 
-  TxPoolFlags* = enum
-    XP_ORDERED
-    XP_SKIP_BLOB_WRAPPER_VALIDATION
-    XP_SKIP_SIZE_VALIDATION
-    XP_SKIP_BALANCE_VALIDATION
-
   TxAddedObserver = proc(item: TxItemRef) {.gcsafe, raises: [].}
 
   TxPoolRef* = ref object
@@ -70,7 +64,6 @@ type
     rmHash   : Hash32
     pos      : PosPayloadAttr
     blobTab  : BlobLookupTab
-    flags    : set[TxPoolFlags]
     onAddedTx*: TxAddedObserver
 
 const
@@ -258,7 +251,7 @@ proc validateBlobTransactionWrapper(tx: PooledTransaction, fork: EVMFork):
 # Public functions, constructor
 # ------------------------------------------------------------------------------
 
-proc init*(xp: TxPoolRef; chain: ForkedChainRef, flags: set[TxPoolFlags] = {}) =
+proc init*(xp: TxPoolRef; chain: ForkedChainRef) =
   ## Constructor, returns new tx-pool descriptor.
   xp.pos.timestamp = chain.latestHeader.timestamp
   xp.vmState = setupVMState(chain.com,
@@ -266,7 +259,6 @@ proc init*(xp: TxPoolRef; chain: ForkedChainRef, flags: set[TxPoolFlags] = {}) =
     xp.pos, chain.txFrame(chain.latestHash))
   xp.chain = chain
   xp.rmHash = chain.latestHash
-  xp.flags = flags
 
 proc dispose*(xp: TxPoolRef) =
   if not xp.vmState.isNil():
@@ -295,9 +287,6 @@ func hardFork*(xp: TxPoolRef): HardFork =
 
 template chain*(xp: TxPoolRef): ForkedChainRef =
   xp.chain
-
-template flags*(xp: TxPoolRef): set[TxPoolFlags] =
-  xp.flags
 
 template com*(xp: TxPoolRef): CommonRef =
   xp.chain.com
@@ -359,8 +348,7 @@ proc updatePoolSizeMetrics*(xp: TxPoolRef) =
 proc removeTx*(xp: TxPoolRef, id: Hash32) =
   let item = xp.getItem(id).valueOr:
     return
-  if XP_ORDERED notin xp.flags:
-    xp.removeFromSenderTab(item)
+  xp.removeFromSenderTab(item)
   xp.idTab.del(id)
   xp.blobTab.removeLookup(item)
 
@@ -400,13 +388,12 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     return err(txErrorChainIdMismatch)
 
   let (size, id) = getEncodedLengthAndHash(ptx.tx)
-  if XP_SKIP_SIZE_VALIDATION notin xp.flags:
-    if ptx.tx.txType == TxEip4844:
-      if size > BLOB_TX_MAX_SIZE:
-        return err(txErrorOversized)
-    else:
-      if size > TX_MAX_SIZE:
-        return err(txErrorOversized)
+  if ptx.tx.txType == TxEip4844:
+    if size > BLOB_TX_MAX_SIZE:
+      return err(txErrorOversized)
+  else:
+    if size > TX_MAX_SIZE:
+      return err(txErrorOversized)
 
   if xp.alreadyKnown(id):
     debug "Transaction already known", txHash = id
@@ -439,7 +426,7 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
         sender = sender
       return err(txErrorNonceTooSmall)
 
-  if ptx.tx.txType == TxEip4844 and XP_SKIP_BLOB_WRAPPER_VALIDATION notin xp.flags:
+  if ptx.tx.txType == TxEip4844:
     ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
       debug "Invalid transaction: Blob transaction wrapper validation failed",
         tx = ptx.tx,
@@ -449,19 +436,18 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   if not xp.classifyValid(ptx.tx, sender):
     return err(txErrorTxInvalid)
 
-  if XP_SKIP_BALANCE_VALIDATION notin xp.flags:
-    # A max gas fee of 2^256 or more cannot be covered by any balance
-    let cost = ptx.tx.gasCost().valueOr:
-      debug "Invalid transaction: max gas fee exceeds 256 bits",
-        txHash = id
-      return err(txErrorTxInvalid)
+  # A max gas fee of 2^256 or more cannot be covered by any balance
+  let cost = ptx.tx.gasCost().valueOr:
+    debug "Invalid transaction: max gas fee exceeds 256 bits",
+      txHash = id
+    return err(txErrorTxInvalid)
 
-    # The balance must cover the max gas fee and then the value
-    let balance = xp.vmState.ledger.getBalance(sender)
-    if balance < cost or balance - cost < ptx.tx.value:
-      debug "Invalid transaction: sender cannot pay for it",
-        txHash = id, sender, balance
-      return err(txErrorTxInvalid)
+  # The balance must cover the max gas fee and then the value
+  let balance = xp.vmState.ledger.getBalance(sender)
+  if balance < cost or balance - cost < ptx.tx.value:
+    debug "Invalid transaction: sender cannot pay for it",
+      txHash = id, sender, balance
+    return err(txErrorTxInvalid)
 
   if xp.idTab.len >= MAX_POOL_SIZE:
     xp.removeExpiredTxs()
@@ -471,8 +457,7 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     return err(txErrorPoolIsFull)
 
   let item = TxItemRef.new(ptx, id, sender, size.uint64)
-  if XP_ORDERED notin xp.flags:
-    ?xp.insertToSenderTab(item)
+  ?xp.insertToSenderTab(item)
   xp.idTab[item.id] = item
   xp.blobTab.addLookup(item)
 
@@ -514,13 +499,6 @@ iterator byPriceAndNonce*(xp: TxPoolRef): TxItemRef =
 iterator allItems*(xp: TxPoolRef): TxItemRef =
   for _, item in xp.idTab:
     yield item
-
-iterator byOrder*(xp: TxPoolRef): TxItemRef =
-  for _, item in xp.idTab:
-    yield item
-
-func isOrdered*(xp: TxPoolRef): bool =
-  XP_ORDERED in xp.flags
 
 func senderCount*(xp: TxPoolRef): int =
   xp.senderTab.len

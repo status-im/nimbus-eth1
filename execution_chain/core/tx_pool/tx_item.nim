@@ -166,6 +166,14 @@ func validateTxGasBump*(current: TxItemRef, added: TxItemRef): Result[void, TxEr
 
   ok()
 
+proc toItem*(tx: Transaction): Result[TxItemRef, string] =
+  let
+    (size, id) = getEncodedLengthAndHash(tx)
+    sender = tx.recoverSenderCached().valueOr:
+      return err("invalid signature")
+    item = TxItemRef.new(PooledTransaction(tx: tx), id, sender, size.uint64)
+  ok(item)
+
 # ------------------------------------------------------------------------------
 # End
 # ------------------------------------------------------------------------------

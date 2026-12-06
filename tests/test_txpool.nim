@@ -27,7 +27,7 @@ import
   ../execution_chain/[conf, transaction, constants],
   ../execution_chain/core/tx_pool,
   ../execution_chain/core/tx_pool/tx_desc {.all.},
-  ../execution_chain/core/tx_pool/tx_evictor,
+  ../execution_chain/core/tx_pool/[tx_evictor, tx_item],
   ../execution_chain/transaction/call_types,
   ../execution_chain/core/pooled_txs,
   ../execution_chain/common/common,
@@ -128,7 +128,7 @@ proc initState(sender: TxSender, params: NetworkParams, envFork: HardFork) =
 
   params.genesis.alloc[recipient] = GenesisAccount(code: contractCode)
 
-proc initEnv(sender: TxSender, params: NetworkParams, flags: set[TxPoolFlags] = {}): TestEnv =
+proc initEnv(sender: TxSender, params: NetworkParams): TestEnv =
   let
     com    = CommonRef.new(newCoreDbRef DefaultDbMemory, params)
     chain  = ForkedChainRef.init(com)
@@ -136,7 +136,7 @@ proc initEnv(sender: TxSender, params: NetworkParams, flags: set[TxPoolFlags] = 
   TestEnv(
     com   : com,
     chain : chain,
-    xp    : TxPoolRef.new(chain, flags),
+    xp    : TxPoolRef.new(chain),
     sender: sender
   )
 
@@ -148,13 +148,13 @@ proc initParams(): NetworkParams =
 
   config.computeNetworkParams()
 
-proc initEnv(envFork: HardFork, flags: set[TxPoolFlags] = {}): TestEnv =
+proc initEnv(envFork: HardFork): TestEnv =
   let
     params = initParams()
     sender = TxSender.new(params, 30)
 
   initState(sender, params, envFork)
-  initEnv(sender, params, flags)
+  initEnv(sender, params)
 
 template checkAddTx(xp, tx, errorCode) =
   let prevCount = xp.len
@@ -180,9 +180,9 @@ template checkAddTxSupersede(xp, tx) =
     debugEcho "ADD TX SUPERSEDE: ", rc.error
   check xp.len == prevCount
 
-template checkAssembleBlock(xp, expCount): auto =
+template checkAssembleBlock(xp, expCount: typed, optTxs = Opt.none(seq[TxItemRef])): auto =
   xp.timestamp = xp.timestamp + 1
-  let rc = xp.assembleBlock(xp.chain.latestHash)
+  let rc = xp.assembleBlock(xp.chain.latestHash, txs = optTxs)
   check rc.isOk == true
   if rc.isErr:
     debugEcho "ASSEMBLE BLOCK: ", rc.error
@@ -736,7 +736,7 @@ suite "TxPool test suite":
 
   test "good tx followed by oog tx, receipt status=[true, false]":
     let
-      env = initEnv(Amsterdam, {XP_ORDERED})
+      env = initEnv(Amsterdam)
       xp = env.xp
       mx = env.sender
       acc = mx.getAccount(24)
@@ -757,12 +757,15 @@ suite "TxPool test suite":
       tx = mx.makeTx(tc, 1)
       tx1 = mx.makeTx(tc1, 0)
 
+    var items: seq[TxItemRef]
     # 1st tx ok
-    xp.checkAddTx(tx1)
+    items.add(tx1.tx.toItem().expect("ok"))
     # 2nd tx OOG at first frame preExecComputation
-    xp.checkAddTx(tx)
+    items.add(tx.tx.toItem().expect("ok"))
     # both txs included in block
-    xp.checkImportBlock(2, 0)
+    let bundle = checkAssembleBlock(xp, 2, Opt.some(items))
+    checkImportBlock(xp, bundle)
+
     let
       blockHash = xp.chain.latestHash
       rec1 = xp.chain.receiptByBlockHashAndIndex(blockHash, 0).expect("ok")
