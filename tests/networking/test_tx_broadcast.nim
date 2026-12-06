@@ -278,7 +278,8 @@ suite "Tx broadcast queue":
       # The queue-full test for handleTransactionsBroadcast follows the
       # same pattern as handleTxHashesBroadcast.
       let completed = await withTimeout(
-        env1.wire.handleTransactionsBroadcast(packet, peer),
+        env1.wire.handleTransactionsBroadcast(
+          packet, peer, getEncodedLength(packet.transactions)),
         chronos.seconds(3)
       )
       check completed
@@ -972,7 +973,8 @@ suite "Tx propagation":
         ptx = env1.makeSignedTx(0)
         txHash = ptx.tx.computeRlpHash
         packet = TransactionsPacket(transactions: @[ptx.tx])
-      await env1.wire.handleTransactionsBroadcast(packet, peer)
+      await env1.wire.handleTransactionsBroadcast(
+        packet, peer, getEncodedLength(packet.transactions))
 
       check await env1.waitForPooled(txHash)
       check peer.id in env1.wire.seenTransactions[txHash].peers

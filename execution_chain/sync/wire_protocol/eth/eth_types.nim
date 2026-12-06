@@ -140,6 +140,14 @@ type
     brUpdateTimer*: Future[void].Raising([CancelledError])
     pendingTxGossip*: AsyncQueue[Hash32]
     txGossipHeartbeat*: Future[void].Raising([CancelledError])
+    queuedTxBytes*: int
+      ## Estimated memory of received Transactions packets waiting for or in
+      ## import
+    pendingAnnounced*: Table[NodeId, int]
+      ## Announced hashes per peer waiting for or in a pooled transactions fetch
+    queuedActions*: Table[NodeId, int]
+      ## Transactions imports and pooled transactions fetches per peer waiting
+      ## for or in the action queue
 
 proc append*(w: var RlpWriter, x: RawBlockAccessList) =
   w.appendRawBytes(distinctBase(x))
