@@ -21,7 +21,9 @@ const
   eestType = "transaction_tests"
 
 const skipFiles = [
-  "",
+  # bug in the test fixture generator
+  # https://github.com/ethereum/execution-specs/issues/4120
+  "gas_limit_cap_counts_keyed_nonce_access_transaction.json",
 ]
 
 runEESTSuite(

@@ -98,7 +98,10 @@ func parseTx*(n: Txo, index: Index): Result[Transaction, string] =
   required(tx.nonce, n.nonce)
   defaultZero(tx.chainId, n.chainId)
   defaultZero(tx.gasPrice, n.gasPrice)
-  defaultZero(tx.maxFeePerGas, n.maxFeePerGas)
+  if n.maxFee.isSome:
+    defaultZero(tx.maxFeePerGas, n.maxFee)
+  else:
+    defaultZero(tx.maxFeePerGas, n.maxFeePerGas)
   defaultZero(tx.accessList, n.accessLists, index.data)
   defaultZero(tx.maxPriorityFeePerGas, n.maxPriorityFeePerGas)
   defaultZero(tx.maxFeePerBlobGas, n.maxFeePerBlobGas)

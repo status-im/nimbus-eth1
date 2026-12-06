@@ -23,10 +23,8 @@ import
   ../../execution_chain/db/ledger,
   ../../execution_chain/utils/utils,
   ../../execution_chain/core/pow/difficulty,
-  ../../execution_chain/core/dao,
   ../../execution_chain/core/executor/[process_transaction, process_block, executor_helpers],
-  ../../execution_chain/core/eip4844,
-  ../../execution_chain/core/eip6110,
+  ../../execution_chain/core/[dao, eip4844, eip6110, eip8253],
   ../../execution_chain/evm/tracer/json_tracer
 
 const
@@ -235,15 +233,21 @@ proc exec(ctx: TransContext,
     rejected = newSeq[RejectedTx]()
     includedTx = newSeq[Transaction]()
 
+  let
+    com = vmState.com
+
   # Setup block access list tracker for pre-execution system calls
   if vmState.balTrackerEnabled:
     vmState.balTracker.setBlockAccessIndex(0)
     vmState.balTracker.beginCallFrame()
 
-  if vmState.com.daoForkSupport and
-     vmState.com.daoForkBlock.get == vmState.blockNumber:
+  if com.daoForkSupport and
+     com.daoForkBlock.get == vmState.blockNumber:
     vmState.mutateLedger:
       ledger.applyDAOHardFork()
+
+  if com.transitionToBogota(vmState.parent.timestamp, header.timestamp):
+    vmState.bumpZeroNonceStorageAccounts()
 
   vmState.receipts = newSeqOfCap[StoredReceipt](ctx.txList.len)
   vmState.cumulativeGasUsed = 0
@@ -268,7 +272,7 @@ proc exec(ctx: TransContext,
   if vmState.balTrackerEnabled:
     vmState.balTracker.commitCallFrame()
 
-  let depositContractAddress = vmState.com.depositContractAddress
+  let depositContractAddress = com.depositContractAddress
   for txIndex, txRes in ctx.txList:
     if txRes.isErr:
       rejected.add RejectedTx(
@@ -389,7 +393,7 @@ proc exec(ctx: TransContext,
   if ctx.env.currentExcessBlobGas.isSome:
     excessBlobGas = ctx.env.currentExcessBlobGas
   elif ctx.env.parentExcessBlobGas.isSome and ctx.env.parentBlobGasUsed.isSome:
-    excessBlobGas = Opt.some calcExcessBlobGas(vmState.com, vmState.parent, vmState.hardFork)
+    excessBlobGas = Opt.some calcExcessBlobGas(com, vmState.parent, vmState.hardFork)
 
   if excessBlobGas.isSome:
     output.result.blobGasUsed = Opt.some vmState.blobGasUsed
@@ -516,7 +520,8 @@ proc dispatchOutput*(ctx: TransContext, conf: T8NConf, res: ExecOutput): Result[
 
 proc transitionAction*(ctx: var TransContext,
                        conf: T8NConf,
-                       blobSchedule = Opt.none(BlobScheduleList)): Result[ExecOutput, T8NErr] =
+                       blobSchedule = Opt.none(BlobScheduleList),
+                       zeroNonceStorageAccounts = Opt.none(seq[Address])): Result[ExecOutput, T8NErr] =
   let uncleHash = if ctx.env.parentUncleHash == default(Hash32):
                     EMPTY_UNCLE_HASH
                   else:
@@ -539,6 +544,9 @@ proc transitionAction*(ctx: var TransContext,
   if blobSchedule.isSome:
     # Not part of t8n spec, but needed when testing against EEST
     config.blobSchedule = blobSchedule.value
+
+  if zeroNonceStorageAccounts.isSome:
+    config.zeroNonceStorageAccounts = zeroNonceStorageAccounts.value
 
   let com = CommonRef.new(newCoreDbRef DefaultDbMemory, config)
   com.taskpool = try:

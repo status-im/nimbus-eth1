@@ -21,11 +21,14 @@ export addresses, block_access_lists, results
 # The BlockAccessList pointer is not owned or managed by the BlockAccessListOverlay
 # and therefore it must outlive and exist longer than the overlay.
 # The passed in BAL must already be validated and therefore sorted according to the
-# EIP-7928 spec rules. 
+# EIP-7928 spec rules.
 
 type
+  CodeLookup* = Table[Hash32, ptr CodeChange]
+
   BlockAccessListOverlay* = object
     bal: ptr BlockAccessList
+    codes: ptr CodeLookup
     balIndex: int
     accIndexes: Table[Address, int]
 
@@ -33,12 +36,16 @@ type
     balance*: Opt[UInt256]
     nonce*: Opt[AccountNonce]
     code*: Opt[Bytecode]
+    codeHash*: Opt[Hash32]
 
 const emptyOverlayAcc* = default(OverlayAccount)
 
-func init*(T: type BlockAccessListOverlay, bal: ptr BlockAccessList, balIndex: int): T =
+func init*(T: type BlockAccessListOverlay,
+           bal: ptr BlockAccessList,
+           codes: ptr CodeLookup,
+           balIndex: int): T =
   doAssert not bal.isNil()
-  T(bal: bal, balIndex: balIndex, accIndexes: initTable[Address, int]())
+  T(bal: bal, codes: codes, balIndex: balIndex, accIndexes: initTable[Address, int]())
 
 proc `=copy`(
     dest: var BlockAccessListOverlay, src: BlockAccessListOverlay
@@ -91,7 +98,10 @@ proc getAccount*(
 
   let codePos = accChanges.codeChanges.findLastWriteBefore(overlay.balIndex)
   if codePos >= 0:
-    overlayAcc.code = Opt.some(accChanges.codeChanges[codePos].newCode)
+    if accChanges.codeChanges[codePos].newCodeHash.isNone:
+      overlayAcc.code = Opt.some(accChanges.codeChanges[codePos].newCode)
+    else:
+      overlayAcc.codeHash = accChanges.codeChanges[codePos].newCodeHash
 
   overlayAcc
 
@@ -115,3 +125,12 @@ proc getStorage*(
     return Opt.none(UInt256)
 
   Opt.some(accChanges.storageChanges[slotPos].changes[changePos].newValue)
+
+func codeByHash*(overlay: BlockAccessListOverlay, codeHash: Hash32): ptr CodeChange =
+  overlay.codes[].getOrDefault(codeHash)
+
+func init*(_: type CodeLookup, bal: BlockAccessList): CodeLookup =
+  for accChanges in bal:
+    for codeChange in accChanges.codeChanges:
+      if codeChange.newCodeHash.isNone and codeChange.newCode.len > 0:
+        result[keccak256(codeChange.newCode)] = addr codeChange

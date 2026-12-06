@@ -88,7 +88,7 @@ const
   TX_PER_FRAME = 475
   TX_DATA_TOKEN_FLOOR = 16
 
-func signatureVerificationGas(sig: FrameSignature): GasInt =
+func signatureVerificationGas*(sig: FrameSignature): GasInt =
   if sig.scheme == SCHEME_SECP256K1:
     return FRAME_SIGNATURE_SCHEME_SECP256K1
 
@@ -119,7 +119,6 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
     tokens = countTokensInData(nonceData)
     dataLength = nonceData.len
     valueTransferGas = 0.GasInt
-    keyedNonceAccessGas = 0.GasInt
     signatureGas = 0.GasInt
 
   for frame in tx.frames:
@@ -134,13 +133,16 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
     signatureGas += signatureVerificationGas(sig)
     tokens += countTokensInData(sig.signer)
     tokens += countTokensInData(sig.msg)
-    tokens += countTokensInData(sig.signature)
     dataLength += sig.signer.len
     dataLength += sig.msg.len
-    dataLength += sig.signature.len
+    let signatureLength = sig.signature.len
+    if sig.msg.len == 0:
+      tokens += signatureLength * TX_DATA_TOKEN_STANDARD
+    else:
+      tokens += countTokensInData(sig.signature)
+    dataLength += signatureLength
 
-  if tx.nonceKeys != LEGACY_NONCE_KEYS:
-    keyedNonceAccessGas = GasInt(tx.nonceKeys.len * KEYED_NONCE_ACCESS)
+  let keyedNonceAccessGas = GasInt(tx.nonceKeys.len * KEYED_NONCE_ACCESS)
 
   # EIP-7976 floor tokens: all charged bytes count uniformly.
   let

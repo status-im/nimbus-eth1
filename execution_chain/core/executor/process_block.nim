@@ -19,7 +19,7 @@ import
   ../../transaction,
   ../../evm/[state, types],
   ../../block_access_list/[bal_tracker, bal_validation],
-  ../[dao, eip6110],
+  ../[dao, eip6110, eip8253],
   ./[calculate_reward, executor_helpers, process_transaction],
   eth/common/[keys, transaction_utils],
   results
@@ -197,6 +197,9 @@ proc procBlkPreamble(vmState: BaseVMState, blk: Block): Result[void, string] =
     if com.daoForkSupport and com.daoForkBlock == Opt.some(header.number):
       ledger.applyDAOHardFork()
 
+    if com.transitionToBogota(vmState.parent.timestamp, header.timestamp):
+      vmState.bumpZeroNonceStorageAccounts()
+
   if header.parentBeaconBlockRoot.isSome():
     vmState.processBeaconBlockRoot(header.parentBeaconBlockRoot[])
 
@@ -284,7 +287,7 @@ proc procBlkEpilogue(
         return err(mismatch("blockAccessListHash", header.blockAccessListHash.get, balHash))
 
       if vmState.com.balPostExecValidation:
-        bal.validate(header.blockAccessListHash.get, header.gasLimit).isOkOr:
+        bal.validate(header.blockAccessListHash.get, vmState.fork >= FkBogota, header.gasLimit).isOkOr:
           return err("blockAccessList failed post-execution validation: " & $error)
 
     if skipStateRootCheck notin flags:

@@ -217,7 +217,7 @@ template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
 
   func `prefix gasDummy`(value: UInt256): GasInt {.nimcall.} =
     discard
-      
+
   func `prefix gasExp`(value: UInt256): GasInt {.nimcall.} =
     ## Value is the exponent
 
@@ -690,6 +690,9 @@ template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
           Log3:           memExpansion `prefix gasLog3`,
           Log4:           memExpansion `prefix gasLog4`,
 
+          # a7
+          SetCodeFrom:    dynamic `prefix gasDummy`,
+
           # aa: Approve
           Approve:        memExpansion `prefix gasHalt`,
 
@@ -701,7 +704,6 @@ template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
           SigParam:       fixed GasBase,
           SigDataCopy:    memExpansion `prefix gasCopy`,
           TxTrace:        fixed GasWarmStorageRead,
-          TxDiff:         dynamic `prefix gasDummy`,
           EventDataCopy:  memExpansion `prefix gasCopy`,
 
           # e0s

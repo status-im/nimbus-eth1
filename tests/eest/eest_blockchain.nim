@@ -311,9 +311,15 @@ proc processFile*(
     parallelEnabled = false,
     skipFiles: seq[string] = @[],
 ) =
+  for folder in skipFiles:
+    if folder in filePath:
+      test filePath:
+        skip()
+      return
+    
   let fixture = parseFixture(filePath, BlockchainFixture)
   let fileName = filePath.splitPath().tail
-
+  
   for unit in fixture.units:
     let
       testName = unit.name
@@ -346,4 +352,4 @@ when isMainModule:
     echo "Usage: " & testFile & " vector.json"
     quit(QuitFailure)
 
-  processFile(paramStr(1), statelessEnabled = true)
+  processFile(paramStr(1), statelessEnabled = false, parallelEnabled = true)

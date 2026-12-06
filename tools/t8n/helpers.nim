@@ -176,8 +176,7 @@ proc parseTxJson*(txo: TxObject, chainId: ChainId): Result[Transaction, string] 
     required(signatures)
     required(nonceKeys)
     required(maxPriorityFeePerGas)
-    required(maxFeePerGas)
-    required(maxFeePerBlobGas)
+    required(maxFeePerGas, maxFee)
     required(versionedHashes, blobVersionedHashes)
 
   # Ignore chainId if txType == TxLegacy
