@@ -27,6 +27,7 @@ import
     test_aristo_proof,
     test_aristo_subtries_json,
     test_jwt_auth,
+    test_keyed_nonces,
     test_kvt,
     test_ledger,
     test_stateroot_mismatch,
