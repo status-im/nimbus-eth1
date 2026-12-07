@@ -28,11 +28,6 @@ const skipFiles = [
   # will pass when executed by txpool. It's already amazing we only need
   # to skip one fixture file.
   "test_correct_decreasing_blob_gas_costs.json",
-
-  "for_bogotatobpodecreaseattime15k",
-  "for_bogotatobpoincreaseattime15k",
-  "for_bogotabpodecrease",
-  "for_bogotabpoincrease",
 ]
 
 runEESTSuite(

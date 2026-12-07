@@ -24,11 +24,6 @@ const
 
 const skipFiles = [
   "CALLBlake2f_MaxRounds.json", # Doesn't work in github CI
-
-  "for_bogotatobpodecreaseattime15k",
-  "for_bogotatobpoincreaseattime15k",
-  "for_bogotabpodecrease",
-  "for_bogotabpoincrease",
 ]
 
 runEESTSuite(

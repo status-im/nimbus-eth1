@@ -93,7 +93,7 @@ type
     chainid*: UInt256
     blobSchedule*: array[HardFork.Cancun .. HardFork.high, Opt[BlobSchedule]]
     zeroNonceStorageAccounts*: seq[Address]
-    
+
   UnitEnv* = object of RootObj
     network*: string
     genesisBlockHeader*: GenesisHeader
@@ -159,6 +159,12 @@ template wrapValueError(body: untyped) =
   except ValueError as exc:
     r.raiseUnexpectedValue(exc.msg)
 
+func translateBPOKey*(rawKey: string): string =
+  case rawKey
+  of "AmsterdamBPOIncrease", "AmsterdamBPODecrease": "bpo3"
+  of "BogotaBPOIncrease", "BogotaBPODecrease": "bpo5"
+  else: rawKey
+
 proc readValue*(
     r: var JsonReader[EthJson], val: var Numero
 ) {.gcsafe, raises: [IOError, SerializationError].} =
@@ -172,9 +178,7 @@ proc readValue*(
   {.warning: "remove AmsterdamBPOInc/Dec if bpo3 already scheduled".}
   wrapValueError:
     for rawKey in r.readObjectFields:
-      let key = if rawKey == "AmsterdamBPOIncrease" or
-                   rawKey == "AmsterdamBPODecrease": "bpo3"
-                else: rawKey
+      let key = translateBPOKey(rawKey)
       blobScheduleParser(r, key, value)
 
 proc readValue*(r: var JsonReader[EthJson], val: var GenesisStorage)

@@ -311,12 +311,6 @@ proc processFile*(
     parallelEnabled = false,
     skipFiles: seq[string] = @[],
 ) =
-  for folder in skipFiles:
-    if folder in filePath:
-      test filePath:
-        skip()
-      return
-    
   let fixture = parseFixture(filePath, BlockchainFixture)
   let fileName = filePath.splitPath().tail
   

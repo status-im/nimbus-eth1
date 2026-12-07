@@ -157,7 +157,13 @@ func getChainConfig*(network: string): Result[ChainConfig, string] =
     c.assignTime(HardFork.Bpo4, EthTime(15000))
   of $TestFork.BPO5:
     c.assignTime(HardFork.Bpo5, TimeZero)
-  of $TestFork.BPO4ToBPO5AtTime15k:
+  of $TestFork.BogotaBPOIncrease:
+    c.assignTime(HardFork.Bpo5, TimeZero)
+  of $TestFork.BogotaBPODecrease:
+    c.assignTime(HardFork.Bpo5, TimeZero)
+  of $TestFork.BogotaToBPOIncreaseAtTime15k:
+    c.assignTime(HardFork.Bpo5, EthTime(15000))
+  of $TestFork.BogotaToBPODecreaseAtTime15k:
     c.assignTime(HardFork.Bpo5, EthTime(15000))
   else:
     return err("Unsupported network: " & network)

@@ -20,10 +20,7 @@ const
   eestType = "blockchain_tests"
 
 const skipFiles = [
-  "for_bogotatobpodecreaseattime15k",
-  "for_bogotatobpoincreaseattime15k",
-  "for_bogotabpodecrease",
-  "for_bogotabpoincrease",
+  ""
 ]
 
 runEESTSuite(
