@@ -34,7 +34,11 @@ proc blkEta*(ctx: BeaconCtxRef): Opt[Duration] =
 
 proc blocksEtaInit*(ctx: BeaconCtxRef) =
   ## Initialise blocks import ETA.
-  ctx.pool.blocksEta.init()
+  # There is no need to extra delay start of ETA display. Block processing
+  # is slow and there is not as much fluctuation expected as with headers
+  # dowload. The longest time is typically spent in importing with more
+  # stable throughput than block bodies downloading.
+  ctx.pool.blocksEta.init(waitUntil=0.0)
   metrics.set(nec_sync_blocks_eta_secs, 0f)
 
 proc blocksEtaUpdate*(ctx: BeaconCtxRef) =

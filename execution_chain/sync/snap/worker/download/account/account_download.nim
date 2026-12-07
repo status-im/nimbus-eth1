@@ -127,8 +127,7 @@ template accountDownload*(
 
       # Check whether this account was marked for re-fetch while storage
       # data or contract code records already exist on the cache DB.
-      let maybe = adb.getFlatAcc(w.accHash, info)
-      if maybe.isSome():
+      if adb.getFlatAcc(w.accHash, info).isSome():
         trace info & ": Updating account record", peer, root, pivot=number,
           accPath=w.accHash.toStr, storageRoot=acc.storageRoot.toStr,
           codeHash=acc.codeHash.toStr, syncState=($buddy.syncState)

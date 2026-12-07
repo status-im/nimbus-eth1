@@ -103,6 +103,7 @@ type
     head: Header                # top end of header chain, highest block number
     headHash: Hash32
     etaData: EtaSpline          # ETA data collector
+    etaDownloadSize: float      # for mapping headers chain length to 0.0..1.0
 
   # -----------------
 
@@ -141,6 +142,16 @@ type
 const
   MsgPfx = "Header Cache: "
     ## Message prefix used when logging or raising an exception
+
+  EtaDisplayStartHeadersMin = 250_000
+    ## This constant states a number of headers for large chains that should
+    ## be collected before ETA display metrics are available in order to avoid
+    ## displaying early spikes. The number of headers will be mapped to a
+    ## factor between 0.0..1.0 so that it can be used with the ETA utility.
+
+  EtaDisplayStartFactorMax = 0.02
+    ## For small header chains, display starts after this factor has has been
+    ## reached.
 
   HccDbInfoKey = 0.beaconHeaderKey
 
@@ -246,6 +257,31 @@ proc persistClear(hc: HeaderChainRef) =
 # Private functions
 # ------------------------------------------------------------------------------
 
+proc metricsDistToSync(hc: HeaderChainRef, top: BlockNumber) =
+  if hc.chain.com.emptyStateDb:
+    return                                          # no functional FC module
+  let latestNumber = hc.chain.latestNumber()
+  if latestNumber <= top:
+    metrics.set(nec_sync_distance_to_sync, (top - latestNumber).float64)
+
+
+proc etaInit(hc: HeaderChainRef, downloadSize: uint64) =
+  # Wait for display until this many headers (as a factor) have been collected
+  let
+    chainMax = downloadSize.float
+    displayAfter = min(EtaDisplayStartFactorMax,
+                       EtaDisplayStartHeadersMin.float / chainMax)
+  hc.session.etaData.init displayAfter
+  hc.session.etaData.apply 0f
+  hc.session.etaDownloadSize = chainMax
+
+proc etaUpdate(hc: HeaderChainRef) =
+  let current = 1 + hc.session.head.number - hc.session.ante.number
+  hc.session.etaData.apply(current.float / hc.session.etaDownloadSize)
+  hc.session.etaData.eta().isErrOr:
+    metrics.set(nec_sync_headers_eta_secs, value.seconds)
+
+
 func expectingMode(
     hc: HeaderChainRef;
     mode: HeaderChainMode;
@@ -280,16 +316,6 @@ proc tryFcParent(hc: HeaderChainRef; hdr: Header): HeaderChainMode =
 
   return orphan                                     # maybe on the wrong branch
 
-proc collectUpdateEta(hc: HeaderChainRef) =
-  let
-    base = if hc.session.stopNum.isSome: hc.session.stopNum.unsafeGet()
-           else: min(hc.chain.baseNumber(), hc.session.ante.number)
-    full = 1 + hc.session.head.number - base
-    current = 1 + hc.session.head.number - hc.session.ante.number
-  hc.session.etaData.apply current.float / full.float
-  hc.session.etaData.eta().isErrOr:
-    metrics.set(nec_sync_headers_eta_secs, value.seconds)
-
 # ------------------------------------------------------------------------------
 # Private fork choice call back function
 # ------------------------------------------------------------------------------
@@ -316,6 +342,9 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
   ## This function prepares a new session and notifies some registered
   ## client app.
   ##
+  ## Note that this handler is not called, any more when the system catches
+  ## up with importing blocks into the FC database.
+  ##
   ## Before the chain has finalised, the `CL` sends a zero finalised hash `f`.
   ## A session is started the same, only the finalised hash bookkeeping is
   ## skipped.
@@ -341,23 +370,21 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
         discard hc.chain.tryUpdatePendingFCU(f, h.number)
 
     # Initialise ETA
-    hc.session.etaData.init()
-    hc.session.etaData.apply 0f
+    hc.etaInit(h.number - hc.chain.baseNumber())
 
     # Inform client app about that a new session has started.
     hc.notify()
 
-  # For logging and metrics. Note that the syncer becomes idle when it
-  # catches up with importing blocks and this handler is not called,
-  # any more. This happens if there is no need to catch up wholesale.
-  # So, the `nec_sync_consensus_head` will just stay with its latest
-  # value unless updated by `updateMetrics()`.
+  # The next settings support logging, metrics, or manual trigger via
+  # `headTargetUpdate()` (as used with snap sync.)
   hc.consHead = h
   hc.finHash = f
+
+  # In case this handler stays idle, the `nec_sync_consensus_head` metrics
+  # will just keep its latest value unless manually updated by
+  # `updateMetrics()`.
   metrics.set(nec_sync_consensus_head, h.number.float64)
-  if hc.chain.latestNumber <= h.number:
-    metrics.set(nec_sync_distance_to_sync,
-      (h.number - hc.chain.latestNumber).float64)
+  hc.metricsDistToSync h.number
 
 # ------------------------------------------------------------------------------
 # Public constructor/destructor et al.
@@ -613,7 +640,7 @@ proc put*(
     metrics.set(nec_sync_dangling, hc.session.ante.number.float64)
 
     # Update ETA
-    hc.collectUpdateEta()
+    hc.etaUpdate()
 
     # Save updates. persist to DB
     hc.persistInfo()
@@ -670,7 +697,9 @@ proc commit*(hc: HeaderChainRef): Result[void,string] =
 
 proc updateBlindStop*(hc: HeaderChainRef, stop: Header): bool =
   ## Accumulate the top down header chain against a fixed stop header
-  ## parent, rather than stop the FC module.
+  ## parent, rather than stop the FC module. This function re-initialises
+  ## the `ETA` calculation. So a new ETA metrics session is started from
+  ## now.
   ##
   ## The function returns `false` unless the `antecedent` is large enough.
   ## If blind mode is needed, this function should be called immediately
@@ -680,14 +709,9 @@ proc updateBlindStop*(hc: HeaderChainRef, stop: Header): bool =
   if 1 + stop.number < hc.session.ante.number:
     hc.session.stopNum = Opt.some(stop.number)
     hc.session.stopHash = stop.computeBlockHash()
+    hc.etaInit(hc.session.head.number - stop.number)
     return true
   # false
-
-proc clearBlindStop*(hc: HeaderChainRef, stop: Header) =
-  ## Reset the fixed stop header and proceed in normal mode, accumulating
-  ## up until the FC module is matched.
-  ##
-  hc.session.stopNum = Opt.none(BlockNumber)
 
 # --------------------
 
@@ -767,11 +791,10 @@ proc updateMetrics*(hc: HeaderChainRef) =
   ## from the last active session, the `nec_sync_consensus_head` will be set
   ## to the the latest execution head number.
   ##
-  if hc.chain.latestNumber <= hc.consHead.number:
-    metrics.set(nec_sync_distance_to_sync,
-      (hc.consHead.number - hc.chain.latestNumber).float64)
-  elif hc.session.mode == HeaderChainMode(0):
-    metrics.set(nec_sync_consensus_head, hc.chain.latestNumber.int64)
+  hc.metricsDistToSync hc.consHead.number
+  if hc.session.mode == HeaderChainMode(0) and
+     hc.consHead.number <= hc.chain.latestNumber:
+    metrics.set(nec_sync_consensus_head, hc.chain.latestNumber.float64)
     metrics.set(nec_sync_distance_to_sync, 0)
     metrics.set(nec_sync_headers_eta_secs, 0)
 

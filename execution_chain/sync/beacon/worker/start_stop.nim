@@ -76,11 +76,11 @@ proc setupServices*(ctx: BeaconCtxRef; info: static[string]) =
   ctx.pool.chain.com.beaconSyncerProgress = proc(): SyncStateData =
     ctx.querySyncProgress()
 
-  # Allow the engine-API forkchoice path to ask the syncer to fetch an
-  # unknown head from peers (see `api_forkchoice.nim`). The mechanism reuses
-  # the same `initTarget` activation pipeline that the `--debug-beacon-sync-
-  # target` CLI flag drives.
   if ctx.pool.standByMode == BeaconServerMode.none:
+    # Allow the engine-API forkchoice path to ask the syncer to fetch an
+    # unknown head from peers (see `api_forkchoice.nim`). The mechanism reuses
+    # the same `initTarget` activation pipeline that the `--debug-beacon-sync-
+    # target` CLI flag drives.
     ctx.pool.chain.com.headerTargetRequest = proc(hash, finHash: Hash32) =
       let fin =
         if finHash == zeroHash32: Opt.none(Hash32)

@@ -78,17 +78,13 @@ proc headerDownloadTrigger*(
       ): Result[void,TriggerRunError] =
   ## Tell beacon syncer to download headers and collect the result
   ## afterwards.
+  # Check whether there is an ongoing header download, already.
+  if ctx.beaconServerMode != standBy:
+    return ok()                                     # nothing to do
+
   let
     bcSync = ctx.pool.beaconSync
     firstNum = ctx.stateNum() + 1                   # discard smaller ones
-
-  # Check whether there is an ongoing header download, already.
-  if ctx.beaconState in
-       {BeaconState.headers, BeaconState.headersFinish, BeaconState.linger}:
-    # Note: The `linger` state is active when waiting for the
-    #       `storeTopHeaderCB()` event handler (see below) to
-    #       clean up.
-    return ok()                                     # nothing to do
 
   # Check whether the finalised hash has changed, at all. There is no point
   # fetching headers, otherwise.
@@ -116,8 +112,12 @@ proc headerDownloadTrigger*(
       discard
     bcSync.singleReset().isOkOr:
       error info & ": Unable to reset header download", `error`=error
-    ctx.pool.headersSynced = true                   # mark header update done
+    ctx.pool.headerSync = HeaderDone                # mark header update done
     ctx.pool.beaconTarget = false                   # exhausted now (if any)
+
+  # The header sync state may need to be reset after a cache DB reset.
+  if firstNum <= 1:
+    ctx.pool.headerSync = HeaderNone                # no headers yet
 
   # Trigger beacon syncer
   let header = ctx.getLastHeaderOrGenesis()
@@ -130,13 +130,15 @@ proc headerDownloadTrigger*(
         chronicles.info info & ": Waiting for CL to send updates",
           syncState=($ctx.syncState), nSyncPeers=ctx.nSyncPeers(),
           nEthPeers=ctx.nEthPeers()
-    elif ctx.pool.headersSynced:                    # otherwise ongoing download
+    else:                                           # something went wrong
       chronicles.error info & ": Unable to trigger ref headers download",
         syncState=($ctx.syncState), nSyncPeers=ctx.nSyncPeers(),
         nEthPeers=ctx.nEthPeers(), `error`=error
     return err(error)
 
-  ctx.pool.headersSynced = false                    # mark ongoing header update
+  ctx.pool.headerSync =                             # mark ongoing header update
+    if ctx.pool.headerSync == HeaderNone: HeaderGenSyncing else: HeaderSyncing
+
   ctx.pool.lastTrggHdrsLog.logCtrl(triggeredHeadersLogWaitInterval):
     trace info & ": Triggered headers downloading", firstNum,
       syncState=($ctx.syncState), nSyncPeers=ctx.nSyncPeers(),
@@ -146,7 +148,8 @@ proc headerDownloadTrigger*(
 proc headerDownloadCancel*(ctx: SnapCtxRef) =
   ## Terminate any ongoing download
   discard ctx.pool.beaconSync.singleReset()
-  ctx.pool.headersSynced = true
+  ctx.pool.headerSync =
+    if ctx.pool.headerSync == HeaderGenSyncing: HeaderNone else: HeaderDone
 
 # ------------------------------------------------------------------------------
 # End

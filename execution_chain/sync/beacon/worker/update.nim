@@ -157,7 +157,7 @@ proc headersFinishNext(ctx: BeaconCtxRef; info: static[string]): BeaconState =
 proc lingerNext(ctx: BeaconCtxRef; info: static[string]): BeaconState =
   ## State transition handler
   let state = case ctx.hdrCache.state:              # get termination state
-              of locked: BeaconNotifierState.ok
+              of locked: BeaconNotifierState.ok     # .. for notifier, et al.
               of orphan: BeaconNotifierState.reset
               else: BeaconNotifierState.failed
 
@@ -211,28 +211,34 @@ proc singleRunStart*(
     baseHeader: Header;
     notify: BeaconNotifier;
       ): Opt[void] =
-  if ctx.pool.syncState == idle:
-    # The header cache notifier event is triggered once, and then it blocks
-    # (aka edge trigger event.) If there was one while in stand-by mode, the
-    # event has been irretrievably missed. So the header cache needs to be
-    # cleared.
-    ctx.hdrCache.clear()
-    ctx.pool.standByMode = BeaconServerMode.singleRun # leave stand-by mode
-    ctx.pool.stopBase = Opt.some(baseHeader)        # set stop header
-    ctx.pool.stopNotifier = notify                  # register notifier
+  if ctx.pool.syncState != idle or
+     ctx.pool.standByMode != BeaconServerMode.standBy:
+    return err()
 
-    # Trigger last cached FCU update
-    ctx.hdrCache.headTargetUpdate(
-      ctx.hdrCache.latestConsHead(),
-      ctx.hdrCache.latestFinHash())
-    return ok()
-  err()
+  # The header cache notifier event is triggered once, and then it blocks
+  # (aka edge trigger event.) The header cache needs to be cleared as it
+  # continuously collects FCU data and may even have started a shadow
+  # session (with no effect.)
+  ctx.pool.standByMode = BeaconServerMode.singleRun # leave stand-by mode
+  ctx.pool.stopBase = Opt.some(baseHeader)          # set stop header
+  ctx.pool.stopNotifier = notify                    # register notifier
+
+  # Trigger a new session from last cached FCU update. It is up to the
+  # caller to decide how to handle a zero finalised hash. Typically, the
+  # `latestFinHash()` is monitored and `singleRunStart()` called when deemed
+  # appropriate.
+  ctx.hdrCache.clear()                              # ready for a new session
+  ctx.hdrCache.headTargetUpdate(                    # start a new session
+    ctx.hdrCache.latestConsHead(),
+    ctx.hdrCache.latestFinHash())
+
+  ok()
 
 proc resetSingleRun*(ctx: BeaconCtxRef): Result[void,ResetLingerError] =
   ## Reset state machine in single run mode to `idle` if possible, or request
   ## cancellation of the current download. In the latter case, This function
   ## has to be called again. If the system could be set to `idle` the function
-  ## returns `true`, otherwise `false`.
+  ## returns `ok()`, otherwise `err()`.
   ##
   if ctx.pool.stopBase.isNone():
     return err(NotApplicable)
@@ -241,20 +247,18 @@ proc resetSingleRun*(ctx: BeaconCtxRef): Result[void,ResetLingerError] =
   of idle:
     discard                                         # reset to stand-by mode
   of BeaconState.headers:
-    ctx.subState.cancelRequest = true
+    ctx.subState.cancelRequest = true               # will reset to stand-by
     return err(DownloadCancelled)
   of headersCancel:
     return err(DownloadCancelled)
   of headersFinish:
     return err(AboutFinishing)
   of linger:
-    ctx.subState.cancelRequest = true
-    discard                                         # reset to stand-by mode
+    ctx.subState.cancelRequest = true               # will reset to stand-by
   else:
     return err(NotApplicable)
 
-  # Reset to stand-by mode
-  ctx.pool.standByMode = BeaconServerMode.standBy
+  # Reset notifier and stand-by mode
   ctx.pool.stopBase = Opt.none(Header)
   ctx.pool.stopNotifier = BeaconNotifier(nil)
   ok()
@@ -314,9 +318,15 @@ proc updateBeaconState*(ctx: BeaconCtxRef; info: static[string]) =
 
   case newState:
   of idle:
+    if ctx.pool.standByMode != BeaconServerMode.none:
+      ctx.pool.standByMode = BeaconServerMode.standBy
+
     info "State changed", prevState, newState,
       base=ctx.chain.baseNumber, head=ctx.chain.latestNumber,
       nSyncPeers=ctx.nSyncPeers()
+
+    # Final sync state reached or inconsistent/impossible state
+    ctx.updateSuspendSyncer()
 
   of BeaconState.headers, BeaconState.blocks:
     ctx.pool.lastSyncUpdLog = Moment.now() # reset logging control
@@ -325,6 +335,8 @@ proc updateBeaconState*(ctx: BeaconCtxRef; info: static[string]) =
       target=ctx.subState.headNum, targetHash=ctx.subState.headHash.short
 
   of BeaconState.linger:
+    ctx.pool.standByMode = singleRunFinished
+
     info "State change, waiting for reset", prevState, newState,
       nSyncPeers=ctx.nSyncPeers()
 
@@ -333,11 +345,6 @@ proc updateBeaconState*(ctx: BeaconCtxRef; info: static[string]) =
     ctx.poolMode = true                             # might be set already
     info "State change, waiting for sync", prevState, newState,
       nSyncPeers=ctx.nSyncPeers()
-
-  # Final sync scrum layout reached or inconsistent/impossible state
-  if newState == idle:
-    ctx.updateSuspendSyncer()
-
 
 proc updateLastBlockImported*(ctx: BeaconCtxRef; bn: BlockNumber) =
   ctx.subState.topNum = bn

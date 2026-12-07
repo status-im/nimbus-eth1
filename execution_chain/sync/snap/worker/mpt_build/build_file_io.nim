@@ -40,6 +40,53 @@ type
 # Private helpers
 # ------------------------------------------------------------------------------
 
+proc rdLike(r: var Rlp, T: type SnapRootHash): T {.gcsafe, raises: [RlpError]} =
+  ## RLP mixin, decoding
+  if r.isEmpty():                           # relaxed mode, also accepts {}
+    r.skipElem()
+    EMPTY_ROOT_HASH.T                       # optimised snap encoding
+  else:
+    r.read(Hash32).T
+
+proc rdLike(r: var Rlp, T: type SnapCodeHash): T {.gcsafe, raises: [RlpError]} =
+  ## RLP mixin, decoding
+  if r.isEmpty():                           # relaxed mode, also accepts {}
+    r.skipElem()
+    EMPTY_CODE_HASH.T                       # optimised snap encoding
+  else:
+    r.read(Hash32).T
+
+proc rdLike(r: var Rlp; T: type AccBody): T {.gcsafe, raises: [RlpError]} =
+  r.consumeList:
+    result.nonce = r.read(AccountNonce)
+    result.balance = r.read(UInt256)
+    result.storageRoot = r.rdLike(SnapRootHash)
+    result.codeHash = r.rdLike(SnapCodeHash)
+
+proc rdLike(r: var Rlp; T: type SnapAccount): T {.gcsafe, raises: [RlpError]} =
+  r.consumeList:
+    result.accHash = r.read(Hash32)
+    result.accBody = r.rdLike(AccBody)
+
+proc rdLike(
+    r: var Rlp;
+    T: type seq[SnapAccount];
+      ): T
+      {.gcsafe, raises: [RlpError]} =
+  for w in r.items:
+    result.add r.rdLike(SnapAccount)
+
+proc read(
+    r: var Rlp;
+    T: type AccountRangePacket;
+      ): T
+      {.gcsafe, raises: [RlpError]} =
+  r.consumeList:
+    result.accounts = r.rdLike(seq[SnapAccount])
+    result.proof = r.read(seq[ProofNode])
+
+# ------------
+
 template rangeFromFile[T: AccountRangePacket|StorageRangesPacket](
     fd: var File;
     fPath: string;

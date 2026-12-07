@@ -22,33 +22,32 @@ declareGauge nec_snap_dbimport_eta_secs, "" &
   "Estimated seconds until current Core DB import terminates"
 
 # ------------------------------------------------------------------------------
-# Private helpers
-# ------------------------------------------------------------------------------
-
-template etaInit(spline: EtaSpline, gauge: untyped): untyped =
-  spline.init()
-  metrics.set(gauge, 0)
-
-template etaUpdate(spline: EtaSpline, gauge: untyped, y: float): untyped =
-  spline.apply y
-  spline.eta.isErrOr:
-    metrics.set(gauge, value.seconds)
-
-# ------------------------------------------------------------------------------
 # Public functions
 # ------------------------------------------------------------------------------
 
 proc accEtaInit*(ctx: SnapCtxRef) =
-  ctx.pool.etaAccounts.etaInit nec_snap_accounts_eta_secs
+  ctx.pool.etaAccounts.init fetchAccountEtaDisplayThreshold
+  metrics.set(nec_snap_accounts_eta_secs, 0)
 
 proc accEtaUpdate*(ctx: SnapCtxRef, y: float) =
-  ctx.pool.etaAccounts.etaUpdate(nec_snap_accounts_eta_secs, y)
+  ctx.pool.etaAccounts.apply y
+  # Syncing headers against Genesis often takes quite long. At the same time,
+  # state downloading is triggered quite early and stalling long before the
+  # headers have all been downloaded. Updating account download metrics are
+  # are suppressed in this case to avoid ugly/useless display.
+  if ctx.pool.headerSync == HeaderGenSyncing:
+    return
+  ctx.pool.etaAccounts.eta().isErrOr:
+    metrics.set(nec_snap_accounts_eta_secs, value.seconds)
 
 proc dbImportEtaInit*(ctx: SnapCtxRef) =
-  ctx.pool.etaDbImport.etaInit nec_snap_dbimport_eta_secs
+  ctx.pool.etaDbImport.init()
+  metrics.set(nec_snap_dbimport_eta_secs, 0)
 
 proc dbImportEtaUpdate*(ctx: SnapCtxRef, y: float) =
-  ctx.pool.etaDbImport.etaUpdate(nec_snap_dbimport_eta_secs, y)
+  ctx.pool.etaDbImport.apply y
+  ctx.pool.etaDbImport.eta().isErrOr:
+    metrics.set(nec_snap_dbimport_eta_secs, value.seconds)
 
 # ------------------------------------------------------------------------------
 # End
