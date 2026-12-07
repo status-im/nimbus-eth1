@@ -212,7 +212,7 @@ const
     ## Similar to `nFetchAccountSnapErrThreshold` but for the later part
     ## when errors occur while cached data packets are processed.
 
-  fetchAccountEtaDisplayThreshold* = 0.01
+  fetchAccountEtaDisplayThreshold* = 0.001
     ## Start displaying after that threshold factor has been downloaded.
 
   # -----------
@@ -298,11 +298,11 @@ const
     ## regularly saved to disk after 128K items processed. The constant
     ## defines the memory/time trade off.
     ##
-    ## As of the current 11/2016 infrastructure, the importing time changes
-    ## were insignificant when raised to save every 384K instances, but the
-    ## memory footprint raised significantly (12G to 19G as tested on
-    ## `sepolia`.) Somewhat smaller values than 128K did not seem to reduce
-    ## the fooprint further.
+    ## The memory footprint is reduced up to a certain extent, only. Also,
+    ## in addition to this constant, the footprint is affected by settings
+    ## in `db/opts.nim`. With the last changes of this file, the memory
+    ## footprint increased but the overall import performance was not
+    ## affected when running on `sepolia`.
 
   coreDbImportMsgInterval* = chronos.seconds(40)
     ## Some status noise messages from time to time

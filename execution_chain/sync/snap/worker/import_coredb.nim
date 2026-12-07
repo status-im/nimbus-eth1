@@ -62,7 +62,8 @@ template persistRegularly(
 
     let now = Moment.now()
     if ctrl.timer + coreDbImportMsgInterval < now:
-      debug info & ": Importing into core DB", stats=ctrl.stats
+      debug info & ": Importing into core DB",
+        accounts=ctrl.accPath.to(UInt256).per256.pcStr(2), stats=ctrl.stats
       ctrl.timer = now
 
 proc mergeCanonicalBacklog(
