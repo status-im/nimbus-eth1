@@ -92,6 +92,12 @@ type
       ## installing a snapshot pivot. The default value for this field is
       ## `GENESIS_PARENT_HASH` to start at the very beginning.
 
+    emptyStateDb: bool
+      ## Set a flag when the database is currently empty, while the `Genesis`
+      ## block hash may refer to a non-empty database state. This is typically
+      ## used with snap sync where a full database state is imported with a
+      ## truncated history.
+
     extraData: ExtraData
       ## Value of extraData field when building a block
 
@@ -202,18 +208,18 @@ proc initializeDb(com: CommonRef) =
       debug "Reverting to base", err = error
       FcuHashAndNumber(hash: baseHash, number: base.number)
 
-  # Check for truncated history
+  # Check for truncated history, update if necessary
   var sohNum = "n/a"
   txFrame.getFirstBlockHeader().isErrOr:
     doAssert 0 < value.number
     com.startOfHistory = value.parentHash
-    if 0 < value.number:
-      sohNum = $(value.number - 1)
+    sohNum = $(value.number - 1)
 
   info "Database initialized",
     base = (baseHash, base.number),
     finalized = (finalized.hash, finalized.number),
     head = (head.hash, head.number),
+    emptyStateDb = com.emptyStateDb,
     startOfHistory = sohNum
 
 proc init(com         : CommonRef,
@@ -239,6 +245,7 @@ proc init(com         : CommonRef,
   com.networkId = networkId
   com.extraData = toExtraData(ShortClientId.toOpenArrayByte(0, ShortClientId.high()))
   com.gasLimit = DEFAULT_GAS_LIMIT
+  com.emptyStateDb = false                          # to be updated below
 
   # com.forkIdCalculator and com.genesisHash are set
   # by setForkId
@@ -258,7 +265,18 @@ proc init(com         : CommonRef,
       if emptyStateDb:
         info "Initialising for empty state DB"
         genesis.flushGenesisAccounts(txFrame)
+        com.emptyStateDb = true
       genesisHeader
+    if emptyStateDb and not com.emptyStateDb:
+      # Verify that `emptyStateDb` argument is consistent in case the
+      # genesis block header was not just created.
+      if txFrame.getSavedStateBlockNumber() != 0:
+        raiseAssert "State DB is not empty as required"
+      let stateRoot = txFrame.getStateRoot().valueOr:
+        raiseAssert "Cannot retrieve state root, error=" & $$error
+      if stateRoot != EMPTY_ROOT_HASH:
+        raiseAssert "State DB is not empty as required (Genesis state)"
+      com.emptyStateDb = true
 
     com.setForkId(com.genesisHeader)
 
@@ -594,6 +612,10 @@ proc headerTargetRequest*(com: CommonRef; hash, finHash: Hash32) =
 func startOfHistory*(com: CommonRef): Hash32 =
   ## Getter
   com.startOfHistory
+
+func emptyStateDb*(com: CommonRef): bool =
+  ## Getter
+  com.emptyStateDb
 
 func db*(com: CommonRef): CoreDbRef =
   com.db
