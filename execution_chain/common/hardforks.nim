@@ -46,8 +46,8 @@ type
     Amsterdam
     Bpo3
     Bpo4
-    Bpo5
     Bogota
+    Bpo5
 
 const lastPurelyBlockNumberBasedFork* = GrayGlacier
 # MergeFork is special because of TTD.
@@ -181,9 +181,9 @@ type
     bpo1Time*           : Opt[EthTime]
     bpo2Time*           : Opt[EthTime]
     amsterdamTime*      : Opt[EthTime]
-    bogotaTime*         : Opt[EthTime]
     bpo3Time*           : Opt[EthTime]
     bpo4Time*           : Opt[EthTime]
+    bogotaTime*         : Opt[EthTime]
     bpo5Time*           : Opt[EthTime]
 
     terminalTotalDifficulty*: Opt[UInt256]
@@ -256,8 +256,8 @@ func toForkTransitionTable*(conf: ChainConfig): ForkTransitionTable =
   result.timeThresholds[Amsterdam] = conf.amsterdamTime
   result.timeThresholds[Bpo3] = conf.bpo3Time
   result.timeThresholds[Bpo4] = conf.bpo4Time
-  result.timeThresholds[Bpo5] = conf.bpo5Time
   result.timeThresholds[Bogota] = conf.bogotaTime
+  result.timeThresholds[Bpo5] = conf.bpo5Time
 
 func populateFromForkTransitionTable*(conf: ChainConfig, t: ForkTransitionTable) =
   conf.homesteadBlock      = t.blockNumberThresholds[HardFork.Homestead]
@@ -287,8 +287,8 @@ func populateFromForkTransitionTable*(conf: ChainConfig, t: ForkTransitionTable)
   conf.amsterdamTime       = t.timeThresholds[HardFork.Amsterdam]
   conf.bpo3Time            = t.timeThresholds[HardFork.Bpo3]
   conf.bpo4Time            = t.timeThresholds[HardFork.Bpo4]
-  conf.bpo5Time            = t.timeThresholds[HardFork.Bpo5]
   conf.bogotaTime          = t.timeThresholds[HardFork.Bogota]
+  conf.bpo5Time            = t.timeThresholds[HardFork.Bpo5]
 
 # ------------------------------------------------------------------------------
 # Map HardFork to EVM Fork
@@ -320,8 +320,8 @@ const
     FkAmsterdam,      # Amsterdam
     FkAmsterdam,      # Bpo3
     FkAmsterdam,      # Bpo4
-    FkAmsterdam,      # Bpo5
     FkBogota,         # Bogota
+    FkBogota,         # Bpo5
   ]
 
 # ------------------------------------------------------------------------------

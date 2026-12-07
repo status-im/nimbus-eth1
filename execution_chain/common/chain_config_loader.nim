@@ -186,9 +186,9 @@ const
     "bpo2",
     "amsterdam",
     "bpo3",
-    "bpo4",
-    "bpo5",
+    "bpo4",    
     "bogota",
+    "bpo5",
   ]
 
 func ofStmt(fork: HardFork, keyName: string, reader: NimNode, value: NimNode): NimNode =

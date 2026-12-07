@@ -74,9 +74,7 @@ proc readValue*(
   {.warning: "remove AmsterdamBPOInc/Dec if bpo3 already scheduled".}
   wrapValueError:
     for rawKey in r.readObjectFields:
-      let key = if rawKey == "AmsterdamBPOIncrease" or
-                   rawKey == "AmsterdamBPODecrease": "bpo3"
-                else: rawKey
+      let key = translateBPOKey(rawKey)
       blobScheduleParser(r, key, value)
 
 proc readValue*(r: var JsonReader[Fixture], val: var BCFile)
@@ -346,12 +344,6 @@ proc runTest(bcdata: BCData, filePath: string, unitIndex: int): Result[void, str
   ok()
 
 proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = false, skipFiles: seq[string] = @[]) =
-  for folder in skipFiles:
-    if folder in filePath:
-      test filePath:
-        skip()
-      return
-
   let
     BCFile = try:
                Fixture.loadFile(filePath, BCFile, allowUnknownFields = true)

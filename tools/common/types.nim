@@ -49,8 +49,11 @@ type
     BPO4
     BPO3ToBPO4AtTime15k
     BPO5
-    BPO4ToBPO5AtTime15k
-
+    BogotaBPOIncrease
+    BogotaBPODecrease
+    BogotaToBPOIncreaseAtTime15k
+    BogotaToBPODecreaseAtTime15k
+    
   LogLevel* = enum
     Silent
     Error
