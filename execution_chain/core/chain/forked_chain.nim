@@ -258,6 +258,8 @@ proc updateFinalized(c: ForkedChainRef, finalized: BlockRef, fcuHead: BlockRef) 
   # 'B', 'D', and A5 onward will stay
   # 'C' will be removed
 
+  c.latestFinalized = FcuHashAndNumber(hash: finalized.hash, number: finalized.number)
+
   let txFrame = finalized.txFrame
 
   # Pin canonical payloads before releasing references from dead forks.
@@ -870,7 +872,7 @@ proc forkChoice*(
       c.fcuSafe.number = safe.number
       c.fcuSafe.hash = safeHash
 
-  if headHash == c.latest.hash:
+  if headHash == c.fcuHead.hash:
     if finalizedHash == zeroHash32:
       # Do nothing if the new head already our current head
       # and there is no request to new finality.
@@ -1045,6 +1047,24 @@ proc memoryTxHashesForBlock*(c: ForkedChainRef, blockHash: Hash32): Opt[seq[Hash
 proc latestBlock*(c: ForkedChainRef): Result[Block, string] =
   c.latest.txFrame.getEthBlock(c.latest.hash)
 
+func headHeader*(c: ForkedChainRef): Header =
+  c.hashToBlock.withValue(c.fcuHead.hash, loc):
+    return loc[].header
+
+  c.latest.header
+
+proc headBlock*(c: ForkedChainRef): Result[Block, string] =
+  # Both lookup share the same txFrame because
+  # it will go to the same kvt db, no layers anymore
+  let
+    txFrame = c.latest.txFrame
+    head = txFrame.getEthBlock(c.fcuHead.hash)
+
+  if head.isOk:
+    head
+  else:
+    txFrame.getEthBlock(c.latest.hash)
+
 proc getBadBlocks*(c: ForkedChainRef): seq[(Block, Opt[BlockAccessListRef])] =
   var blks: seq[(Block, Opt[BlockAccessListRef])]
   for badBlock in c.badBlocks.values():
@@ -1058,7 +1078,8 @@ proc headerByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Header, str
   if number < c.base.number:
     return c.baseTxFrame.getBlockHeader(number)
 
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     if number == it.number:
       return ok(it.header)
 
@@ -1211,7 +1232,7 @@ proc payloadBodyV1ByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Exec
   err("Block not found, number = " & $number)
 
 proc payloadBodyV2ByNumber*(c: ForkedChainRef, number: BlockNumber): Result[ExecutionPayloadBodyV2, string] =
-  if number > c.latest.number:
+  if number > c.fcuHead.number:
     return err("Requested block number not exists: " & $number)
 
   if number <= c.base.number:
@@ -1239,7 +1260,7 @@ proc payloadBodyV2ByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Exec
   err("Block not found, number = " & $number)
 
 proc blockByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Block, string] =
-  if number > c.latest.number:
+  if number > c.fcuHead.number:
     return err("Requested block number not exists: " & $number)
 
   if number <= c.base.number:
@@ -1254,7 +1275,8 @@ proc blockByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Block, strin
 
     return ok(EthBlock.init(move(header), move(blockBody)))
 
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     if number >= it.number:
       return it.txFrame.getEthBlock(it.hash)
 
