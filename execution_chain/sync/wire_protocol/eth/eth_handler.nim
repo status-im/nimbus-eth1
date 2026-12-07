@@ -11,7 +11,7 @@
 {.push raises: [].}
 
 import
-  pkg/[chronicles, chronos],
+  pkg/[chronicles, chronos, chronos/ratelimit],
   ../../../core/[chain, tx_pool, pooled_txs_rlp],
   ../../../networking/p2p,
   ./[eth_broadcast, eth_types]
@@ -41,6 +41,8 @@ proc new*(_: type EthWireRef,
     quota : setupTokenBucket(),
     rejectedTxs: LruCache[Hash32, Moment].init(MAX_REJECTED_TXS),
     seenTransactions: LruCache[Hash32, SeenObject].init(MAX_SEEN_TRANSACTIONS),
+    peerQuotas: LruCache[NodeId, PeerGossipQuota].init(MAX_PEER_QUOTAS),
+    importBudget: setupImportBudget(),
     pendingTxGossip: newAsyncQueue[Hash32](maxsize = PENDING_TX_GOSSIP_MAX),
   )
   wire.tickerHeartbeat = tickerLoop(wire)

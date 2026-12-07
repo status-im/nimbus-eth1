@@ -48,9 +48,10 @@ declareHistogram nec_txgossip_add_tx_seconds,
   buckets = [0.00001, 0.00005, 0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1,
              0.5, 1.0]
 declareCounter nec_txgossip_quota_waits,
-  "Waits for the tx gossip quota", labels = ["operation"]
+  "Waits for a tx gossip rate limit or quota", labels = ["operation"]
 declareCounter nec_txgossip_quota_wait_seconds,
-  "Time spent waiting for the tx gossip quota", labels = ["operation"]
+  "Time spent waiting for a tx gossip rate limit or quota",
+  labels = ["operation"]
 declareHistogram nec_txgossip_transactions_handle_seconds,
   "Time a received Transactions (0x02) message held the handler of its peer",
   buckets = [0.0001, 0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
@@ -100,37 +101,50 @@ const
     ## Entries of `seenTransactions`, the oldest are evicted beyond.
   MAX_SEEN_PEERS* = 32
     ## Peers recorded per `seenTransactions` entry.
+  # Mainnet peers send a few transactions and about 20 hashes per second.
+  PEER_TXS_BURST* = 4096
+    ## Transactions a peer may push at once, a full Transactions message.
+  PEER_TXS_FILL* = chronos.milliseconds(40960)
+    ## Time to refill `PEER_TXS_BURST`, so 100 transactions per second.
+  PEER_HASHES_BURST* = 8192
+    ## Hashes a peer may announce at once, two full announcements.
+  PEER_HASHES_FILL* = chronos.milliseconds(8192)
+    ## Time to refill `PEER_HASHES_BURST`, so 1000 hashes per second.
+  MAX_PEER_QUOTAS* = 1024
+    ## Peers whose rate limits are kept.
+  # Mainnet imports took about 70 ms per second, with single addTx calls of
+  # over 1 s.
+  IMPORT_TIME_BURST_US* = 2_000_000
+    ## Microseconds of addTx for transactions received from peers at once.
+  IMPORT_TIME_FILL* = chronos.seconds(8)
+    ## Time to refill `IMPORT_TIME_BURST_US`, so 250 ms per second.
 
 func toSeconds(d: chronos.Duration): float64 =
   d.nanoseconds.float64 / 1_000_000_000.0
 
 
-template awaitQuota(bcParam: EthWireRef, costParam: float, protocolIdParam: string) =
+template awaitBucket(bucketParam: TokenBucket, costParam: int,
+                     operationParam: string) =
   let
-    wire = bcParam
-    cost = int(costParam)
-    protocolId = protocolIdParam
+    bucket = bucketParam
+    cost = costParam
+    operation = operationParam
+  if not bucket.tryConsume(cost):
+    debug "Awaiting tx gossip rate limit", cost, operation
+    nec_txgossip_quota_waits.inc(labelValues = [operation])
+    let start = Moment.now()
+    await bucket.consume(cost)
+    nec_txgossip_quota_wait_seconds.inc(
+      (Moment.now() - start).toSeconds(), labelValues = [operation])
 
-  try:
-    if not wire.quota.tryConsume(cost):
-      debug "Awaiting broadcast quota", cost = cost, protocolId = protocolId
-      nec_txgossip_quota_waits.inc(labelValues = [protocolId])
-      let start = Moment.now()
-      await wire.quota.consume(cost)
-      nec_txgossip_quota_wait_seconds.inc(
-        (Moment.now() - start).toSeconds(), labelValues = [protocolId])
-  except CancelledError as exc:
-    raise exc
-  except CatchableError as exc:
-    debug "Error while waiting broadcast quota",
-      cost = cost, protocolId = protocolId, msg = exc.msg
+template awaitQuota(wire: EthWireRef, cost: float, protocolId: string) =
+  awaitBucket(wire.quota, int(cost), protocolId)
 
 func allowedOpsPerSecondCost(n: int): float =
   const replenishRate = (maxOperationQuota / fullReplenishTime.nanoseconds.float)
   (replenishRate * 1000000000'f / n.float)
 
 const
-  txPoolProcessCost = allowedOpsPerSecondCost(50_000)
   hashLookupCost = allowedOpsPerSecondCost(200_000)
   blockRangeUpdateCost = allowedOpsPerSecondCost(20)
   txGossipCost = allowedOpsPerSecondCost(200)
@@ -190,15 +204,26 @@ proc updatePendingAnnounced(wire: EthWireRef, peerId: NodeId, delta: int) =
   nec_txgossip_pending_announced_hashes.set(total.int64)
   nec_txgossip_pending_announced_hashes_peer_max.set(peerMax.int64)
 
-proc timedAddTx(wire: EthWireRef, tx: Transaction | PooledTransaction): auto =
+proc timedAddTx(wire: EthWireRef, tx: Transaction | PooledTransaction):
+    (Result[void, TxError], int) =
+  ## Also returns the time spent in microseconds, at least 1.
   let
     start = Moment.now()
     res = wire.txPool.addTx(tx)
-  nec_txgossip_add_tx_seconds.observe((Moment.now() - start).toSeconds(),
+    elapsed = Moment.now() - start
+  nec_txgossip_add_tx_seconds.observe(elapsed.toSeconds(),
     labelValues = [if res.isOk: "accepted" else: "rejected"])
   if res.isErr:
     nec_txgossip_add_tx_rejected.inc(labelValues = [$res.error])
-  res
+  (res, max(1, int(elapsed.nanoseconds div 1000)))
+
+proc peerQuota(wire: EthWireRef, peerId: NodeId): PeerGossipQuota =
+  wire.peerQuotas.get(peerId).valueOr:
+    let quota = PeerGossipQuota(
+      txs: TokenBucket.new(PEER_TXS_BURST, PEER_TXS_FILL),
+      hashes: TokenBucket.new(PEER_HASHES_BURST, PEER_HASHES_FILL))
+    wire.peerQuotas.put(peerId, quota)
+    quota
 
 proc rememberRejected(wire: EthWireRef, txHash: Hash32, error: TxError) =
   ## Already known transactions are in the pool, an invalid blob may come
@@ -244,6 +269,10 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
 
   if packet.transactions.len == 0:
     return
+
+  # Delays this peer's next message when it sends faster than its rate.
+  awaitBucket(wire.peerQuota(peer.id).txs, packet.transactions.len,
+    "peer transactions")
 
   trace "Received new transactions",
     number = packet.transactions.len
@@ -296,13 +325,14 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
       # from the rebroadcast.
       wire.markSeen(txHash, peerId)
 
-      wire.timedAddTx(packet.transactions[txIndex]).isOkOr:
+      let (res, usec) = wire.timedAddTx(packet.transactions[txIndex])
+      awaitBucket(wire.importBudget, usec, "import time")
+      res.isOkOr:
         wire.rememberRejected(txHash, error)
         await sleepAsync(ZeroDuration)
         continue
 
       await sleepAsync(ZeroDuration)
-      awaitQuota(wire, txPoolProcessCost, "adding into txpool")
   finally:
     for (_, txHash) in fresh:
       wire.importingTxHashes.excl txHash
@@ -538,7 +568,9 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
       # InvalidBlob we treat it as a protocol breach. Yield to the
       # event loop afterwards so RPC and peer dispatch aren't starved
       # during a large batch.
-      wire.timedAddTx(tx).isOkOr:
+      let (res, usec) = wire.timedAddTx(tx)
+      awaitBucket(wire.importBudget, usec, "import time")
+      res.isOkOr:
         if error == txErrorInvalidBlob:
           debug "Protocol Breach: Invalid blob transaction",
             remote=peer.remote, clientId=peer.clientId
@@ -555,7 +587,6 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
         continue
 
       await sleepAsync(ZeroDuration)
-      awaitQuota(wire, txPoolProcessCost, "broadcast transactions hashes")
 
     # A peer may legally answer with a subset: the hash may have left its pool,
     # or the response hit SOFT_RESPONSE_LIMIT. Release the dedupe slot for
@@ -629,6 +660,10 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
       types  = packet.txTypes.len
     await peer.disconnect(BreachOfProtocol, notifyRemote = true)
     return
+
+  # Delays this peer's next message when it sends faster than its rate.
+  awaitBucket(wire.peerQuota(peer.id).hashes, packet.txHashes.len,
+    "peer announcements")
 
   # Cross-peer dedupe: drop hashes already in the pool, recently rejected or
   # being fetched already. The remaining (novel) hashes are the ones we
@@ -895,6 +930,9 @@ proc tickerLoop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
 
 proc setupTokenBucket*(): TokenBucket =
   TokenBucket.new(maxOperationQuota.int, fullReplenishTime)
+
+proc setupImportBudget*(): TokenBucket =
+  TokenBucket.new(IMPORT_TIME_BURST_US, IMPORT_TIME_FILL)
 
 proc stop*(wire: EthWireRef) {.async: (raises: [CancelledError]).} =
   # Detach the pool callback first so a late addTx cannot touch the

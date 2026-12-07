@@ -1065,6 +1065,105 @@ suite "Seen transactions bounds":
       await env.close()
 
     waitFor runTest()
+
+proc unsignedTxs(first, n: int): TransactionsPacket =
+  ## Distinct transactions that addTx rejects.
+  result = TransactionsPacket()
+  for i in first ..< first + n:
+    result.transactions.add Transaction(nonce: AccountNonce(i))
+
+suite "Tx gossip rate limits":
+
+  test "a peer announcing faster than its rate is delayed, other peers are not":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        peerA = env.wire.fakePeer(1)
+        peerB = env.wire.fakePeer(2)
+
+      # A rate limit of 10 hashes that only the test refills.
+      let hashes = TokenBucket.new(10, ZeroDuration)
+      env.wire.peerQuotas.put(peerA.id, PeerGossipQuota(
+        txs: TokenBucket.new(10, ZeroDuration), hashes: hashes))
+
+      proc announcement(first, n: int): NewPooledTransactionHashesPacket =
+        result = NewPooledTransactionHashesPacket()
+        for i in first ..< first + n:
+          result.txTypes.add 2
+          result.txSizes.add 100
+          result.txHashes.add keccak256([byte(i and 0xff), byte(i shr 8)])
+
+      let
+        fromA = announcement(0, 20)
+        fromB = announcement(100, 20)
+        throttled = env.wire.handleTxHashesBroadcast(fromA, peerA)
+      await env.wire.handleTxHashesBroadcast(fromB, peerB)
+      check:
+        not throttled.finished()
+        fromA.txHashes[0] notin env.wire.seenTransactions
+        fromB.txHashes[0] in env.wire.seenTransactions
+
+      hashes.replenish(10)
+      await throttled
+      check fromA.txHashes[0] in env.wire.seenTransactions
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "pushed transactions and announced hashes have separate rate limits":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        peer = env.wire.fakePeer(1)
+        txs = TokenBucket.new(10, ZeroDuration)
+      env.wire.peerQuotas.put(peer.id, PeerGossipQuota(
+        txs: txs, hashes: TokenBucket.new(10, ZeroDuration)))
+
+      # Uses up the transactions limit.
+      await env.wire.handleTransactionsBroadcast(unsignedTxs(0, 10), peer)
+      let throttled =
+        env.wire.handleTransactionsBroadcast(unsignedTxs(10, 1), peer)
+
+      # Announcements are not held up by it.
+      let announced = env.wire.handleTxHashesBroadcast(
+        announcementOf(keccak256([byte 1])), peer)
+      check:
+        await announced.withTimeout(chronos.seconds(5))
+        keccak256([byte 1]) in env.wire.seenTransactions
+        not throttled.finished()
+
+      txs.replenish(1)
+      await throttled
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "rejected transactions are charged to the import time budget":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        budget = TokenBucket.new(1, ZeroDuration)  # refilled by the test only
+      check budget.tryConsume(1)
+      env.wire.importBudget = budget
+
+      let running = env.wire.handleTransactionsBroadcast(
+        unsignedTxs(0, 2), env.wire.fakePeer(1))
+      await sleepAsync(chronos.milliseconds(50))
+      check not running.finished()
+
+      var tries = 0
+      while not running.finished() and tries < 100:
+        budget.replenish(1_000_000)
+        await sleepAsync(chronos.milliseconds(1))
+        inc tries
+      check running.finished()
+
+      await env.close()
+
+    waitFor runTest()
+
 type
   StallProxy = ref object
     server: StreamServer

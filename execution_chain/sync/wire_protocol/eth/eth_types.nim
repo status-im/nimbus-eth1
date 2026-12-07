@@ -133,6 +133,13 @@ type
       ## Announced hashes not requested yet
     loop*: Future[void].Raising([CancelledError])
 
+  PeerGossipQuota* = object
+    ## Rate limits of the tx gossip a peer sends.
+    txs*: TokenBucket
+      ## Transactions pushed in Transactions messages
+    hashes*: TokenBucket
+      ## Hashes announced in NewPooledTransactionHashes messages
+
   EthWireRef* = ref object of RootRef
     chain* : ForkedChainRef
     txPool*: TxPoolRef
@@ -157,6 +164,10 @@ type
       ## Running announcements of our pooled transactions to new peers
     rejectedTxs*: LruCache[Hash32, Moment]
       ## Recently rejected received transactions and when
+    peerQuotas*: LruCache[NodeId, PeerGossipQuota]
+      ## Rate limits of the transactions and announced hashes peers send
+    importBudget*: TokenBucket
+      ## Microseconds of addTx for transactions received from peers
 
 proc append*(w: var RlpWriter, x: RawBlockAccessList) =
   w.appendRawBytes(distinctBase(x))
