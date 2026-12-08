@@ -101,7 +101,6 @@ proc clearNext(ctx: SnapCtxRef; info: static[string]): SnapState =
 proc readyNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   ## State transition handler
   if ctx.accUnproc.synced():
-    doAssert 0 < ctx.pool.pivotNum
     return SnapDownload
   SnapReady
 
