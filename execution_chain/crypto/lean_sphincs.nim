@@ -10,6 +10,13 @@
 
 ## leanSPHINCS: the stateless hash-based signature of lean Ethereum.
 ##
+## Interface:
+## - `keyGen(pk, sk)`: the 32-byte public key of a 32-byte secret key
+## - `sign(sig, sk, msg)`: sign a 32-byte message; true unless signing failed
+## - `verify(pk, msg, sig)`: true for a valid signature
+## - many messages: `init` a `LeanSphincsSigningKey`, `sign` with it, `clear` it
+## - on a `Taskpool`: `keyGenParallel`, `initParallel`, `signParallel`, same results
+##
 ## The scheme:
 ## - SLH-DSA (FIPS 205) over Keccak-256, truncated to n = 16 bytes
 ## - WOTS+C one-time signatures: a counter replaces the checksum
