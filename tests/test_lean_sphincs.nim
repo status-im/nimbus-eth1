@@ -14,7 +14,8 @@ import
   unittest2,
   taskpools,
   eth/keccak/keccak_xkcp,
-  ../execution_chain/crypto/[lean_constants, lean_sphincs]
+  ../execution_chain/crypto/lean_sphincs,
+  ../execution_chain/crypto/lean_sphincs/primitives
 
 # Test vectors: EthLib's leanSPHINCS cases, in one file with their origin.
 # Their known-answer cases are leanVM's known answer.
