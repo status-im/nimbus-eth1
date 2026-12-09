@@ -496,11 +496,6 @@ func isAmsterdamOrLater*(com: CommonRef, t: EthTime): bool =
 func isBogotaOrLater*(com: CommonRef, t: EthTime): bool =
   com.config.bogotaTime.isSome and t >= com.config.bogotaTime.value
 
-func transitionToBogota*(com: CommonRef, parentTime, t: EthTime): bool =
-  com.config.bogotaTime.isSome and
-    t >= com.config.bogotaTime.value and
-    parentTime < com.config.bogotaTime.value
-
 func chainHasAmsterdam*(com: CommonRef): bool =
   com.config.amsterdamTime.isSome()
 
@@ -680,9 +675,6 @@ func baseFeeUpdateFraction*(com: CommonRef, fork: HardFork): uint64 =
   doAssert(fork >= Cancun)
   com.config.blobSchedule[fork].expect("blobSchedule initialized").baseFeeUpdateFraction
 
-iterator zeroNonceStorageAccounts*(com: CommonRef): Address =
-  for address in com.config.zeroNonceStorageAccounts:
-    yield address
 # ------------------------------------------------------------------------------
 # Setters
 # ------------------------------------------------------------------------------

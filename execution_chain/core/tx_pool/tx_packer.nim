@@ -31,7 +31,6 @@ import
   ../eip4844,
   ../eip6110,
   ../eip7691,
-  ../eip8253,
   ./tx_desc,
   ./tx_item,
   ./tx_tabs
@@ -187,10 +186,6 @@ proc vmExecInit(xp: TxPoolRef, extraData: Opt[ExtraData]): Result[TxPacker, stri
   if vmState.balTrackerEnabled:
     vmState.balTracker.setBlockAccessIndex(0)
     vmState.balTracker.beginCallFrame()
-
-  # EIP-8253
-  if vmState.com.transitionToBogota(vmState.parent.timestamp, xp.timestamp):
-    vmState.bumpZeroNonceStorageAccounts()
 
   # EIP-4788
   if xp.nextFork >= FkCancun:

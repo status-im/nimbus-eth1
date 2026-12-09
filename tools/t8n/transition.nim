@@ -24,7 +24,7 @@ import
   ../../execution_chain/utils/utils,
   ../../execution_chain/core/pow/difficulty,
   ../../execution_chain/core/executor/[process_transaction, process_block, executor_helpers],
-  ../../execution_chain/core/[dao, eip4844, eip6110, eip8253],
+  ../../execution_chain/core/[dao, eip4844, eip6110],
   ../../execution_chain/evm/tracer/json_tracer
 
 const
@@ -245,9 +245,6 @@ proc exec(ctx: TransContext,
      com.daoForkBlock.get == vmState.blockNumber:
     vmState.mutateLedger:
       ledger.applyDAOHardFork()
-
-  if com.transitionToBogota(vmState.parent.timestamp, header.timestamp):
-    vmState.bumpZeroNonceStorageAccounts()
 
   vmState.receipts = newSeqOfCap[StoredReceipt](ctx.txList.len)
   vmState.cumulativeGasUsed = 0
@@ -521,7 +518,7 @@ proc dispatchOutput*(ctx: TransContext, conf: T8NConf, res: ExecOutput): Result[
 proc transitionAction*(ctx: var TransContext,
                        conf: T8NConf,
                        blobSchedule = Opt.none(BlobScheduleList),
-                       zeroNonceStorageAccounts = Opt.none(seq[Address])): Result[ExecOutput, T8NErr] =
+                       ): Result[ExecOutput, T8NErr] =
   let uncleHash = if ctx.env.parentUncleHash == default(Hash32):
                     EMPTY_UNCLE_HASH
                   else:
@@ -544,9 +541,6 @@ proc transitionAction*(ctx: var TransContext,
   if blobSchedule.isSome:
     # Not part of t8n spec, but needed when testing against EEST
     config.blobSchedule = blobSchedule.value
-
-  if zeroNonceStorageAccounts.isSome:
-    config.zeroNonceStorageAccounts = zeroNonceStorageAccounts.value
 
   let com = CommonRef.new(newCoreDbRef DefaultDbMemory, config)
   com.taskpool = try:

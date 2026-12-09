@@ -327,8 +327,7 @@ proc runTest(bcdata: BCData, filePath: string, unitIndex: int): Result[void, str
 
     var
       res = ctx.transitionAction(conf,
-            Opt.some(bcdata.config.blobSchedule),
-            Opt.some(bcdata.config.zeroNonceStorageAccounts)).valueOr:
+            Opt.some(bcdata.config.blobSchedule)).valueOr:
         return err(error.msg)
 
     ? compareResult(res,
