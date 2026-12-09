@@ -38,6 +38,7 @@ in stdenv.mkDerivation rec {
       ./../execution_chain ./../verified_proxy
       ./../portal ./../execution_api
       ./../vendor ./../scripts ./../tools
+      ./../jemalloc
     ];
   };
 

@@ -80,6 +80,7 @@ endif
 	libnimbus.a \
 	libbacktrace \
 	rocksdb \
+	jemalloc \
 	dist-linux-amd64 \
 	dist-linux-arm64 \
 	dist-windows-amd64 \
@@ -163,6 +164,21 @@ ifeq ($(BOEHM_GC),1)
 NIM_PARAMS += --mm:boehm
 endif
 
+ifneq (, $(findstring linux, $(OS_PLATFORM)))
+ifneq (, $(filter x86_64 aarch64, $(firstword $(subst -, ,$(OS_PLATFORM)))))
+USE_JEMALLOC ?= 1
+endif
+endif
+
+ifeq ($(USE_JEMALLOC),1)
+JEMALLOC_USERS := nimbus nimbus_execution_client test test-evm \
+	eest_engine eest_blockchain eest_txpool \
+	eest_engine_build eest_blockchain_build eest_txpool_build eest_stateless_execution_build \
+	eest_benchmark_build eest_zkevm_benchmark_build eest_full_build eest_tool_build
+$(JEMALLOC_USERS): private NIM_PARAMS += -d:use_jemalloc --passL:$(CURDIR)/build/jemalloc/lib/libjemalloc_pic.a --passL:-Wl,-u,malloc
+$(JEMALLOC_USERS): | jemalloc
+endif
+
 T8N_PARAMS := -d:chronicles_default_output_device=stderr -d:use_system_rocksdb
 
 ifeq ($(USE_LIBBACKTRACE), 0)
@@ -239,6 +255,9 @@ else
 	@echo "Using system RocksDB"
 endif
 endif
+
+jemalloc:
+	+ $(MAKE) --no-print-directory -f jemalloc/jemalloc.mk CC="$(CC)" $(HANDLE_OUTPUT)
 
 eest:
 	scripts/eest_ci_cache.sh
@@ -547,7 +566,7 @@ txparse: | build deps
 
 # usual cleaning
 clean: | clean-common
-	rm -rf build/{nimbus,nimbus_execution_client,nimbus_portal_client,fluffy,portal_bridge,libverifproxy,nimbus_verified_proxy,$(TOOLS_CSV),$(PORTAL_TOOLS_CSV),all_tests,test_kvstore_rocksdb,test_rpc,all_portal_tests,all_history_network_custom_chain_tests,test_portal_testnet,utp_test_app,utp_test,*.dSYM}
+	rm -rf build/{nimbus,nimbus_execution_client,nimbus_portal_client,fluffy,portal_bridge,libverifproxy,nimbus_verified_proxy,$(TOOLS_CSV),$(PORTAL_TOOLS_CSV),all_tests,test_kvstore_rocksdb,test_rpc,all_portal_tests,all_history_network_custom_chain_tests,test_portal_testnet,utp_test_app,utp_test,jemalloc,*.dSYM}
 	rm -rf tools/t8n/{t8n,t8n_test}
 	rm -rf tools/evmstate/{evmstate,evmstate_test}
 	rm -rf tests/fixtures/eest

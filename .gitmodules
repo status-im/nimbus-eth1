@@ -259,3 +259,8 @@
 	url = https://github.com/eth-act/zkevm-standards.git
 	ignore = untracked
 	branch = main
+[submodule "vendor/jemalloc"]
+	path = vendor/jemalloc
+	url = https://github.com/jemalloc/jemalloc.git
+	branch = master
+	ignore = untracked
