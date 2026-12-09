@@ -22,7 +22,7 @@ import
   ../../execution_chain/db/core_db/memory_only,
   ../../execution_chain/db/ledger,
   ../../execution_chain/transaction,
-  ../../execution_chain/core/executor,
+  ../../execution_chain/core/[executor, tx_hash],
   ../../execution_chain/core/executor/executor_helpers,
   ../../execution_chain/common/common,
   ../../execution_chain/evm/tracer/json_tracer,
@@ -112,7 +112,7 @@ proc verifyReceipt(ctx: var StateContext,
                 except RlpError as exc:
                   ctx.error = "verifyReceipt: " & exc.msg
                   return
-    decodedTxHash = decodedTx.computeRlpHash()
+    decodedTxHash = decodedTx.computeTxHash()
 
   if decodedTxHash != rec.transactionHash:
     ctx.error = "receipt tx hash mismatch: got " &
@@ -122,7 +122,7 @@ proc verifyReceipt(ctx: var StateContext,
     return
 
   let
-    txHash = tx.computeRlpHash()
+    txHash = tx.computeTxHash()
 
   if txHash != rec.transactionHash:
     ctx.error = "receipt tx hash mismatch: got " &

@@ -20,6 +20,7 @@ import
   json_serialization,
   json_serialization/pkg/results,
   ../../execution_chain/common/chain_config,
+  ../../execution_chain/core/tx_hash,
   ../../execution_chain/utils/utils,
   ../../tools/t8n/[
     helpers,
@@ -274,8 +275,8 @@ proc validateTransactions(txs: openArray[TxObject], blk: Block): Result[void, st
   for i, n in txs:
     let
       tx = ? parseTxJson(n, MainNet)
-      txHash = tx.computeRlpHash()
-      expected = blk.transactions[i].computeRlpHash()
+      txHash = tx.computeTxHash()
+      expected = blk.transactions[i].computeTxHash()
 
     if txHash != expected:
       return err("txHash mismatch: " & $txHash &

@@ -11,7 +11,8 @@ import
   web3/eth_api_types,
   eth/bloom as bFilter,
   stint,
-  ./rpc_types
+  ./rpc_types,
+  ../core/tx_hash
 
 export rpc_types
 
@@ -93,7 +94,7 @@ proc deriveLogs*(
             if txHashes.isSome:
               txHashes.get[i] # cached txHashes
             else:
-              transactions[i].computeRlpHash
+              transactions[i].computeTxHash
           txHashReady = true
 
         let filterLog = FilterLog(

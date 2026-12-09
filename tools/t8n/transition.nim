@@ -24,7 +24,7 @@ import
   ../../execution_chain/utils/utils,
   ../../execution_chain/core/pow/difficulty,
   ../../execution_chain/core/executor/[process_transaction, process_block, executor_helpers],
-  ../../execution_chain/core/[dao, eip4844, eip6110],
+  ../../execution_chain/core/[dao, eip4844, eip6110, tx_hash],
   ../../execution_chain/evm/tracer/json_tracer
 
 const
@@ -120,7 +120,7 @@ proc toTxReceipt(receipt: StoredReceipt,
     cumulativeGasUsed: rec.cumulativeGasUsed,
     logsBloom: rec.logsBloom,
     logs: rec.logs,
-    transactionHash: computeRlpHash(tx),
+    transactionHash: computeTxHash(tx),
     contractAddress: contractAddress,
     gasUsed: gasUsed,
     blockHash: default(Hash32),
@@ -288,7 +288,7 @@ proc exec(ctx: TransContext,
 
     var closeStream = true
     if conf.traceEnabled.isSome:
-      closeStream = ? setupTrace(conf, txIndex, computeRlpHash(tx), vmState)
+      closeStream = ? setupTrace(conf, txIndex, computeTxHash(tx), vmState)
 
     if vmState.balTrackerEnabled:
       vmState.balTracker.setBlockAccessIndex(includedTx.len + 1)

@@ -19,7 +19,7 @@ import
   ../utils/utils,
   ../transaction,
   ../transaction/call_evm_rpc,
-  ../core/[eip4844, eip7691],
+  ../core/[eip4844, eip7691, tx_hash],
   ../core/chain/forked_chain,
   ../evm/types,
   ../evm/state,
@@ -137,7 +137,7 @@ proc populateTransactionObject*(tx: Transaction,
       tx.maxFeePerGas
     else:
       tx.effectiveGasPrice(baseFee.truncate(GasInt))
-  result.hash = tx.computeRlpHash
+  result.hash = tx.computeTxHash
   result.input = tx.payload
   result.nonce = Quantity(tx.nonce)
   result.to = tx.to
@@ -216,7 +216,7 @@ proc populateBlockObject*(blockHash: Hash32,
       result.transactions.add txOrHash(txObj)
   else:
     for i, tx in blk.transactions:
-      let txHash = computeRlpHash(tx)
+      let txHash = computeTxHash(tx)
       result.transactions.add txOrHash(txHash)
 
   result.withdrawalsRoot = header.withdrawalsRoot
@@ -236,7 +236,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
     sender = tx.recoverSenderCached()
     receipt = rec.to(Receipt)
   var res = ReceiptObject()
-  res.transactionHash = tx.computeRlpHash
+  res.transactionHash = tx.computeTxHash
   res.transactionIndex = Quantity(txIndex)
   res.blockHash = header.computeBlockHash
   res.blockNumber = Quantity(header.number)

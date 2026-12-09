@@ -683,11 +683,11 @@ suite "TxPool test suite":
     check (env.chain.forkChoice(latestHash, latestHash)).isOk
 
     let hs = [
-      computeRlpHash(tx1),
-      computeRlpHash(tx2),
-      computeRlpHash(tx3),
-      computeRlpHash(tx4),
-      computeRlpHash(tx5),
+      computeTxHash(tx1),
+      computeTxHash(tx2),
+      computeTxHash(tx3),
+      computeTxHash(tx4),
+      computeTxHash(tx5),
     ]
 
     let res = chain.blockByNumber(chain.latestHeader.number - 1)

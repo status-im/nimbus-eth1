@@ -2109,7 +2109,7 @@ proc addTx(env: FcTxEnv, accIdx: int): Hash32 =
       amount   : 1.u256,
     ), acc, 0)
   doAssert env.xp.addTx(ptx).isOk
-  ptx.tx.computeRlpHash
+  ptx.tx.computeTxHash
 
 suite "ForkedChain transactions shared between branches":
   # The same tx can sit in blocks on two competing branches. Pruning one branch
@@ -2160,7 +2160,7 @@ suite "ForkedChain transactions shared between branches":
         let tx = chain.txByBlockHashAndIndex(res.value[0], res.value[1])
         check tx.isOk
         if tx.isOk:
-          check tx.value.computeRlpHash == txHash
+          check tx.value.computeTxHash == txHash
       else:
         debugEcho "TX NOT FOUND: ", res.error
 

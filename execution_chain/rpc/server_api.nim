@@ -186,7 +186,7 @@ proc getLogsForBlock*(
             else:
               let tx = chain.txByBlockHashAndIndex(blkHash, i.uint64).valueOr:
                 return Opt.none(seq[FilterLog])
-              tx.computeRlpHash
+              tx.computeTxHash
           txHashReady = true
 
         resLogs.add(FilterLog(
@@ -395,7 +395,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Note: Use eth_getTransactionReceipt to get the contract address, after the transaction was mined, when you created a contract.
       let
         pooledTx = decodePooledTx(txBytes)
-        txHash = computeRlpHash(pooledTx.tx)
+        txHash = computeTxHash(pooledTx.tx)
 
       api.txPool.addTx(pooledTx).isOkOr:
         raise newException(ValueError, $error)
@@ -613,7 +613,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       api.txPool.addTx(pooledTx).isOkOr:
         raise newException(ValueError, $error)
 
-      let txHash = computeRlpHash(signedTx)
+      let txHash = computeTxHash(signedTx)
 
       txHash
 

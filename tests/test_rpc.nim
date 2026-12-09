@@ -374,8 +374,8 @@ proc generateBlock(env: var TestEnv) =
 
   xp.removeNewBlockTxs(blk)
 
-  env.txHash = tx1.computeRlpHash
-  env.contractTxHash = tx3.computeRlpHash
+  env.txHash = tx1.computeTxHash
+  env.contractTxHash = tx3.computeTxHash
   env.blockHash = blk.header.computeBlockHash
 
 func contractsInConfig(c: ConfigObject, contracts: openArray[addresses.Address]): bool =
@@ -589,7 +589,7 @@ proc rpcMain*() =
       let pending = await client.eth_getTransactionCount(signer, blockId("pending"))
       check pending == w3Qty(uint64(head) + 1)
 
-      env.txPool.removeTx(tx.computeRlpHash)
+      env.txPool.removeTx(tx.computeTxHash)
 
     test "eth_getBlockTransactionCountByHash":
       let res = await client.eth_getBlockTransactionCountByHash(env.blockHash)
@@ -689,7 +689,7 @@ proc rpcMain*() =
         blobTx = env.makeBlobTx(6)
         blobTxBytes = rlp.encode(blobTx)
         blobTxHash = await client.eth_sendRawTransaction(blobTxBytes)
-        expected = computeRlpHash(blobTx.tx) # use inner tx hash
+        expected = computeTxHash(blobTx.tx) # use inner tx hash
       check expected == blobTxHash # should return inner tx hash
 
     test "eth_signTransaction, eth_sendTransaction without from":
@@ -1078,7 +1078,7 @@ proc rpcMain*() =
       # Pending typed tx: gasPrice is the max fee, yParity is set.
       let pendingTx = env.makeBlobTx(6)
       discard env.txPool.addTx(pendingTx) # no-op when an earlier test added it
-      let pending = await client.eth_getTransactionByHash(computeRlpHash(pendingTx.tx))
+      let pending = await client.eth_getTransactionByHash(computeTxHash(pendingTx.tx))
       check pending.isNil.not
       check pending.blockNumber.isNone
       check pending.gasPrice == (10 ^ 9).u256

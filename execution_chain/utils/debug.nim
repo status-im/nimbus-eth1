@@ -15,7 +15,7 @@ import
   ../evm/state,
   ../evm/types,
   ../db/ledger,
-  ../core/pooled_txs,
+  ../core/[pooled_txs, tx_hash],
   ./utils,
   ./state_dump
 
@@ -165,7 +165,7 @@ proc debug*(tx: Transaction): string =
   result.add "sender        : " & $tx.sender         & "\n"
   result.add "signatures    : " & debug(tx.signatures) & "\n"
   result.add "frames        : " & debug(tx.frames)     & "\n"
-  result.add "hash          : " & $computeRlpHash(tx)& "\n"
+  result.add "hash          : " & $computeTxHash(tx)& "\n"
 
 proc debug*(tx: PooledTransaction): string =
   result.add debug(tx.tx)

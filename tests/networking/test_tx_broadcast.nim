@@ -696,7 +696,7 @@ suite "Tx propagation":
       # Simulate eth_sendRawTransaction: just add to the pool.
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       # With a single peer the sqrt subset is that peer: full 0x02 send.
@@ -720,7 +720,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       # Delivered via 0x08 announce + GetPooledTransactions round trip.
@@ -759,7 +759,7 @@ suite "Tx propagation":
       for nonce in 0 ..< numTxs:
         let ptx = env1.makeSignedTx(nonce.AccountNonce)
         check env1.txPool.addTx(ptx).isOk
-        lastHash = ptx.tx.computeRlpHash
+        lastHash = ptx.tx.computeTxHash
       check env1.wire.pendingTxGossip.len == numTxs
 
       # Restart the worker and time the drain. Debounce-per-flush would
@@ -800,7 +800,7 @@ suite "Tx propagation":
       # env2 holds the announced tx and serves GetPooledTransactions.
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the announcement arriving mid-handshake.
@@ -846,7 +846,7 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the post-failure state: the (now gone) peer A and peer B
@@ -895,7 +895,7 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env2.txPool.addTx(ptx).isOk
 
       let packet = NewPooledTransactionHashesPacket(
@@ -924,7 +924,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       let peer = await connectPair(env1, env2)
@@ -970,7 +970,7 @@ suite "Tx propagation":
       # inbound handler with env1's peer handle for env2).
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
         packet = TransactionsPacket(transactions: @[ptx.tx])
       await env1.wire.handleTransactionsBroadcast(packet, peer)
 
@@ -1000,7 +1000,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
       env1.txPool.removeTx(txHash)
 
@@ -1026,7 +1026,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       peer.connectionState = Disconnecting

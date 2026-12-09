@@ -154,7 +154,7 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
       # Mark the sender before addTx: the pool's onAddedTx callback fires
       # synchronously inside addTx and the sender must already be excluded
       # from the rebroadcast.
-      wire.markSeen(computeRlpHash(tx), peer.id)
+      wire.markSeen(computeTxHash(tx), peer.id)
 
       wire.txPool.addTx(tx).isOkOr:
         await sleepAsync(ZeroDuration)
@@ -344,7 +344,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
       # in the header, disconnect from the sending peer.
       let
         size = getEncodedLength(tx)  # PooledTransacion: Transaction + blobsBundle size
-        hash = computeRlpHash(tx.tx) # Only inner tx hash
+        hash = computeTxHash(tx.tx) # Only inner tx hash
       map.withValue(hash, val) do:
         if strictMeta and tx.tx.txType.byte != val.txType:
           debug "Protocol Breach: Received transaction with type differ from announced",
