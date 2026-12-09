@@ -387,9 +387,6 @@ template getCurrentFrameIndex*(vmState: BaseVMState): int =
 template getMaxCost*(vmState: BaseVMState): UInt256 =
   vmState.frameCtx.maxCost
 
-template getLegacyNonce*(vmState: BaseVMState): uint64 =
-  vmState.frameCtx.legacyNonce
-
 template getTransaction*(vmState: BaseVMState): ptr Transaction =
   vmState.txCtx.tx
 

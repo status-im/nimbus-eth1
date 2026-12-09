@@ -30,10 +30,6 @@ from ../../../core/eip8141 import
   ATOMIC_BATCH_FLAG,
   attemptApproval
 
-from ../../../core/keyed_nonces import
-  nonceKeysHash,
-  nonceSeq
-
 proc approveOp(cpt: VmCpt): EvmResultVoid =
   ## 0xaa, Exits current EVM call frame successfully.
   ? cpt.stack.lsCheck(3)
@@ -83,7 +79,7 @@ proc approveOp(cpt: VmCpt): EvmResultVoid =
 
 const
   TXPARAM_TYPE = 0x00
-  TXPARAM_NONCE_SEQ = 0x01
+  TXPARAM_NONCE = 0x01
   TXPARAM_SENDER = 0x02
   TXPARAM_MAX_PRIORITY_FEE_PER_GAS = 0x03
   TXPARAM_MAX_FEE = 0x04
@@ -91,12 +87,7 @@ const
   TXPARAM_SIG_HASH = 0x08
   TXPARAM_FRAME_COUNT = 0x09
   TXPARAM_CURRENT_FRAME_INDEX = 0x0A
-  TXPARAM_SIGNATURE_COUNT = 0x0B
-  TXPARAM_STATE_GAS_LEFT = 0x0C
-  TXPARAM_LEGACY_NONCE = 0x0D
-  TXPARAM_NONCE_KEYS_COUNT = 0x0E
-  TXPARAM_NONCE_KEYS_HASH = 0x0F
-  TXPARAM_FIRST_NONCE_KEY = 0x10
+  TXPARAM_STATE_GAS_LEFT = 0x0B
 
 func txParamOp(cpt: VmCpt): EvmResultVoid =
   ## 0xb0, Gives access to transaction-scoped information.
@@ -113,8 +104,8 @@ func txParamOp(cpt: VmCpt): EvmResultVoid =
   case param
   of TXPARAM_TYPE:
     value = tx.txType.uint.u256
-  of TXPARAM_NONCE_SEQ:
-    value = tx.nonceSeq.u256
+  of TXPARAM_NONCE:
+    value = tx.nonce.u256
   of TXPARAM_SENDER:
     value.initFromBytesBE(tx.sender.data)
   of TXPARAM_MAX_PRIORITY_FEE_PER_GAS:
@@ -129,18 +120,8 @@ func txParamOp(cpt: VmCpt): EvmResultVoid =
     value = tx.frames.len.u256
   of TXPARAM_CURRENT_FRAME_INDEX:
     value = vmState.getCurrentFrameIndex().u256
-  of TXPARAM_SIGNATURE_COUNT:
-    value = tx.signatures.len.u256
   of TXPARAM_STATE_GAS_LEFT:
     value = vmState.frameStateGasLeft().u256
-  of TXPARAM_LEGACY_NONCE:
-    value = vmState.getLegacyNonce().u256
-  of TXPARAM_NONCE_KEYS_COUNT:
-    value = tx.nonceKeys.len.u256
-  of TXPARAM_NONCE_KEYS_HASH:
-    value.initFromBytesBE(nonceKeysHash(tx[]).data)
-  of TXPARAM_FIRST_NONCE_KEY:
-    value = if tx.nonceKeys.len > 0: tx.nonceKeys[0] else: 0.u256
   else:
     return err(opErr(EvmInvalidParam))
 

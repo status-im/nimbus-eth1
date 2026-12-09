@@ -18,7 +18,7 @@ import
   ../common/hardforks,
   ../evm/types,
   ../evm/internals,
-  ../core/[eip7702, eip8037, keyed_nonces]
+  ../core/[eip7702, eip8037]
 
 export types
 
@@ -115,9 +115,8 @@ func countTokensInData(data: openArray[byte]): int =
 
 func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
   var
-    nonceData = nonceCallData(tx)
-    tokens = countTokensInData(nonceData)
-    dataLength = nonceData.len
+    tokens = 0
+    dataLength = 0
     valueTransferGas = 0.GasInt
     signatureGas = 0.GasInt
 
@@ -142,15 +141,12 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
       tokens += countTokensInData(sig.signature)
     dataLength += signatureLength
 
-  let keyedNonceAccessGas = GasInt(tx.nonceKeys.len * KEYED_NONCE_ACCESS)
-
   # EIP-7976 floor tokens: all charged bytes count uniformly.
   let
     floorTokens = dataLength * TX_DATA_TOKEN_STANDARD
     baseExecutionGas = TX_FRAME_INTRINSIC +
       tx.frames.len.GasInt * TX_PER_FRAME +
-      signatureGas + valueTransferGas +
-      keyedNonceAccessGas
+      signatureGas + valueTransferGas
 
   IntrinsicGas(
     execution: baseExecutionGas + tokens.GasInt * TX_DATA_TOKEN_STANDARD,

@@ -26,7 +26,6 @@ import
 from ../core/eip4844 import getBlobBaseFee, getTotalBlobGas
 from ../core/eip7702 import parseDelegationAddress
 from ../core/eip8037 import CREATE_ACCOUNT_STATE_GAS
-from ../core/keyed_nonces import checkNonceSet
 
 proc executeDefaultVerifyCode(vmState: BaseVMState,
                               frame: TransactionFrame,
@@ -560,10 +559,6 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
     vmState.frameCtx.resolvedSigners[i] = address
 
   vmState.frameCtx.signatureHash = sigHash
-
-  ? checkNonceSet(vmState, tx[])
-  vmState.frameCtx.legacyNonce = vmState.readOnlyLedger.getNonce(tx.sender)
-
   ok()
 
 proc processFrameTransaction*(params: CallParams): Result[GasSettlement, string] =

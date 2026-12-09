@@ -19,7 +19,7 @@ import
   ../[transaction, constants],
   ../utils/utils,
   ../block_access_list/bal_validation,
-  ./[dao, eip4844, eip7702, eip7691, gaslimit, withdrawals, eip8141, keyed_nonces],
+  ./[dao, eip4844, eip7702, eip7691, gaslimit, withdrawals, eip8141],
   ./pow/difficulty,
   stew/objects,
   results
@@ -323,11 +323,8 @@ func validateTxBasic*(
       return err("invalid tx: initcode size exceeds EIP-3860 maximum")
 
   if tx.txType == TxEip8141:
-    if tx.nonceKeys == LEGACY_NONCE_KEYS and tx.nonceSeq >= MAX_NONCE_SEQ:
-      return err("invalid tx: nonceSeq at maximum")
-
-    ? validateNonceKeys(tx)
-
+    if tx.nonceKeys.len != 0:
+      return err("invalid tx: nonceKeys should have zero length")
     return validateTxEip8141(tx, intrinsic)
 
   # The total must be the larger of the two
@@ -425,7 +422,7 @@ proc validateTransaction*(
 
   if tx.txType == TxEip8141:
     return ok()
-    
+
   let
     ledger  = vmState.ledger
     baseFee = vmState.blockCtx.baseFeePerGas

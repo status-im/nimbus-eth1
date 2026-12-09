@@ -18,8 +18,7 @@ import
   ../evm/[evm_errors, state],
   ../constants,
   ../compile_info,
-  ../transaction/call_types,
-  ./keyed_nonces
+  ../transaction/call_types
 
 when enable_zkvm_accelerators:
   from ../stateless/zkvm/zkvm_accelerators import verifyRaw
@@ -342,26 +341,12 @@ proc attemptApproval*(vmState: BaseVMState,
     vmState.senderApproved(true)
 
   if approvesPayment:
-    var
-      nonceStateGas = 0.GasInt
+    if ledger.isAccountEmpty(tx.sender):
+      ? vmState.chargeFrameStateGas(CREATE_ACCOUNT_STATE_GAS, "attemptApproval")
 
-    if tx.nonceKeys == LEGACY_NONCE_KEYS:
-      if vmState.balTrackerEnabled:
-        vmState.balTracker.trackAddressAccess(tx.sender)
-      let
-        senderNonce = ledger.getNonce(tx.sender)
-      if senderNonce >= MAX_NONCE_SEQ:
-        return err(evmErr(NonceOverflow))
-      if not ledger.isAccountEmpty(tx.sender):
-        nonceStateGas = 0.GasInt
-      else:
-        nonceStateGas = CREATE_ACCOUNT_STATE_GAS
-    else:
-      nonceStateGas = KEYED_NONCE_FIRST_USE *
-        countFirstUses(vmState, tx[])
-
-    ? vmState.chargeFrameStateGas(nonceStateGas, "attemptApproval")
-    consumeNonceSet(vmState, tx[])
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackIncNonceChange(tx.sender)
+    ledger.incNonce(tx.sender)
 
     let maxCost = vmState.getMaxCost()
     if vmState.balTrackerEnabled:

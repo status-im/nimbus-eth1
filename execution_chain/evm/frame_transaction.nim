@@ -34,7 +34,6 @@ type
     ocOwners*         : Table[AccountSlot, int]
 
   FrameContext* = object
-    legacyNonce*     : uint64
     signatureHash*   : Hash32
     resolvedSigners* : seq[Address]
     standardGasLimit*: GasInt
