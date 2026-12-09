@@ -583,7 +583,7 @@ type
               # FIXME: The following text needs to be removed in time.
               " Currently, Amsterdam supporting networks are Sepolia, and" &
               " soon Hoodi and Mainnet. Some specialised Devnets may support" &
-              " it, too"
+              " it, too."
         defaultValue: false
         name: "snap-sync" .}: bool
 
@@ -597,9 +597,8 @@ type
 
       snapServerEnabled* {.
         hidden
-        desc: "Always start the snap peer service, even when snap sync is" &
-              " disabled. With snap sync enabled, the snap peer service is" &
-              " also available"
+        desc: "Start the snap peer service. This is of no effect if snap sync" &
+              " is enabled as this will also start the snap service."
         defaultValue: false
         name: "debug-snap-server" .}: bool
 

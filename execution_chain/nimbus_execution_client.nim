@@ -161,7 +161,8 @@ proc setupP2P(nimbus: NimbusNode, config: ExecutionClientConf, com: CommonRef, p
   # last 128 blocks needs hash-ordered range reads, which other clients do from
   # a flat state store. Aristo stores trie vertices by vertex ID, so each range
   # would be a trie walk with one lookup per vertex, too costly to serve.
-  if config.snapSyncEnabled:
+  if config.snapSyncEnabled or
+     config.snapServerEnabled:
     nimbus.snapWire = nimbus.ethNode.addSnapHandlerCapability(fc)
 
   # Connect directly to the static nodes
