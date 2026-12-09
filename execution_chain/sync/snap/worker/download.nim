@@ -353,6 +353,18 @@ template downloadResume*(
     for _ in adb.walkCodeLock:
       break body                                    # failed immediately
 
+    # Reset unless there is at least one completed download cycle.
+    let
+      maybe = adb.getAccMissingIntv().valueOr:
+        error info & ": Error accessing missing account ranges", `error`=error
+        break body
+      accState = maybe.valueOr:
+        break body
+    if accState.cycle == 0:
+      chronicles.info info & ": Rejecting previous session",
+        fullCycles=accState.cycle
+      break body
+
     # Clean up as best as possible
     var
       accPaths: seq[Hash32]
@@ -361,7 +373,8 @@ template downloadResume*(
     # Collect paths for partial storage sub-MPTs and contract codes
     for w in adb.walkStoMissingIntv:
       if 0 < w.error.len:
-        error info & ": Error walking missing storage list", `error`=w.error
+        error info & ": Error walking missing storage list",
+          fullCycles=accState.cycle, `error`=w.error
         break body                                  # failed
       accPaths.add w.accPath
       timer.yieldThread()
