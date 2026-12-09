@@ -175,7 +175,7 @@ JEMALLOC_USERS := nimbus nimbus_execution_client test test-evm \
 	eest_engine eest_blockchain eest_txpool \
 	eest_engine_build eest_blockchain_build eest_txpool_build eest_stateless_execution_build \
 	eest_benchmark_build eest_zkevm_benchmark_build eest_full_build eest_tool_build
-$(JEMALLOC_USERS): private NIM_PARAMS += -d:use_jemalloc --passL:$(CURDIR)/build/jemalloc/lib/libjemalloc_pic.a --passL:-Wl,-u,malloc
+$(JEMALLOC_USERS): private NIM_PARAMS += -d:use_jemalloc --passL:$(CURDIR)/build/jemalloc/$(OS_PLATFORM)/lib/libjemalloc_pic.a --passL:-Wl,-u,malloc
 $(JEMALLOC_USERS): | jemalloc
 endif
 

@@ -6,10 +6,9 @@
 # according to those terms.
 
 JEMALLOC_VERSION := 5.4.0-0-g7a34f18502e7b222724097cdcd499b437d189acc
-JEMALLOC_BUILD := build/jemalloc
-
 JEMALLOC_HOST := $(shell $(CC) -dumpmachine)
 JEMALLOC_ARCH := $(firstword $(subst -, ,$(JEMALLOC_HOST)))
+JEMALLOC_BUILD := build/jemalloc/$(JEMALLOC_HOST)
 
 JEMALLOC_CONFIGURE_FLAGS := \
 	--with-version=$(JEMALLOC_VERSION) \
@@ -17,6 +16,8 @@ JEMALLOC_CONFIGURE_FLAGS := \
 	--enable-doc=no \
 	--enable-shared=no \
 	--disable-stats \
+	--with-lg-hugepage=21 \
+	--with-lg-vaddr=48 \
 	--with-malloc-conf=background_thread:true,dirty_decay_ms:30000,muzzy_decay_ms:30000
 ifneq ($(JEMALLOC_ARCH),$(shell uname -m))
 JEMALLOC_CONFIGURE_FLAGS += --host=$(JEMALLOC_HOST)
