@@ -52,7 +52,7 @@ const
   defaultAdminListenAddress = (static parseIpAddress("127.0.0.1"))
   defaultAdminListenAddressDesc = $defaultAdminListenAddress & ", meaning local host only"
   logLevelDesc = getLogLevels()
-  defaultParallelStateRootComputation* = false
+  defaultParallelStateRootComputation* = true
   defaultParallelSenderRecovery* = true
   defaultOptimisticStatePrefetch* = false
   defaultBalStatePrefetch* = false
