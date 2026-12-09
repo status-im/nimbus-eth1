@@ -394,7 +394,7 @@ proc runCombinedClient() =
   const banner = ClientId & "\p\pSubcommand options can also be used with the main node, see `beaconNode --help`, `executionClient --help` and `lightClient --help`"
 
   var config = NimbusConf.loadWithBanners(
-    banner, copyright, [specBanner], ignoreUnknown = true, setupLogger = true
+    banner, copyright, [specBanner, "Keccak: " & keccakBackend()], ignoreUnknown = true, setupLogger = true
   ).valueOr:
     writePanicLine error # Logging not yet set up
     quit QuitFailure

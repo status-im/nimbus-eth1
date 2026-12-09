@@ -959,7 +959,7 @@ func maxPeers*(config: ExecutionClientConf): int =
 proc makeConfig*(cmdLine = commandLineParams(), ignoreUnknown = false): ExecutionClientConf =
   ## Note: this function is not gc-safe
   result = ExecutionClientConf.loadWithBanners(
-    ClientId, NimbusCopyright, [], ignoreUnknown, cmdLine
+    ClientId, NimbusCopyright, ["Keccak: " & keccakBackend()], ignoreUnknown, cmdLine
   ).valueOr:
     writePanicLine error # Logging not yet set up
     quit QuitFailure
