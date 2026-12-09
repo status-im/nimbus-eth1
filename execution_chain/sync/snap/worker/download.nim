@@ -130,7 +130,7 @@ proc downloadInit*(
       ctx.accUnproc.synced = true
       info info & ": Continue downloading pivot state data",
         pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
-        nAccRefetch=ctx.accRefresh.len
+        cycle=(1+accState.cycle), nAccRefetch=ctx.accRefresh.len
     else:                                           # no account state yet
       let firstPivot = ctx.getFirstPivotFromFinNumber(info)
       ?ctx.verifyAmsterdamOrLater(info)
@@ -146,7 +146,7 @@ proc downloadInit*(
       ctx.accUnproc.synced = true
       ctx.pool.pivotNum = number                    # set pivot
       info info & ": Start downloading pivot state data",
-        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum
+        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum, cycle=1
 
   elif ctx.pool.pivotNum == 0:                      # should not happen
     ctx.accUnproc.clear()
