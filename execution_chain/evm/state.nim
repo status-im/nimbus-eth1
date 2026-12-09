@@ -464,12 +464,6 @@ func frameOutcomeFailure*(vmState: BaseVMState, executionGas: GasInt, stateGas: 
 func frameOutcomeSkipped*(vmState: BaseVMState) =
   vmState.frameCtx.snapshot.receipts.add FrameReceipt(status: FRAME_STATUS_SKIPPED)
 
-func transactionDiff*(vmState: BaseVMState, snapshot: FrameSnapshotRef): TransactionDiffRef =
-  if vmState.frameCtx.txDiff.isNil.not:
-    return vmState.frameCtx.txDiff
-  vmState.frameCtx.txDiff = transactionDiff(vmState.readOnlyLedger, snapshot)
-  vmState.frameCtx.txDiff
-
 template frameReceipts*(vmState: BaseVMState): seq[FrameReceipt] =
   vmState.frameCtx.snapshot.receipts
 

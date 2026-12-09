@@ -63,7 +63,7 @@ type
 
   AccountFlags = set[AccountFlag]
 
-  AccountRef* = ref object
+  AccountRef = ref object
     accPath: Hash32
 
     statement: CoreDbAccount
@@ -1419,57 +1419,6 @@ func copySelfDestruct*(ledger: LedgerRef): HashSet[Address] =
 func restoreSelfDestruct*(ledger: LedgerRef, selfDestruct: sink HashSet[Address]) =
   ledger.savePoint.selfDestruct = move(selfDestruct)
 
-proc getLiveAccount*(ledger: LedgerRef, address: Address): AccountRef =
-  ledger.getAccount(address, shouldCreate = false)
-
-proc getDirtyAccount*(ledger: LedgerRef, address: Address): AccountRef =
-  result = ledger.getAccount(address, shouldCreate = false)
-  if result.isNil.not and Dirty notin result.flags:
-    return nil
-
-iterator dirtyAccounts*(ledger: LedgerRef): (Address, AccountRef) =
-  for address, acc in ledger.dirty:
-    yield (address, acc)
-
-# ------------------------------------------------------------------------------
-# Public AccountRef read-only methods
-# ------------------------------------------------------------------------------
-
-func originalStatement*(acc: AccountRef): lent CoreDbAccount =
-  acc.originalStatement
-
-func statement*(acc: AccountRef): lent CoreDbAccount =
-  acc.statement
-
-func balanceChanged*(acc: AccountRef): bool =
-  acc.statement.balance != acc.originalStatement.balance
-
-func nonceChanged*(acc: AccountRef): bool =
-  acc.statement.nonce != acc.originalStatement.nonce
-
-func codeChanged*(acc: AccountRef): bool =
-  CodeChanged in acc.flags
-
-func storageChanged*(acc: AccountRef): bool =
-  StorageChanged in acc.flags
-
-func codeChangedToSomething*(acc: AccountRef): bool =
-  acc.originalStatement.codeHash == EMPTY_CODE_HASH and
-    acc.statement.codeHash != EMPTY_CODE_HASH
-
-func slots*(acc: AccountRef): seq[UInt256] =
-  for key in acc.overlayStorage.keys:
-    result.add key
-
-func storage*(acc: AccountRef, slot: UInt256): UInt256 =
-  acc.overlayStorage.getOrDefault(slot)
-
-func originalStorage*(acc: AccountRef, slot: UInt256): UInt256 =
-  acc.heldStorage.withValue(slot, v):
-    return v[]
-
-  acc.txStorage.getOrDefault(slot)
-
 # ------------------------------------------------------------------------------
 # Public virtual read-only methods
 # ------------------------------------------------------------------------------
@@ -1488,8 +1437,6 @@ proc isAccountEmpty*(ledger: ReadOnlyLedger, address: Address): bool = isAccount
 proc getCommittedStorage*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): UInt256 = getCommittedStorage(distinctBase ledger, address, slot)
 proc inAccessList*(ledger: ReadOnlyLedger, address: Address): bool = inAccessList(distinctBase ledger, address)
 proc inAccessList*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): bool = inAccessList(distinctBase ledger, address, slot)
-proc getLiveAccount*(ledger: ReadOnlyLedger, address: Address): AccountRef = getLiveAccount(distinctBase ledger, address)
-proc getDirtyAccount*(ledger: ReadOnlyLedger, address: Address): AccountRef = getDirtyAccount(distinctBase ledger, address)
 
 # ------------------------------------------------------------------------------
 # End

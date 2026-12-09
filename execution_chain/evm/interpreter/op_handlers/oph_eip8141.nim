@@ -25,7 +25,6 @@ from ../../../transaction/call_types import SCHEME_ARBITRARY
 
 from ../../../core/eip8141 import
   resolveFrameTarget,
-  ASSERT_MODE,
   APPROVE_SCOPE_MASK,
   ATOMIC_BATCH_FLAG,
   attemptApproval
@@ -54,9 +53,6 @@ proc approveOp(cpt: VmCpt): EvmResultVoid =
     frameIndex = vmState.getCurrentFrameIndex()
     frame = vmState.getFrame(frameIndex)
     resolvedTarget = tx.resolveFrameTarget(frame)
-
-  if frame.mode == ASSERT_MODE:
-    return err(opErr(StaticContext))
 
   # Only the frame's resolved target may approve.
   if cpt.msg.currentTarget != resolvedTarget:
@@ -319,178 +315,6 @@ proc sigDataCopyOp(cpt: VmCpt): EvmResultVoid =
   cpt.memory.writePadded(sig.signature, memPos, dataPos, len)
   ok()
 
-func assertFrameSnapshot(vmState: BaseVMState): EvmResult[FrameSnapshotRef] =
-  ## Return the executing frame transaction's context, or exceptionally
-  ## halt unless the executing frame is a `POST_TX` frame.
-  ##
-  ## The check keys on the frame, not the call depth, so the diff
-  ## instructions are valid anywhere in a `POST_TX` frame's call subtree
-  ## and nowhere else.
-  if not vmState.frameEnabled:
-    return err(opErr(EvmInvalidParam))
-
-  let
-    snapshot = vmState.frameCtx.snapshot
-    frame = vmState.getFrame(snapshot.currentFrameIndex)
-
-  if frame.mode != ASSERT_MODE:
-    return err(opErr(EvmInvalidParam))
-
-  ok(snapshot)
-
-func requireReservedZero(operand: int): EvmResultVoid =
-  ## Exceptionally halt unless an operand the parameter tables mark
-  ## *must be 0* is zero.
-  if operand != 0:
-    return err(opErr(EvmInvalidParam))
-  ok()
-
-const
-  TRACE_BALANCES_CHANGED = 0x00
-  TRACE_SLOTS_CHANGED = 0x01
-  TRACE_CODES_CHANGED = 0x02
-  TRACE_NONCES_CHANGED = 0x03
-  TRACE_BALANCE_ADDRESS = 0x04
-  TRACE_BALANCE_BEFORE = 0x05
-  TRACE_BALANCE_AFTER = 0x06
-  TRACE_SLOT_ADDRESS = 0x07
-  TRACE_SLOT_BEFORE = 0x08
-  TRACE_SLOT_AFTER = 0x09
-  TRACE_SLOT_KEY = 0x0A
-  TRACE_CODE_ADDRESS = 0x0B
-  TRACE_CODE_BEFORE = 0x0C
-  TRACE_CODE_AFTER = 0x0D
-  TRACE_NONCE_ADDRESS = 0x0E
-  TRACE_NONCE_BEFORE = 0x0F
-  TRACE_NONCE_AFTER = 0x10
-  TRACE_EVENTS_COUNT = 0x11
-  TRACE_EVENT_ADDRESS = 0x12
-  TRACE_EVENT_TOPIC_COUNT = 0x13
-  TRACE_EVENT_TOPIC_0 = 0x14
-  TRACE_EVENT_TOPIC_1 = 0x15
-  TRACE_EVENT_TOPIC_2 = 0x16
-  TRACE_EVENT_TOPIC_3 = 0x17
-  TRACE_EVENT_DATA_LEN = 0x18
-  TRACE_GAS_PRE_CHARGE = 0x19
-  TRACE_GAS_PAYER = 0x1A
-
-proc txTraceOp(cpt: VmCpt): EvmResultVoid =
-  ## 0xb6, Reads the state diff of the current transaction.
-  ? cpt.stack.lsCheck(2)
-  let
-    param = cpt.stack.lsPeekMemRef(^1)
-    index = cpt.stack.lsPeekMemRef(^2)
-  cpt.stack.lsShrink(1)
-  var value {.noinit.}: UInt256
-
-  let
-    frameSnapshot = ? assertFrameSnapshot(cpt.vmState)
-    diff = cpt.vmState.transactionDiff(frameSnapshot)
-
-  case param
-  of TRACE_BALANCES_CHANGED:
-    ? requireReservedZero(index)
-    value = diff.balances.len.u256
-  of TRACE_SLOTS_CHANGED:
-    ? requireReservedZero(index)
-    value = diff.slots.len.u256
-  of TRACE_CODES_CHANGED:
-    ? requireReservedZero(index)
-    value = diff.codes.len.u256
-  of TRACE_NONCES_CHANGED:
-    ? requireReservedZero(index)
-    value = diff.nonces.len.u256
-  of TRACE_BALANCE_ADDRESS:
-    value = ? diff.balanceAddress(index)
-  of TRACE_BALANCE_BEFORE:
-    ? tableEntry(diff.balances, index)
-    value = diff.balances[index].before
-  of TRACE_BALANCE_AFTER:
-    ? tableEntry(diff.balances, index)
-    value = diff.balances[index].after
-  of TRACE_SLOT_ADDRESS:
-    value = ? diff.slotAddress(index)
-  of TRACE_SLOT_BEFORE:
-    ? tableEntry(diff.slots, index)
-    value = diff.slots[index].before
-  of TRACE_SLOT_AFTER:
-    ? tableEntry(diff.slots, index)
-    value = diff.slots[index].after
-  of TRACE_SLOT_KEY:
-    ? tableEntry(diff.slots, index)
-    value = diff.slots[index].key
-  of TRACE_CODE_ADDRESS:
-    value = ? diff.codeAddress(index)
-  of TRACE_CODE_BEFORE:
-    value = ? diff.codeBefore(index)
-  of TRACE_CODE_AFTER:
-    value = ? diff.codeAfter(index)
-  of TRACE_NONCE_ADDRESS:
-    value = ? diff.nonceAddress(index)
-  of TRACE_NONCE_BEFORE:
-    ? tableEntry(diff.nonces, index)
-    value = diff.nonces[index].before.u256
-  of TRACE_NONCE_AFTER:
-    ? tableEntry(diff.nonces, index)
-    value = diff.nonces[index].after.u256
-  of TRACE_EVENTS_COUNT:
-    ? requireReservedZero(index)
-    value = diff.events.len.u256
-  of TRACE_EVENT_ADDRESS:
-    value = ? diff.eventAddress(index)
-  of TRACE_EVENT_TOPIC_COUNT:
-    value = ? diff.eventTopicsCount(index)
-  of TRACE_EVENT_TOPIC_0:
-    value = ? diff.eventTopic(index, 0)
-  of TRACE_EVENT_TOPIC_1:
-    value = ? diff.eventTopic(index, 1)
-  of TRACE_EVENT_TOPIC_2:
-    value = ? diff.eventTopic(index, 2)
-  of TRACE_EVENT_TOPIC_3:
-    value = ? diff.eventTopic(index, 3)
-  of TRACE_EVENT_DATA_LEN:
-    value = ? diff.eventDataLen(index)
-  of TRACE_GAS_PRE_CHARGE:
-    ? requireReservedZero(index)
-    value = cpt.vmState.getMaxCost()
-  of TRACE_GAS_PAYER:
-    ? requireReservedZero(index)
-    if cpt.vmState.payer.isNone:
-      value = 0.u256
-    else:
-      let payer = cpt.vmState.payer.value
-      value.initFromBytesBE(payer.data)
-  else:
-    return err(opErr(EvmInvalidParam))
-
-  cpt.stack.lsTop value
-  ok()
-
-proc eventDataCopyOp(cpt: VmCpt): EvmResultVoid =
-  ## 0xB7, Copies event data to memory.
-  ? cpt.stack.lsCheck(4)
-  let
-    eventIndex = cpt.stack.lsPeekMemRef(^1)
-    memPos     = cpt.stack.lsPeekMemRef(^2)
-    dataPos    = cpt.stack.lsPeekMemRef(^3)
-    len        = cpt.stack.lsPeekMemRef(^4)
-  cpt.stack.lsShrink(4)
-
-  ? cpt.opcodeGasCost(EventDataCopy,
-    cpt.gasCosts[SigDataCopy].m_handler(cpt.memory.len, memPos, len),
-    reason = "EventDataCopy fee")
-
-  let
-    frameSnapshot = ? assertFrameSnapshot(cpt.vmState)
-    diff = cpt.vmState.transactionDiff(frameSnapshot)
-
-  ? tableEntry(diff.events, eventIndex)
-  if dataPos + len > diff.events[eventIndex].data.len:
-    return err(opErr(EvmInvalidParam))
-
-  cpt.memory.writePadded(diff.events[eventIndex].data, memPos, dataPos, len)
-  ok()
-
 const
   VmOpExecEIP8141*: seq[VmOpExec] = @[
     (opCode: Approve,       ## 0xaa, Exits current EVM call frame successfully.
@@ -539,18 +363,4 @@ const
      forks: VmOpBogotaAndLater,
      name: "SigDataCopy",
      info: "Copies a signature’s raw signature bytes into the contract’s memory",
-     exec: sigDataCopyOp),
-
-
-    (opCode: TxTrace,       ## 0xb6, Reads the state diff of the current transaction.
-     forks: VmOpBogotaAndLater,
-     name: "TxTrace",
-     info: "Reads the state diff of the current transaction",
-     exec: txTraceOp),
-
-
-     (opCode: EventDataCopy,## 0xb7, Copies event data to memory.
-     forks: VmOpBogotaAndLater,
-     name: "EventDataCopy",
-     info: "Copies event data to memory",
-     exec: eventDataCopyOp)]
+     exec: sigDataCopyOp)]

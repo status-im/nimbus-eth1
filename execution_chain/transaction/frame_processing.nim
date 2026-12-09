@@ -111,7 +111,7 @@ proc createEVMFromFrame(vmState: BaseVMState,
     ? vmState.chargeFrameStateGas(CREATE_ACCOUNT_STATE_GAS, "create EVM from frame")
 
   let
-    isStaticFrame = frame.mode == VERIFY_MODE or frame.mode == ASSERT_MODE
+    isStaticFrame = frame.mode == VERIFY_MODE
     msg = Message(
       kind:              CallKind.Call,
       gas:               0,
@@ -243,8 +243,6 @@ type
     stateGasLeft: GasInt
     stateGasUsed: GasInt
 
-  ValidationPrefixCheckpoint = AtomicBatch
-
 template unrollBatch(vmState: BaseVMState, batch: var AtomicBatch) =
   let
     snapshot = vmState.frameCtx.snapshot
@@ -283,18 +281,6 @@ proc commitAtomicBatch(vmState: BaseVMState, batch: var AtomicBatch) =
   batch.stateSnapshot = nil
   batch.frameSnapshot = nil
 
-proc revertExecutionBody(vmState: BaseVMState, batch: var ValidationPrefixCheckpoint) =
-  # The prefix set the payer, and no later frame can withdraw it.
-  doAssert vmState.payer == batch.frameSnapshot.payer
-  unrollBatch(vmState, batch)
-
-proc commitValidationPrefixCheckpoint(vmState: BaseVMState, batch: var ValidationPrefixCheckpoint) =
-  if vmState.balTrackerEnabled:
-    vmState.balTracker.commitCallFrame()
-  vmState.ledger.commit(batch.stateSnapshot)
-  batch.stateSnapshot = nil
-  batch.frameSnapshot = nil
-
 proc rollbackOnError(vmState: BaseVMState, batch: var AtomicBatch) =
   if vmState.balTrackerEnabled:
     vmState.balTracker.rollbackCallFrame()
@@ -313,7 +299,6 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
   var
     openBatch = Opt.none(AtomicBatch)
     skipBatch = false
-    prefixCheckpoint = Opt.none(ValidationPrefixCheckpoint)
     loopError: string
 
   template breakLoopErr(msg: string) =
@@ -374,22 +359,6 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
 
     vmState.refundCounter += refundCounter
 
-    if frame.mode == ASSERT_MODE and receipt.status == FRAME_STATUS_FAILURE:
-      # The assertion failed: the execution body is reverted
-      # unconditionally, overriding any atomic batch. Without a
-      # validation prefix there is no body to revert, and the
-      # transaction is invalid after the loop regardless.
-      if prefixCheckpoint.isSome:
-        vmState.revertExecutionBody(prefixCheckpoint.value)
-        prefixCheckpoint = Opt.none(ValidationPrefixCheckpoint)
-
-      # The remaining frames never execute. Their zero-usage
-      # receipts make their allotted gas count as unused.
-      let snapshot = vmState.frameCtx.snapshot
-      for _ in index+1..<tx.frames.len:
-        snapshot.receipts.add FrameReceipt(status: FRAME_STATUS_SKIPPED)
-      break
-
     let
       terminatesBatch = openBatch.isSome and not hasBatchFlag
 
@@ -403,33 +372,10 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
       vmState.commitAtomicBatch(openBatch.value)
       openBatch = Opt.none(AtomicBatch)
 
-    if prefixCheckpoint.isNone and vmState.payer.isSome:
-      # The validation prefix ended with this frame: checkpoint
-      # the state a failing `ASSERT_MODE` frame restores to.
-      # `validateTxEip8141` bans approval scope on batch
-      # frames, so no batch is open.
-      doAssert openBatch.isNone
-      if vmState.balTrackerEnabled:
-        vmState.balTracker.beginCallFrame()
-      prefixCheckpoint = Opt.some(ValidationPrefixCheckpoint(
-        firstFrameIndex: index + 1,
-        stateSnapshot  : ledger.beginSavePoint(),
-        frameSnapshot  : vmState.copyFrameContext(),
-        refundCounter  : vmState.refundCounter,
-      ))
-
   if loopError.len > 0:
     if openBatch.isSome:
       vmState.rollbackOnError(openBatch.value)
-
-    if prefixCheckpoint.isSome:
-      vmState.rollbackOnError(prefixCheckpoint.value)
-
     return err(move loopError)
-
-  if prefixCheckpoint.isSome:
-    vmState.commitValidationPrefixCheckpoint(prefixCheckpoint.value)
-    prefixCheckpoint = Opt.none(ValidationPrefixCheckpoint)
 
   if vmState.payer.isNone:
     return err("no frame approved gas payment")
@@ -524,7 +470,6 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
   vmState.refundCounter = 0
 
   vmState.enableFrame()
-  vmState.frameCtx.txDiff = nil
 
   var
     totalFrameGas = 0.GasInt
