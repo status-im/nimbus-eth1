@@ -123,6 +123,15 @@ const
     "0x5a6300ff2f7d116014575b6127105a11600a57005b60205ffd")
   needsTxGasCap = hexToSeqByte(
     "0x5a6300ff2f7c116014575b6127105a11600a57005b60205ffd")
+  # From ethereum/execution-apis#1070: needs a gas limit of exactly 2^24,
+  # and sets and clears 13 storage slots, so its refund lowers the gas used
+  # below 2^24.
+  needsTxGasCapWithRefund = hexToSeqByte(
+    "0x5a6300ff283c1160895760016000555f60005560016001555f600155600160" &
+    "02555f60025560016003555f60035560016004555f60045560016005555f60" &
+    "055560016006555f60065560016007555f60075560016008555f6008556001" &
+    "6009555f6009556001600a555f600a556001600b555f600b556001600c555f" &
+    "600c555b6107d05a11607f57005b60205ffd")
 
 proc persistFixtureBlock(chainDB: CoreDbTxRef) =
   let header = getBlockHeader4514995()
@@ -1485,6 +1494,12 @@ proc rpcMain*() =
         check exc.code == 3
         check exc.msg == "execution reverted"
         check exc.data == JsonString("\"0x" & "00".repeat(32) & "\"")
+
+    test "eth_estimateGas is capped at the EIP-7825 gas limit with a refund":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsTxGasCapWithRefund))
+      check (await client.eth_estimateGas(ec)) == w3Qty(TX_MAX_GAS_LIMIT.uint64)
 
     test "eth_estimateGas of a transfer is unchanged":
       let ec = TransactionArgs(
