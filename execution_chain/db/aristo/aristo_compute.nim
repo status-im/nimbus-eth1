@@ -21,14 +21,18 @@ import
 
 export aristo_desc, chronicles, base_rlp, hashes_rlp, shared_types
 
+const CACHE_LINE_SIZE = when defined(macosx) and defined(arm64): 128 else: 64
+
 type
+  Progress = object
+    depth {.align: CACHE_LINE_SIZE.}: int
+    prefix: Atomic[uint64]
+
   WriteBatch* = object
     writer*: PutHdlRef
     count*: int
-    depth*: int
-    prefix*: uint64
-    tasksCompleted*: int
-    tasksTotal*: int
+    progress: Progress
+    tasks: ptr array[16, Progress]
 
   ConcurrentVertexBufQueue* = object
     queue: ConcurrentQueue[3, (RootedVertexID, VertexBuf)]
@@ -65,25 +69,34 @@ proc push(q: var ConcurrentVertexBufQueue, v: (RootedVertexID, VertexBuf)) =
   withLock(q.pushLock):
     q.queue.push(v)
 
-func progress(batch: WriteBatch, parallel: static bool): string =
-  when parallel:
-    # Return the number of completed sub tasks out of the total. The total is usually 16
-    # but may be less depending on how many sub-tries need to have hashkeys computed.
-    &"{batch.tasksCompleted}/{batch.tasksTotal}"
+template fraction(progress: var Progress): float =
+  float(progress.prefix.load(moRelaxed)) / float(uint64.high)
+
+proc progress(batch: var WriteBatch): string =
+  # Return an approximation on how much of the keyspace has been covered by
+  # looking at the path prefix that we're currently processing
+  var covered = 0.0
+  if not batch.tasks.isNil:
+    for task in batch.tasks[].mitems:
+      covered += task.fraction
+    covered /= float(batch.tasks[].len)
   else:
-    # Return an approximation on how much of the keyspace has been covered by
-    # looking at the path prefix that we're currently processing
-    &"{(float(batch.prefix) / float(uint64.high)) * 100:02.2f}%"
+    covered = batch.progress.fraction
+  &"{covered * 100:02.2f}%"
 
-func enter(batch: var WriteBatch, nibble: uint8) =
-  batch.depth += 1
-  if batch.depth <= 16:
-    batch.prefix += uint64(nibble) shl ((16 - batch.depth) * 4)
+proc enter(progress: ptr Progress, nibble: uint8) =
+  if progress.isNil:
+    return
+  progress.depth += 1
+  if progress.depth <= 16:
+    let
+      shift = (16 - progress.depth) * 4
+      upper = (progress.prefix.load(moRelaxed) shr shift shr 4) shl 4
+    progress.prefix.store((upper or uint64(nibble)) shl shift, moRelaxed)
 
-func leave(batch: var WriteBatch, nibble: uint8) =
-  if batch.depth <= 16:
-    batch.prefix -= uint64(nibble) shl ((16 - batch.depth) * 4)
-  batch.depth -= 1
+template leave(progress: ptr Progress) =
+  if not progress.isNil:
+    progress.depth -= 1
 
 proc flush(batch: var WriteBatch, db: AristoDbRef): Result[void, AristoError] =
   if batch.writer != nil:
@@ -91,26 +104,14 @@ proc flush(batch: var WriteBatch, db: AristoDbRef): Result[void, AristoError] =
     batch.writer = nil
   ok()
 
-template flushCheck(
-    batch: var WriteBatch, db: AristoDbRef, parallel: static bool
-): Result[void, AristoError] =
+template flushCheck(batch: var WriteBatch, db: AristoDbRef): Result[void, AristoError] =
   if batch.count mod batchSize == 0:
     ?batch.flush(db)
 
-    when parallel:
-      if batch.count mod (batchSize * 10) == 0:
-        info "Writing computeKey cache",
-          keys = batch.count, tasksCompleted = batch.progress(parallel)
-      else:
-        debug "Writing computeKey cache",
-          keys = batch.count, tasksCompleted = batch.progress(parallel)
+    if batch.count mod (batchSize * 10) == 0:
+      info "Writing computeKey cache", keys = batch.count, accounts = batch.progress()
     else:
-      if batch.count mod (batchSize * 10) == 0:
-        info "Writing computeKey cache",
-          keys = batch.count, accounts = batch.progress(parallel)
-      else:
-        debug "Writing computeKey cache",
-          keys = batch.count, accounts = batch.progress(parallel)
+      debug "Writing computeKey cache", keys = batch.count, accounts = batch.progress()
   ok()
 
 proc putVtx(
@@ -125,7 +126,7 @@ proc putVtx(
 
   db.putVtxFn(batch.writer, rvid, vtx, key)
   inc batch.count
-  ?batch.flushCheck(db, parallel = false)
+  ?batch.flushCheck(db)
 
   ok()
 
@@ -264,6 +265,7 @@ proc computeKeyImpl(
     txRef: AristoTxRef,
     rvid: RootedVertexID,
     batch: var WriteBatch,
+    progress: ptr Progress,
     vtx: VertexRef,
     level: int,
     skipLayers: static bool,
@@ -333,7 +335,7 @@ when compileOption("threads"):
 
     db.putVtxBlobFn(batch.writer, rvid, vtx)
     inc batch.count
-    ?batch.flushCheck(db, parallel = true)
+    ?batch.flushCheck(db)
 
     ok()
 
@@ -341,16 +343,21 @@ when compileOption("threads"):
       txRef: ptr AristoTxRef,
       rvid: RootedVertexID,
       batch: ptr WriteBatch,
+      progress: ptr Progress,
       vtx: ptr VertexRef,
       level: int,
       skipLayers: bool,
       keyBuf: ptr KeyWriteBuf,
       vtxBufQueue: ptr ConcurrentVertexBufQueue,
   ): Result[(HashKey, int), AristoError] =
+    defer:
+      if not progress.isNil:
+        progress.prefix.store(uint64.high, moRelaxed)
     if skipLayers:
       txRef[].computeKeyImpl(
         rvid,
         batch[],
+        progress,
         vtx[],
         level,
         skipLayers = true,
@@ -364,6 +371,7 @@ when compileOption("threads"):
       txRef[].computeKeyImpl(
         rvid,
         batch[],
+        progress,
         vtx[],
         level,
         skipLayers = false,
@@ -402,6 +410,7 @@ when compileOption("threads"):
         txRef.addr,
         (root, vtx.bVid(nibble)),
         batch.addr,
+        nil,
         keyvtxs[nibble][0][1].addr,
         keyvtxs[nibble][1],
         skipLayers,
@@ -425,6 +434,7 @@ proc computeKeyImpl(
     txRef: AristoTxRef,
     rvid: RootedVertexID,
     batch: var WriteBatch,
+    progress: ptr Progress,
     vtx: VertexRef,
     level: int,
     skipLayers: static bool,
@@ -456,6 +466,7 @@ proc computeKeyImpl(
                 ?txRef.computeKeyImpl(
                   (vtx.stoID.vid, vtx.stoID.vid),
                   batch,
+                  progress,
                   keyvtxl[0][1],
                   keyvtxl[1],
                   skipLayers = skipLayers,
@@ -497,8 +508,14 @@ proc computeKeyImpl(
           futs: array[16, Flowvar[Result[(HashKey, int), AristoError]]]
           keyBufs: array[16, KeyWriteBuf]
           vtxBufQueues: array[16, ConcurrentVertexBufQueue]
+          taskProgress: array[16, Progress]
+
+        for task in taskProgress.mitems:
+          task.prefix.store(uint64.high, moRelaxed)
+        batch.tasks = taskProgress.addr
 
         defer:
+          batch.tasks = nil
           for buf in keyBufs.mitems:
             buf.dispose()
 
@@ -531,6 +548,7 @@ proc computeKeyImpl(
               (keyvtx[0][0], keyvtx[1]) = ?txRef.computeKeyImpl(
                 (rvid.root, subvid),
                 batch,
+                progress,
                 keyvtx[0][1],
                 keyvtx[1],
                 skipLayers = skipLayers,
@@ -558,23 +576,24 @@ proc computeKeyImpl(
               level = keyvtxs[minIdx][1]
 
             vtxBufQueues[minIdx].init()
+            taskProgress[minIdx].prefix.store(0, moRelaxed)
             futs[minIdx] = txRef.db.taskpool.spawn computeKeyImplTask(
               txRef.addr,
               vid,
               batchPtr,
+              taskProgress[minIdx].addr,
               vtxPtr,
               level,
               skipLayers,
               keyBufs[minIdx].addr,
               vtxBufQueues[minIdx].addr,
             )
-            inc batch.tasksTotal
           else:
-            when not parallel:
-              batch.enter(n)
+            progress.enter(n)
             (keyvtxs[minIdx][0][0], keyvtxs[minIdx][1]) = ?txRef.computeKeyImpl(
               (rvid.root, vtx.bVid(uint8 minIdx)),
               batch,
+              progress,
               keyvtxs[minIdx][0][1],
               keyvtxs[minIdx][1],
               skipLayers,
@@ -584,8 +603,7 @@ proc computeKeyImpl(
               keyBuf,
               vtxBufQueue,
             )
-            when not parallel:
-              batch.leave(n)
+            progress.leave()
 
       when spawnTpTasks:
         var runningFutsIndexes: set[uint8] = {}
@@ -602,7 +620,6 @@ proc computeKeyImpl(
           for i in runningFutsIndexes:
             if futs[i].isReady():
               indexesToRemove.add(i)
-              inc batch.tasksCompleted
               progressed = true
               continue
 
@@ -707,26 +724,18 @@ proc computeKeyImpl(
       break
 
   let res = computeKeyImpl(
-    txRef, rvid, batch, keyvtx[1], level, skipLayers, spawnTpTasks, parallel,
-    snapshotFrame, nil, nil,
+    txRef, rvid, batch, batch.progress.addr, keyvtx[1], level, skipLayers,
+    spawnTpTasks, parallel, snapshotFrame, nil, nil,
   )
 
   if res.isOk:
     ?batch.flush(txRef.db)
 
     if batch.count > 0:
-      when parallel:
-        if batch.count >= batchSize * 10:
-          info "Wrote computeKey cache",
-            keys = batch.count, tasksCompleted = batch.progress(parallel)
-        else:
-          debug "Wrote computeKey cache",
-            keys = batch.count, tasksCompleted = batch.progress(parallel)
+      if batch.count >= batchSize * 10:
+        info "Wrote computeKey cache", keys = batch.count, accounts = "100.00%"
       else:
-        if batch.count >= batchSize * 10:
-          info "Wrote computeKey cache", keys = batch.count, accounts = "100.00%"
-        else:
-          debug "Wrote computeKey cache", keys = batch.count, accounts = "100.00%"
+        debug "Wrote computeKey cache", keys = batch.count, accounts = "100.00%"
 
   ok (?res)[0]
 
