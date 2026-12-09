@@ -245,7 +245,9 @@ proc resetSingleRun*(ctx: BeaconCtxRef): Result[void,ResetLingerError] =
 
   case ctx.pool.syncState:
   of idle:
-    discard                                         # reset to stand-by mode
+    # Immediately reset to  stand-by mode. So there is no need to wait
+    # for the start of the next idle cycle to see that flag.
+    ctx.pool.standByMode = BeaconServerMode.standBy
   of BeaconState.headers:
     ctx.subState.cancelRequest = true               # will reset to stand-by
     return err(DownloadCancelled)

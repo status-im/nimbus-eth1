@@ -80,24 +80,6 @@ proc getFirstPivotFromFinNumber(
           return Opt.some(value.number)
   Opt.none(BlockNumber)
 
-proc startDownloading(
-    ctx: SnapCtxRef;
-    pivotNum: Opt[BlockNumber];
-    info: static[string];
-      ): Opt[void] =
-  let
-    adb = ctx.pool.cacheDB
-    number = if pivotNum.isSome(): pivotNum.unsafeGet()
-             else: ?adb.lastHeaderNumber(info)      # => err() unless headers
-    accRng = ItemKeyRangeSet.init ItemKeyRangeMax
-  ?adb.putAccMissingIntv(number, accRng, info)      # new state
-  ctx.accUnproc.init ItemKeyRangeMax
-  ctx.pool.pivotNum = number                        # set pivot
-  if 0 < ctx.pool.pivotNum:
-    info info & ": Start downloading pivot state data",
-      pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum
-  ok()
-
 proc verifyAmsterdamOrLater(
     ctx: SnapCtxRef;
     info: static[string];
@@ -130,29 +112,44 @@ proc downloadInit*(
     ctx: SnapCtxRef;
     info: static[string];
       ): Opt[void] =
-  let firstPivot = ctx.getFirstPivotFromFinNumber(info)
+  ## Initialise download. If successful, the accounts register `ctx.accUnproc`
+  ## is marked `synced` and the `pivot` is non-zero.
+  ##
   if not ctx.accUnproc.synced():
-    ?ctx.verifyAmsterdamOrLater(info)
-
     # Update state number that can be advanced to
     ctx.pool.forwardNum = ctx.getLastBalNum()       # can forward to that state
 
     let adb = ctx.pool.cacheDB
     if ?adb.hasAccMissingIntv(info):                # have an account state?
       let accState = ?adb.getAccMissingIntv(info)
-      ctx.accUnproc.unprocessed = accState.ranges   # copy reference (!)
+      if accState.number == 0:                      # should not happen
+        ctx.accUnproc.clear()
+        return err()
+      ctx.accUnproc.unprocessed = accState.ranges   # copy persistent reference
       ctx.pool.pivotNum = accState.number           # set pivot
-      if 0 < ctx.pool.pivotNum:                     # ready ok?
-        info info & ": Continue downloading pivot state data",
-          pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
-          nAccRefetch=ctx.accRefresh.len
-    else:
-      ?ctx.startDownloading(firstPivot, info)
+      ctx.accUnproc.synced = true
+      info info & ": Continue downloading pivot state data",
+        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
+        nAccRefetch=ctx.accRefresh.len
+    else:                                           # no account state yet
+      let firstPivot = ctx.getFirstPivotFromFinNumber(info)
+      ?ctx.verifyAmsterdamOrLater(info)
 
-    ctx.accUnproc.synced = true
+      let number = if firstPivot.isSome(): firstPivot.unsafeGet()
+                   else: ?adb.lastHeaderNumber(info)  # => err() unless headers
+      if number == 0:
+        return err()
+      let accRng = ItemKeyRangeSet.init ItemKeyRangeMax
+      ?adb.putAccMissingIntv(number, accRng, info)  # new state
+      ctx.accUnproc.init ItemKeyRangeMax
+      ctx.accUnproc.synced = true
+      ctx.pool.pivotNum = number                    # set pivot
+      info info & ": Start downloading pivot state data",
+        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum
 
-  elif ctx.pool.pivotNum == 0:                      # delayed intialisation?
-    ?ctx.startDownloading(firstPivot, info)
+  elif ctx.pool.pivotNum == 0:                      # should not happen
+    ctx.accUnproc.clear()
+    return err()
 
   # Add marked account addresses. In case `startDownloading()` was called
   # there is nothing to do as the missing range is the full interval. But
