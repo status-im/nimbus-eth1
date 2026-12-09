@@ -400,17 +400,15 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
         c.vmState.balTracker.trackAddBalanceChange(beneficiary, localBalance)
       ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
 
-      if c.fork < FkBogota:
-        # EIP - 4758 Deactivate Self Destruct and change it into Send All
-        newContract = if c.fork >= FkAmsterdam:
-                        ledger.selfDestruct8246(c.msg.currentTarget)
-                      else:
-                        ledger.selfDestruct6780(c.msg.currentTarget)
-        if c.balTrackerEnabled and newContract:
-          c.vmState.balTracker.trackInTransactionSelfDestruct(c.msg.currentTarget)
+      newContract = if c.fork >= FkAmsterdam:
+                      ledger.selfDestruct8246(c.msg.currentTarget)
+                    else:
+                      ledger.selfDestruct6780(c.msg.currentTarget)
+      if c.balTrackerEnabled and newContract:
+        c.vmState.balTracker.trackInTransactionSelfDestruct(c.msg.currentTarget)
 
       if c.fork >= FkAmsterdam:
-        c.emitSelfDestructLog(beneficiary, localBalance)
+        c.emitSelfDestructLog(beneficiary, localBalance, newContract)
     else:
       # Transfer to beneficiary
       ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
