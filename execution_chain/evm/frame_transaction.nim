@@ -33,7 +33,6 @@ type
 
   FrameContext* = object
     signatureHash*   : Hash32
-    resolvedSigners* : seq[Address]
     standardGasLimit*: GasInt
     maxCost*         : UInt256
     snapshot*        : FrameSnapshotRef

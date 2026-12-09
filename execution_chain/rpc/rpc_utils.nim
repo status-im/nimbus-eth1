@@ -169,7 +169,6 @@ proc populateTransactionObject*(tx: Transaction,
 
   if tx.txType == TxEip8141:
     result.frames = Opt.some(tx.frames)
-    result.signatures = Opt.some(tx.signatures)
     result.nonceKeys = Opt.some(tx.nonceKeys)
 
 proc populateBlockObject*(blockHash: Hash32,

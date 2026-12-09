@@ -695,8 +695,7 @@ template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
           FrameDataLoad:  fixed GasVeryLow,
           FrameDataCopy:  memExpansion `prefix gasCopy`,
           FrameParam:     fixed GasBase,
-          SigParam:       fixed GasBase,
-          SigDataCopy:    memExpansion `prefix gasCopy`,
+          HasClaim:       fixed GasVeryLow,
 
           # e0s
           DupN:           fixed GasVeryLow,

@@ -18,7 +18,8 @@ import
   ../common/hardforks,
   ../evm/types,
   ../evm/internals,
-  ../core/[eip7702, eip8037]
+  ../core/[eip7702, eip8037],
+  ../constants
 
 export types
 
@@ -73,30 +74,10 @@ const
   TX_VALUE_COST = 6000
 
 const
-  SCHEME_ARBITRARY* = 0x0
-  SCHEME_SECP256K1* = 0x1
-  SCHEME_P256*      = 0x2
-
-const
-  FRAME_SIGNATURE_SCHEME_SECP256K1 = 2800
-  FRAME_SIGNATURE_SCHEME_P256      = 6700
-  FRAME_SIGNATURE_SCHEME_ARBITRARY = 100
-
-const
   TX_DATA_TOKEN_STANDARD = 4
   TX_FRAME_INTRINSIC = TX_BASE_COST_2780
   TX_PER_FRAME = 475
   TX_DATA_TOKEN_FLOOR = 16
-
-func signatureVerificationGas*(sig: FrameSignature): GasInt =
-  if sig.scheme == SCHEME_SECP256K1:
-    return FRAME_SIGNATURE_SCHEME_SECP256K1
-
-  if sig.scheme == SCHEME_P256:
-    return FRAME_SIGNATURE_SCHEME_P256
-
-  if sig.scheme == SCHEME_ARBITRARY:
-    return FRAME_SIGNATURE_SCHEME_ARBITRARY
 
 func countTokensInData(data: openArray[byte]): int =
   # Count the data tokens in arbitrary input bytes.
@@ -118,35 +99,26 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
     tokens = 0
     dataLength = 0
     valueTransferGas = 0.GasInt
-    signatureGas = 0.GasInt
 
   for frame in tx.frames:
-    tokens += countTokensInData(frame.data)
+    if frame.mode == PROOF_MODE:
+      let proofLength = frame.data.len - PROOF_CLAIM_LENGTH
+      tokens += countTokensInData(frame.data.toOpenArray(0, PROOF_CLAIM_LENGTH-1))
+      tokens += proofLength * 4
+    else:
+      tokens += countTokensInData(frame.data)
     dataLength += frame.data.len
     if frame.value.isZero.not and
        frame.target.isSome and
        frame.target.value != tx.sender:
       valueTransferGas += TX_VALUE_COST
 
-  for sig in tx.signatures:
-    signatureGas += signatureVerificationGas(sig)
-    tokens += countTokensInData(sig.signer)
-    tokens += countTokensInData(sig.msg)
-    dataLength += sig.signer.len
-    dataLength += sig.msg.len
-    let signatureLength = sig.signature.len
-    if sig.msg.len == 0:
-      tokens += signatureLength * TX_DATA_TOKEN_STANDARD
-    else:
-      tokens += countTokensInData(sig.signature)
-    dataLength += signatureLength
-
   # EIP-7976 floor tokens: all charged bytes count uniformly.
   let
     floorTokens = dataLength * TX_DATA_TOKEN_STANDARD
     baseExecutionGas = TX_FRAME_INTRINSIC +
       tx.frames.len.GasInt * TX_PER_FRAME +
-      signatureGas + valueTransferGas
+      valueTransferGas
 
   IntrinsicGas(
     execution: baseExecutionGas + tokens.GasInt * TX_DATA_TOKEN_STANDARD,

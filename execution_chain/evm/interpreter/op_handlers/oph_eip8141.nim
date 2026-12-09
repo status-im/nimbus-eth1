@@ -21,13 +21,15 @@ import
   ../op_codes,
   ./oph_defs
 
-from ../../../transaction/call_types import SCHEME_ARBITRARY
-
 from ../../../core/eip8141 import
   resolveFrameTarget,
+  attemptApproval,
+  provesClaim
+
+from ../../../constants import
   APPROVE_SCOPE_MASK,
   ATOMIC_BATCH_FLAG,
-  attemptApproval
+  PROOF_MODE
 
 proc approveOp(cpt: VmCpt): EvmResultVoid =
   ## 0xaa, Exits current EVM call frame successfully.
@@ -52,7 +54,7 @@ proc approveOp(cpt: VmCpt): EvmResultVoid =
   let
     frameIndex = vmState.getCurrentFrameIndex()
     frame = vmState.getFrame(frameIndex)
-    resolvedTarget = tx.resolveFrameTarget(frame)
+    resolvedTarget = tx[].resolveFrameTarget(frame[])
 
   # Only the frame's resolved target may approve.
   if cpt.msg.currentTarget != resolvedTarget:
@@ -124,6 +126,19 @@ func txParamOp(cpt: VmCpt): EvmResultVoid =
   cpt.stack.lsTop value
   ok()
 
+func readableFrameData(vmState: BaseVMState, frameIndex: int): EvmResult[ptr TransactionFrame] =
+  let currentFrame = vmState.getCurrentFrame()
+  if currentFrame.mode != PROOF_MODE:
+    return err(opErr(EvmInvalidParam))
+
+  if frameIndex >= vmState.getFramesLen:
+    return err(opErr(EvmInvalidParam))
+
+  let frame = vmState.getFrame(frameIndex)
+  if frame.mode == PROOF_MODE:
+    return err(opErr(EvmInvalidParam))
+  ok(frame)
+
 func frameDataLoadOp(cpt: VmCpt): EvmResultVoid =
   ## 0xb1, Loads one 32-byte word of data from frame input.
   ? cpt.stack.lsCheck(2)
@@ -133,12 +148,7 @@ func frameDataLoadOp(cpt: VmCpt): EvmResultVoid =
     vmState = cpt.vmState
   cpt.stack.lsShrink(1)
 
-  if frameIndex >= vmState.getFramesLen:
-    return err(opErr(EvmInvalidParam))
-
-  let
-    frame = vmState.getFrame(frameIndex)
-
+  let frame = ? vmState.readableFrameData(frameIndex)
   if start >= frame.data.len:
     cpt.stack.lsTop 0
     return ok()
@@ -162,18 +172,14 @@ proc frameDataCopyOp(cpt: VmCpt): EvmResultVoid =
     dataPos    = cpt.stack.lsPeekMemRef(^2)
     len        = cpt.stack.lsPeekMemRef(^3)
     frameIndex = cpt.stack.lsPeekMemRef(^4)
+    vmState    = cpt.vmState
   cpt.stack.lsShrink(4)
 
   ? cpt.opcodeGasCost(FrameDataCopy,
     cpt.gasCosts[FrameDataCopy].m_handler(cpt.memory.len, memPos, len),
     reason = "FrameDataCopy fee")
 
-  let vmState = cpt.vmState
-  if frameIndex >= vmState.getFramesLen:
-    return err(opErr(EvmInvalidParam))
-
-  let frame = vmState.getFrame(frameIndex)
-
+  let frame = ? vmState.readableFrameData(frameIndex)
   cpt.memory.writePadded(frame.data, memPos, dataPos, len)
   ok()
 
@@ -208,7 +214,7 @@ func frameParamOp(cpt: VmCpt): EvmResultVoid =
   case param
   of FRAMEPARAM_RESOLVED_TARGET:
     let tx = vmState.getTransaction()
-    value.initFromBytesBE tx.resolveFrameTarget(frame).data
+    value.initFromBytesBE tx[].resolveFrameTarget(frame[]).data
   of FRAMEPARAM_EXECUTION_GAS_LIMIT:
     value = frame.gasLimit.u256
   of FRAMEPARAM_MODE:
@@ -246,73 +252,28 @@ func frameParamOp(cpt: VmCpt): EvmResultVoid =
   cpt.stack.lsTop value
   ok()
 
-const
-  SIGPARAM_RESOLVED_SIGNER = 0x00
-  SIGPARAM_SCHEME = 0x01
-  SIGPARAM_MSG = 0x02
-  SIGPARAM_SIGNATURE_LENGTH = 0x03
-
-func sigParamOp(cpt: VmCpt): EvmResultVoid =
-  ## 0xb4, Gives access to signature-scoped metadata.
-  ? cpt.stack.lsCheck(2)
+func hasClaimOp(cpt: VmCpt): EvmResultVoid =
+  ## 0xb4, Tests whether the transaction proves a claim.
+  ? cpt.stack.lsCheck(3)
   let
-    sigIndex = cpt.stack.lsPeekMemRef(^1)
-    param = cpt.stack.lsPeekMemRef(^2)
+    verifier = cpt.stack.lsPeekBytes32(^1)
+    key = cpt.stack.lsPeekBytes32(^2)
+    msg = cpt.stack.lsPeekBytes32(^3)
+    vmState = cpt.vmState
   cpt.stack.lsShrink(1)
 
-  let vmState = cpt.vmState
-  if sigIndex >= vmState.getSignaturesLen:
-    return err(opErr(EvmInvalidParam))
+  let proven = provesClaim(
+    vmState.getTransaction()[],
+    vmState.signatureHash,
+    verifier,
+    key,
+    msg
+  )
 
-  let sig = vmState.getSignature(sigIndex)
-  var value {.noinit.}: UInt256
-  case param
-  of SIGPARAM_RESOLVED_SIGNER:
-    if sig.scheme == SCHEME_ARBITRARY:
-      # To simplify implementation, check for the scheme instead
-      # of using Opt[Address] for resolvedSigner
-      return err(opErr(EvmInvalidParam))
-    value.initFromBytesBE(vmState.getResolvedSigner(sigIndex).data)
-  of SIGPARAM_SCHEME:
-    value = sig.scheme.u256
-  of SIGPARAM_MSG:
-    if sig.msg.len == 0:
-      value = 0.u256
-    else:
-      value.initFromBytesBE(sig.msg)
-  of SIGPARAM_SIGNATURE_LENGTH:
-    if sig.scheme != SCHEME_ARBITRARY:
-      return err(opErr(EvmInvalidParam))
-    value = sig.signature.len.u256
+  if proven:
+    cpt.stack.lsTop 1.u256
   else:
-    return err(opErr(EvmInvalidParam))
-
-  cpt.stack.lsTop value
-  ok()
-
-proc sigDataCopyOp(cpt: VmCpt): EvmResultVoid =
-  ## 0xb5, Copies a signature’s raw signature bytes into the contract’s memory.
-  ? cpt.stack.lsCheck(4)
-  let
-    memPos   = cpt.stack.lsPeekMemRef(^1)
-    dataPos  = cpt.stack.lsPeekMemRef(^2)
-    len      = cpt.stack.lsPeekMemRef(^3)
-    sigIndex = cpt.stack.lsPeekMemRef(^4)
-  cpt.stack.lsShrink(4)
-
-  ? cpt.opcodeGasCost(SigDataCopy,
-    cpt.gasCosts[SigDataCopy].m_handler(cpt.memory.len, memPos, len),
-    reason = "SigDataCopy fee")
-
-  let vmState = cpt.vmState
-  if sigIndex >= vmState.getSignaturesLen:
-    return err(opErr(EvmInvalidParam))
-
-  let sig = vmState.getSignature(sigIndex)
-  if sig.scheme != SCHEME_ARBITRARY:
-    return err(opErr(EvmInvalidParam))
-
-  cpt.memory.writePadded(sig.signature, memPos, dataPos, len)
+    cpt.stack.lsTop 0.u256
   ok()
 
 const
@@ -352,15 +313,8 @@ const
      exec: frameParamOp),
 
 
-    (opCode: SigParam,      ## 0xb4, Gives access to signature-scoped metadata.
+    (opCode: HasClaim,      ## 0xb4, Tests whether the transaction proves a claim.
      forks: VmOpBogotaAndLater,
-     name: "SigParam",
-     info: "Gives access to signature-scoped metadata",
-     exec: sigParamOp),
-
-
-    (opCode: SigDataCopy,   ## 0xb5, Copies a signature’s raw signature bytes into the contract’s memory.
-     forks: VmOpBogotaAndLater,
-     name: "SigDataCopy",
-     info: "Copies a signature’s raw signature bytes into the contract’s memory",
-     exec: sigDataCopyOp)]
+     name: "HasClaim",
+     info: "Tests whether the transaction proves a claim",
+     exec: hasClaimOp)]

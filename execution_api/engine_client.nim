@@ -364,7 +364,6 @@ proc toTransaction(tx: TransactionObject): Transaction =
     authorizationList: authList(tx.authorizationList),
     sender          : tx.`from`,
     frames          : tx.frames.get(@[]),
-    signatures      : tx.signatures.get(@[]),
     nonceKeys       : tx.nonceKeys.get(@[]),
   )
 
@@ -419,7 +418,6 @@ type
     versionedHashes*: Opt[seq[VersionedHash]]
     authorizationList*: Opt[seq[Authorization]]
     frames*: seq[TransactionFrame]
-    signatures*: seq[FrameSignature]
     nonceKeys*: seq[UInt256]
 
 proc toRPCReceipt(rec: ReceiptObject): RPCReceipt =
@@ -473,7 +471,6 @@ proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
       Opt.none(seq[VersionedHash]),
     authorizationList: tx.authorizationList,
     frames: tx.frames.get(@[]),
-    signatures: tx.signatures.get(@[]),
     nonceKeys: tx.nonceKeys.get(@[]),
   )
 

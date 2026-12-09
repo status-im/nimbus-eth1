@@ -19,6 +19,7 @@ import
   ../../../constants,
   ../../../common/evmforks,
   ../../../core/[eip7702, eip8037],
+  ../../protocol_verifiers,
   ../../computation,
   ../../precompiles,
   ../../evm_errors,
@@ -113,6 +114,10 @@ proc gasCallDelegate(c: Computation, codeAddress: Address, flags: set[MsgFlags])
       # precompile doesn't exist in the state trie and can never be a 7702
       # delegation, so resolving the delegation target is a no-op.
       if MsgFlags.Precompile in flags:
+        c.msg.delegateTo = codeAddress
+        return 0.GasInt
+
+      if c.fork >= FkBogota and codeAddress in PROTOCOL_VERIFIERS:
         c.msg.delegateTo = codeAddress
         return 0.GasInt
 
@@ -500,6 +505,10 @@ proc staticCallOp(cpt: VmCpt): EvmResultVoid =
   ## 0xfa, Static message-call into an account.
   var p: LocalParams
   ?cpt.staticCallParams(p)
+
+  if not isPrecompile(cpt.vmState.fork, p.currentTarget) and cpt.isPureContext:
+    return err(opErr(InvalidInpureContext))
+
   let
     params1 = GasParamsCall1(
       kind:            StaticCall,

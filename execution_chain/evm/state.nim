@@ -351,15 +351,6 @@ func copyFrameContext*(vmState: BaseVMState): FrameSnapshotRef =
 func restoreFrameContext*(vmState: BaseVMState, snapshot: FrameSnapshotRef) =
   vmState.frameCtx.snapshot = snapshot
 
-template getSignaturesLen*(vmState: BaseVMState): int =
-  if vmState.txCtx.tx.isNil:
-    0
-  else:
-    vmState.txCtx.tx.signatures.len
-
-template getSignature*(vmState: BaseVMState, index: int): ptr FrameSignature =
-  vmState.txCtx.tx.signatures[index].addr
-
 template getFramesLen*(vmState: BaseVMState): int =
   if vmState.txCtx.tx.isNil:
     0
@@ -368,9 +359,6 @@ template getFramesLen*(vmState: BaseVMState): int =
 
 template getFrame*(vmState: BaseVMState, index: int): ptr TransactionFrame =
   vmState.txCtx.tx.frames[index].addr
-
-template getResolvedSigner*(vmState: BaseVMState, sigIndex: int): Address =
-  vmState.frameCtx.resolvedSigners[sigIndex]
 
 template getFrameStatus*(vmState: BaseVMState, frameIndex: int): uint8 =
   vmState.frameCtx.snapshot.receipts[frameIndex].status
@@ -384,11 +372,17 @@ template getFrameStateGasUsed*(vmState: BaseVMState, frameIndex: int): GasInt =
 template getCurrentFrameIndex*(vmState: BaseVMState): int =
   vmState.frameCtx.snapshot.currentFrameIndex
 
+template getCurrentFrame*(vmState: BaseVMState): ptr TransactionFrame =
+  vmState.txCtx.tx.frames[vmState.frameCtx.snapshot.currentFrameIndex].addr
+  
 template getMaxCost*(vmState: BaseVMState): UInt256 =
   vmState.frameCtx.maxCost
 
 template getTransaction*(vmState: BaseVMState): ptr Transaction =
   vmState.txCtx.tx
+
+template signatureHash*(vmState: BaseVMState): Hash32 =
+  vmState.frameCtx.signatureHash
 
 template senderApproved*(vmState: BaseVMState): bool =
   vmState.frameCtx.snapshot.senderApproved

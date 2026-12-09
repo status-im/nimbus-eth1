@@ -11,6 +11,7 @@
 
 import
   ../evm/[types, state, computation, interpreter_dispatch, code_stream],
+  ../evm/protocol_verifiers,
   ../db/ledger,
   ../core/[eip8037, eip7702]
 
@@ -44,6 +45,9 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       # EIP-8282 dictates that the code must be present, or else block is invalid
       if code.len <= 0:
         return err("No code found for builder deposit or exit requests contract")
+
+    if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
+      return ok(code)
 
     msg.delegateTo = parseDelegationAddress(code).valueOr:
       return ok(code)

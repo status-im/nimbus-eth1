@@ -27,7 +27,7 @@ func sender*(args: TransactionArgs): Address =
   args.source.get(ZeroAddr)
 
 func txType(n: TransactionArgs): TxType =
-  if n.frames.isSome or n.signatures.isSome:
+  if n.frames.isSome:
     return TxEip8141
   if n.authorizationList.isSome:
     return TxEip7702
@@ -54,8 +54,8 @@ proc toTransaction*(vmState: BaseVMState,
   if args.authorizationList.isSome and vmState.fork < FkPrague:
     return err("authorizationList field before Prague")
 
-  if (args.frames.isSome or args.signatures.isSome) and vmState.fork < FkBogota:
-    return err("frames or signatures field before Bogota")
+  if (args.frames.isSome) and vmState.fork < FkBogota:
+    return err("frames field before Bogota")
 
   # Reject invalid combinations of pre- and post-1559 fee styles
   if args.gasPrice.isSome and
@@ -120,7 +120,6 @@ proc toTransaction*(vmState: BaseVMState,
     authorizationList:    args.authorizationList.get(@[]),
     sender:               args.sender,
     frames:               args.frames.get(@[]),
-    signatures:           args.signatures.get(@[]),
     nonceKeys:            args.nonceKeys.get(@[]),
   ))
 

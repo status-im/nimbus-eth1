@@ -19,7 +19,7 @@ import
   ./evm_errors,
   ./code_bytes,
   ./eip7708,
-  ../core/eip8037,
+  ../core/[eip8037],
   ../common/[evmforks],
   ../utils/[utils, mergeutils],
   ../common/common,
@@ -165,6 +165,12 @@ func setCode*(c: Computation, code = CodeBytesRef(nil)) =
     c.code = CodeStream.init(code)
     c.memory = EvmMemory.init()
     c.stack = EvmStack.init()
+
+func isPureContext*(c: Computation): bool =
+  if not c.vmState.frameEnabled:
+    return false
+  let frame = c.vmState.getFrame(c.vmState.getCurrentFrameIndex)
+  frame.mode == PROOF_MODE
 
 func newComputation*(vmState: BaseVMState,
                      keepStack: bool,

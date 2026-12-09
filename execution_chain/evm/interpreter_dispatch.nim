@@ -15,8 +15,9 @@ import
   stew/[byteutils, ptrops],
   ../constants,
   ../db/ledger,
-  ./interpreter/[op_dispatcher],
-  ./[code_stream, computation, evm_errors, message, precompiles, state, types]
+  ./interpreter/[op_dispatcher, op_codes],
+  ./[code_stream, computation, evm_errors, message, precompiles, state, types],
+  ./protocol_verifiers
 
 # ------------------------------------------------------------------------------
 # Private functions
@@ -49,6 +50,10 @@ proc runVM(
       c.code.pc = pc + 1
     when tracingEnabled:
       c.instr = op
+
+    when fork >= FkBogota:
+      if not PURE_CONTEXT_ADMITTED_OPS[op] and c.isPureContext:
+        return err(opErr(InvalidInpureContext))
 
     dispatchInstr(fork, tracingEnabled, op, c)
 
@@ -199,7 +204,10 @@ proc executeOpcodes*(c: Computation) =
   block blockOne:
     let cont = c.continuation
     if cont.isNil:
-      if MsgFlags.Precompile in c.msg.flags:
+      if fork >= FkBogota and c.msg.codeAddress in PROTOCOL_VERIFIERS:
+        handleEvmError(evmErr(CallToProtocolVerifier))
+        break blockOne
+      elif MsgFlags.Precompile in c.msg.flags:
         let precompile = c.fork.getPrecompile(c.msg.codeAddress)
         c.execPrecompile(precompile[])
         break blockOne

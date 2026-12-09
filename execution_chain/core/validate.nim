@@ -324,7 +324,7 @@ func validateTxBasic*(
 
   if tx.txType == TxEip8141:
     if tx.nonceKeys.len != 0:
-      return err("invalid tx: nonceKeys should have zero length")
+      return err("invalid tx: nonce keys must be empty")
     return validateTxEip8141(tx, intrinsic)
 
   # The total must be the larger of the two

@@ -1833,7 +1833,6 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
       maxFeePerGas: 10.gwei.u256,
       maxPriorityFeePerGas: 1.gwei.u256,
       sender: payer,
-      signatures: @[FrameSignature(scheme: SCHEME_SECP256K1)],
       frames: @[TransactionFrame(
         mode: VERIFY_MODE,
         flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,

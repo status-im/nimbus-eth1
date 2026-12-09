@@ -51,7 +51,7 @@ template defaultZero(res, n: untyped, i: int) =
     res = default(typeof(res))
 
 func txType(n: Txo): TxType =
-  if n.frames.isSome or n.signatures.isSome:
+  if n.frames.isSome:
     return TxEip8141
   if n.authorizationList.isSome:
     return TxEip7702
@@ -113,7 +113,6 @@ func parseTx*(n: Txo, index: Index): Result[Transaction, string] =
 
   if tx.txType == TxEip8141:
     defaultZero(tx.sender, n.sender)
-    defaultZero(tx.signatures, n.signatures)
     defaultZero(tx.frames, n.frames)
     defaultZero(tx.nonceKeys, n.nonceKeys)
     ok(tx)

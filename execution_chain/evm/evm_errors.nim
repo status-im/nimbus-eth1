@@ -39,6 +39,8 @@ type
     OutOfBounds
     InitCodeSizeExceeded
     EvmInvalidParam
+    InvalidInpureContext
+    CallToProtocolVerifier
 
   EvmErrorObj* = object
     code*: EvmErrorCode

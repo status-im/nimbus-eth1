@@ -186,10 +186,9 @@ type
     FrameDataLoad =  0xb1, ## Loads one 32-byte word of data from frame input.
     FrameDataCopy =  0xb2, ## Copies data frame input into the contract’s memory.
     FrameParam =     0xb3, ## Gives access to frame-scoped information.
-    SigParam =       0xb4, ## Gives access to signature-scoped metadata.
-    SigDataCopy =    0xb5, ## Copies a signature’s raw signature bytes into the contract’s memory.
+    HasClaim =       0xb4, ## Tests whether the transaction proves a claim.
 
-    Nop0xB6,
+    Nop0xB5, Nop0xB6,
     Nop0xB7, Nop0xB8, Nop0xB9, Nop0xBA, Nop0xBB, Nop0xBC,
     Nop0xBD, Nop0xBE, Nop0xBF, Nop0xC0, Nop0xC1, Nop0xC2,
     Nop0xC3, Nop0xC4, Nop0xC5, Nop0xC6, Nop0xC7, Nop0xC8,
@@ -233,6 +232,44 @@ type
 const
   # EIP-4399 new opcode
   PrevRandao* = Difficulty
+
+func instructionsFrom(v: var array[Op, bool], first: Op, last: Op) {.compileTime.} =
+  for op in first..last:
+    v[op] = true
+
+func fillOps(): array[Op, bool] {.compileTime.} =
+  var list: array[Op, bool]
+  # Arithmetic, comparison, bitwise logic, and hashing.
+  list.instructionsFrom(Stop, SignExtend)
+  list.instructionsFrom(Lt, Clz)
+  list[Sha3] = true
+  # The verifier's input, its own code, and return data.
+  list.instructionsFrom(CallValue, CodeCopy)
+  list[ReturnDataSize] = true
+  list[ReturnDataCopy] = true
+  # Stack, memory, and control flow.
+  list.instructionsFrom(Pop, Mstore8)
+  list.instructionsFrom(Jump, JumpDest)
+  list[Mcopy] = true
+  list.instructionsFrom(Push0, Swap16)
+  list[DupN] = true
+  list[SwapN] = true
+  list[Exchange] = true
+  list[Return] = true
+  list[Revert] = true
+  # Calls, to an active precompile only.
+  list[StaticCall] = true
+  # State writes, which halt as in any static call.
+  list[Sstore] = true
+  list[Tstore] = true
+  list.instructionsFrom(Log0, Log4)
+  list[Create] = true
+  list[Create2] = true
+  list[SelfDestruct] = true
+  list
+
+const
+  PURE_CONTEXT_ADMITTED_OPS* = fillOps()
 
 # ------------------------------------------------------------------------------
 # Verify that Op is contiguous and sym names follow some standards

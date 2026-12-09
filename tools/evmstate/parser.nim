@@ -60,7 +60,6 @@ type
     authorizationList*   : Opt[seq[Authorization]]
     secretKey*           : Opt[PrivateKey]
     sender*              : Opt[Address]
-    signatures*          : Opt[seq[FrameSignature]]
     frames*              : Opt[seq[TransactionFrame]]
     nonceKeys*           : Opt[seq[UInt256]]
 

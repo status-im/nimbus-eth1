@@ -13,6 +13,7 @@ import
   ./state,
   ./code_bytes,
   ./precompiles,
+  ./protocol_verifiers,
   ../common/evmforks,
   ../utils/utils,
   ../db/ledger,
@@ -45,6 +46,9 @@ proc getRecipientCode*(vmState: BaseVMState, msg: Message): CodeBytesRef =
   # `codeAddress` is BAL tracked in `initialAccessListEIP2929`
   let code = vmState.readOnlyLedger.getCode(msg.codeAddress)
   if vmState.fork < FkPrague:
+    return code
+
+  if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
     return code
 
   msg.delegateTo = parseDelegationAddress(code).valueOr:
