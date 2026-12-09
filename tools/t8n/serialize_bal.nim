@@ -63,8 +63,6 @@ func `@@`(x: CodeChange): JsonNode =
     "blockAccessIndex": @@(x.blockAccessIndex),
     "newCode": @@(x.newCode),
   }
-  if x.newCodeHash.isSome:
-    result["newCodeHash"] = @@(x.newCodeHash.value)
 
 func `@@`(x: StorageChange): JsonNode =
   result = %{

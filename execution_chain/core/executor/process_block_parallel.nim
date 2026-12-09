@@ -73,7 +73,6 @@ type
     parent: Header
     blockCtx: BlockContext
     balPtr: ptr BlockAccessList
-    codesPtr: ptr CodeLookup
     sharedBuilder: ptr BlockAccessListBuilder
     blooms: ptr UncheckedArray[Bloom]
     cancelled: Atomic[bool]
@@ -473,7 +472,7 @@ proc processTxTask(
   let ledger = LedgerRef()
   ledger.borrowTxFrame(ctx[].txFrame)
   ledger.balOverlay =
-    Opt.some(BlockAccessListOverlay.init(ctx[].balPtr, ctx[].codesPtr, e[].txIndex + 1))
+    Opt.some(BlockAccessListOverlay.init(ctx[].balPtr, e[].txIndex + 1))
   discard ledger.beginSavePoint()
 
   # Create the vmState without triggering a ref count increment on the common object
@@ -539,10 +538,6 @@ proc processTransactionsParallel*(
 
   let n = transactions.len()
 
-  # Build the code lookup table for code adopted from BAL.
-  # Code in the pre state no need to go into this table.
-  let codeLookup = CodeLookup.init(balRef[])
-
   var
     ctx: BalParallelTxCtx
     entries = newSeq[BalParallelTxEntry](n)
@@ -553,7 +548,6 @@ proc processTransactionsParallel*(
   ctx.parent = vmState.parent
   ctx.blockCtx = vmState.blockCtx
   ctx.balPtr = balRef[].addr
-  ctx.codesPtr = codeLookup.addr
   ctx.sharedBuilder = if vmState.balTrackerEnabled: vmState.balTracker.builder else: nil
   if not skipReceipts and n > 0:
     doAssert vmState.receiptBlooms.len == n
@@ -577,7 +571,7 @@ proc processTransactionsParallel*(
       entries[i].error.dispose()
       entries[i].frameReceipts.dispose()
 
-  vmState.ledger.applyBlockAccessList(balRef[], codeLookup, n)
+  vmState.ledger.applyBlockAccessList(balRef[], n)
 
   let depositContractAddress = vmState.com.depositContractAddress
 

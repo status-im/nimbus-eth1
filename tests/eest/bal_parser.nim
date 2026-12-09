@@ -20,12 +20,6 @@ export
 template required(T: type, nField: string): auto =
   fromJson(T, n[nField])
 
-template optional(T: type, nField: string): auto =
-  if n.hasKey(nField):
-    Opt.some(fromJson(T, n[nField]))
-  else:
-    Opt.none(T)
-
 template fromJson(T: type Address, n: JsonNode): Address =
   Address.fromHex(n.getStr)
 
@@ -63,8 +57,7 @@ proc fromJson(T: type BalanceChange, n: JsonNode): BalanceChange =
 proc fromJson(T: type CodeChange, n: JsonNode): CodeChange =
   (
     required(BlockAccessIndex, "blockAccessIndex"),
-    required(Bytes, "newCode"),
-    optional(Hash32, "newCodeHash")
+    required(Bytes, "newCode")
   )
 
 proc fromJson(T: type StorageChange, n: JsonNode): StorageChange =
