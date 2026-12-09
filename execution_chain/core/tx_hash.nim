@@ -13,7 +13,8 @@ import
   eth/rlp/hash_writer,
   eth/rlp/length_writer,
   eth/rlp/writer,
-  eth/common/[transactions_rlp, hashes]
+  eth/common/[transactions_rlp, hashes],
+  ./pooled_txs
 
 proc computeTxHash*(tx: Transaction): Hash32 =
   mixin append
@@ -22,3 +23,6 @@ proc computeTxHash*(tx: Transaction): Hash32 =
     var writer = initHashWriter(tracker)
     writer.append(tx)
     return writer.finish()
+
+proc computeTxHash*(tx: PooledTransaction): Hash32 =
+  computeTxHash(tx.tx)
