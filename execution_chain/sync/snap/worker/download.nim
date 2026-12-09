@@ -139,8 +139,9 @@ proc downloadInit*(
                    else: ?adb.lastHeaderNumber(info)  # => err() unless headers
       if number == 0:
         return err()
-      let accRng = ItemKeyRangeSet.init ItemKeyRangeMax
-      ?adb.putAccMissingIntv(number, accRng, info)  # new state
+      var accRng = ItemKeyRangeSet.init ItemKeyRangeMax
+      ?adb.putAccMissingIntv(number, 0u, accRng, info)  # new state
+      accRng = ItemKeyRangeSet(nil)                 # clear memory
       ctx.accUnproc.init ItemKeyRangeMax
       ctx.accUnproc.synced = true
       ctx.pool.pivotNum = number                    # set pivot
