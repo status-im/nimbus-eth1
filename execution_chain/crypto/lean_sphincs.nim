@@ -229,15 +229,23 @@ func withTreeIndex(a: Adrs, j: uint32): Adrs =
 # - It fits one block of Keccak-256's 136-byte rate.
 # - So it fills the state's lanes directly, pads, and permutes once.
 # - Its fields start on lane boundaries. Lanes are little-endian.
-# - Pairs go through `keccakFx2`: on Apple silicon, both at once.
+#
+# Independent hashes go in groups of up to four, through `keccakFx4`:
+# - x86-64 with AVX2: all four at once
+# - Apple silicon: two pairs, each at once
 #
 # Longer inputs use nim-eth's Keccak-256 context.
 
-const Rate = 136 # Keccak-256's rate, in bytes
+const
+  Rate = 136 # Keccak-256's rate, in bytes
+  Width = 4 # the most hashes in a group: `keccakFx4`'s states
+  Prefix = N + AdrsLen # PK.seed | ADRS, which every tweakable hash starts with
 
-template inputLen(mLen: int): int =
-  ## Bytes of PK.seed | ADRS | M
-  N + AdrsLen + mLen
+  # Input lengths, by what follows the prefix
+  FLen = Prefix + N # F: one digest
+  HLen = Prefix + 2 * N # H: two digests
+  PrfLen = Prefix + LeanSphincsSecretKeySize # PRF: SK.seed
+  EncLen = Prefix + N + CounterLen # Enc: a digest and a counter
 
 func absorb(s: var State, lane: int, data: openArray[byte]) =
   ## XOR `data`, whole 8-byte lanes, into the state from lane `lane`
@@ -246,11 +254,12 @@ func absorb(s: var State, lane: int, data: openArray[byte]) =
     copyMem(w.addr, data[8 * i].addr, 8)
     s[lane + i] = s[lane + i] xor w
 
-func seeded(pkSeed: Digest, adrs: Adrs): State =
-  ## A state holding PK.seed | ADRS
+func seeded(pkSeed: Digest, adrs: Adrs, m: openArray[byte]): State =
+  ## A state holding PK.seed | ADRS | M
   var s: State
   s.absorb(0, pkSeed)
   s.absorb(2, adrs.raw)
+  s.absorb(6, m)
 
   s
 
@@ -280,23 +289,36 @@ func hashOne(s: var State, len: static int, secret: static bool): Digest =
 
   digest
 
-func hashTwo(
-    sA, sB: var State, len: static int, dA, dB: var Digest, secret: static bool
-) =
-  ## `hashOne` of two states, permuted together.
-  ## `dA` and `dB` are written last: they may be the hashed values.
+func permute(states: var array[Width, State], count: int) =
+  ## `keccakF` of `states[0 ..< count]`, in one call.
+  ## Three states pass the last one twice: `keccakFx4` permutes it once.
+  case count
+  of 1:
+    keccakF(states[0])
+  of 2:
+    keccakFx2(states[0], states[1])
+  else:
+    keccakFx4(states[0], states[1], states[2], states[count - 1])
+
+func hashGroup(
+    states: var array[Width, State], count: int, len: static int, secret: static bool
+): array[Width, Digest] =
+  ## `hashOne` of `states[0 ..< count]`, permuted together.
+  ## Digest i is state i's; the others are undefined.
   static:
     doAssert len < Rate
 
-  sA.pad(len)
-  sB.pad(len)
-  keccakFx2(sA, sB)
-  dA = sA.squeeze()
-  dB = sB.squeeze()
+  for i in 0 ..< count:
+    states[i].pad(len)
+  states.permute(count)
 
-  when secret:
-    sA.wipe()
-    sB.wipe()
+  var digests {.noinit.}: array[Width, Digest]
+  for i in 0 ..< count:
+    digests[i] = states[i].squeeze()
+    when secret:
+      states[i].wipe()
+
+  digests
 
 # Tweakable hashes (FIPS 205 §11.2)
 # ------------------------------------------------------------
@@ -307,67 +329,25 @@ func hashTwo(
 # - PRF, SK.seed: a chain's or a FORS leaf's secret
 # - T_l, many digests: a one-time key's chain ends, or the FORS roots
 #
+# F, H and PRF fill one state, which `seeded` or `hInput` builds.
+# Groups of them go through `hashGroup`.
+#
 # `secret: true` wipes the Keccak state after hashing.
 # Verification hashes only public values: it skips the wipe.
 
-func hashF(pkSeed: Digest, adrs: Adrs, m: Digest, secret: static bool): Digest =
-  var s = seeded(pkSeed, adrs)
-  s.absorb(6, m)
-  s.hashOne(inputLen(N), secret)
-
-func hashFx2(
-    pkSeed: Digest,
-    adrsA, adrsB: Adrs,
-    mA, mB: Digest,
-    dA, dB: var Digest,
-    secret: static bool,
-) =
-  ## `hashF` twice. `dA` and `dB` may be `mA` and `mB`.
-  var
-    sA = seeded(pkSeed, adrsA)
-    sB = seeded(pkSeed, adrsB)
-  sA.absorb(6, mA)
-  sB.absorb(6, mB)
-
-  hashTwo(sA, sB, inputLen(N), dA, dB, secret)
+func hInput(pkSeed: Digest, adrs: Adrs, left, right: Digest): State =
+  ## H's input: PK.seed | ADRS | left | right
+  var s = seeded(pkSeed, adrs, left)
+  s.absorb(8, right)
+  s
 
 func hashH(pkSeed: Digest, adrs: Adrs, left, right: Digest): Digest =
-  var s = seeded(pkSeed, adrs)
-  s.absorb(6, left)
-  s.absorb(8, right)
-  s.hashOne(inputLen(2 * N), secret = false)
-
-func hashHx2(
-    pkSeed: Digest,
-    adrsA, adrsB: Adrs,
-    leftA, rightA, leftB, rightB: Digest,
-    dA, dB: var Digest,
-) =
-  ## `hashH` twice
-  var
-    sA = seeded(pkSeed, adrsA)
-    sB = seeded(pkSeed, adrsB)
-  sA.absorb(6, leftA)
-  sA.absorb(8, rightA)
-  sB.absorb(6, leftB)
-  sB.absorb(8, rightB)
-
-  hashTwo(sA, sB, inputLen(2 * N), dA, dB, secret = false)
+  var s = hInput(pkSeed, adrs, left, right)
+  s.hashOne(HLen, secret = false)
 
 func prf(pkSeed: Digest, adrs: Adrs, skSeed: Seed): Digest =
-  var s = seeded(pkSeed, adrs)
-  s.absorb(6, skSeed)
-  s.hashOne(inputLen(skSeed.len), secret = true)
-
-func prfX2(pkSeed: Digest, adrsA, adrsB: Adrs, skSeed: Seed, dA, dB: var Digest) =
-  ## `prf` at two addresses
-  var
-    sA = seeded(pkSeed, adrsA)
-    sB = seeded(pkSeed, adrsB)
-  sA.absorb(6, skSeed)
-  sB.absorb(6, skSeed)
-
-  hashTwo(sA, sB, inputLen(skSeed.len), dA, dB, secret = true)
+  var s = seeded(pkSeed, adrs, skSeed)
+  s.hashOne(PrfLen, secret = true)
 
 func finishTruncated(ctx: var KeccakCtx): Digest =
   var digest {.noinit.}: array[32, byte]
@@ -385,25 +365,26 @@ func hashT(pkSeed: Digest, adrs: Adrs, m: openArray[Digest]): Digest =
 
   ctx.finishTruncated()
 
-func hashTx2(inputA, inputB: openArray[byte], dA, dB: var Digest) =
-  ## T_l of two whole inputs, each PK.seed | ADRS | M, absorbed together.
-  ## Both have the same length, a multiple of 8 bytes.
-  var
-    sA, sB: State
-    at = 0
-  while inputA.len - at >= Rate:
-    sA.absorb(0, inputA.toOpenArray(at, at + Rate - 1))
-    sB.absorb(0, inputB.toOpenArray(at, at + Rate - 1))
-    keccakFx2(sA, sB)
-    at += Rate
+func hashTGroup[L: static int](
+    inputs: array[Width, array[L, byte]]
+): array[Width, Digest] =
+  ## T_l of `Width` whole inputs, each PK.seed | ADRS | M, absorbed together.
+  ## Their length `L` is a multiple of 8 bytes.
+  static:
+    doAssert L mod 8 == 0
 
-  sA.absorb(0, inputA.toOpenArray(at, inputA.len - 1))
-  sB.absorb(0, inputB.toOpenArray(at, inputB.len - 1))
-  sA.pad(inputA.len - at)
-  sB.pad(inputB.len - at)
-  keccakFx2(sA, sB)
-  dA = sA.squeeze()
-  dB = sB.squeeze()
+  const
+    Blocks = L div Rate # whole blocks, before the padded one
+    Tail = L mod Rate # bytes in the padded block
+  var states: array[Width, State]
+  for b in 0 ..< Blocks:
+    for i in 0 ..< Width:
+      states[i].absorb(0, inputs[i].toOpenArray(b * Rate, b * Rate + Rate - 1))
+    states.permute(Width)
+
+  for i in 0 ..< Width:
+    states[i].absorb(0, inputs[i].toOpenArray(L - Tail, L - 1))
+  states.hashGroup(Width, Tail, secret = false)
 
 # Key derivation and the message hashes
 # ------------------------------------------------------------
@@ -518,32 +499,26 @@ func hashLevel(
 ) =
   ## Nodes `first ..< last` of level `z`, each H of its two children.
   ## - Node j's address: `level` with tree index `offset + j`.
-  ## - Hashed two at a time.
+  ## - Hashed in groups.
   let
     below = levelStart(height, z - 1)
     here = levelStart(height, z)
 
-  var j = first
-  while j + 1 < last:
-    hashHx2(
-      pkSeed,
-      level.withTreeIndex(uint32(offset + j)),
-      level.withTreeIndex(uint32(offset + j + 1)),
-      nodes[below + 2 * j],
-      nodes[below + 2 * j + 1],
-      nodes[below + 2 * j + 2],
-      nodes[below + 2 * j + 3],
-      nodes[here + j],
-      nodes[here + j + 1],
-    )
-    j += 2
-  if j < last:
-    nodes[here + j] = hashH(
-      pkSeed,
-      level.withTreeIndex(uint32(offset + j)),
-      nodes[below + 2 * j],
-      nodes[below + 2 * j + 1],
-    )
+  for j in countup(first, last - 1, Width):
+    let count = min(Width, last - j)
+    var states {.noinit.}: array[Width, State]
+    for i in 0 ..< count:
+      let node = j + i
+      states[i] = hInput(
+        pkSeed,
+        level.withTreeIndex(uint32(offset + node)),
+        nodes[below + 2 * node],
+        nodes[below + 2 * node + 1],
+      )
+
+    let digests = states.hashGroup(count, HLen, secret = false)
+    for i in 0 ..< count:
+      nodes[here + j + i] = digests[i]
 
 # WOTS+C, the one-time signature
 # ------------------------------------------------------------
@@ -585,26 +560,19 @@ func adrs(key: OtsKey, t: uint32): Adrs =
 
 func encoder(pkSeed: Digest, key: OtsKey, message: Digest): State =
   ## Enc(K, M, c) before its counter: PK.seed | ADRS_enc(K) | M
-  var s = seeded(pkSeed, key.adrs(WotsEnc))
-  s.absorb(6, message)
-  s
+  seeded(pkSeed, key.adrs(WotsEnc), message)
 
-func encode(encoder: State, c: uint32): Digest =
-  ## Trunc_n(Keccak-256(PK.seed | ADRS_enc(K) | M | BE_32(c))).
+func withCounter(encoder: State, c: uint32): State =
+  ## Enc's input for counter `c`.
   ## BE_32(c) is bytes 64..68: the low half of lane 8.
   var s = encoder
   s[8] = s[8] xor uint64(swapBytes(c))
-  s.hashOne(inputLen(N + CounterLen), secret = false)
+  s
 
-func encodeX2(encoder: State, cA, cB: uint32, dA, dB: var Digest) =
-  ## `encode` of two counters
-  var
-    sA = encoder
-    sB = encoder
-  sA[8] = sA[8] xor uint64(swapBytes(cA))
-  sB[8] = sB[8] xor uint64(swapBytes(cB))
-
-  hashTwo(sA, sB, inputLen(N + CounterLen), dA, dB, secret = false)
+func encode(encoder: State, c: uint32): Digest =
+  ## Trunc_n(Keccak-256(PK.seed | ADRS_enc(K) | M | BE_32(c)))
+  var s = encoder.withCounter(c)
+  s.hashOne(EncLen, secret = false)
 
 func chunkSum(codeword: Digest): int =
   ## The sum of the codeword's 2-bit chunks, four per byte
@@ -624,25 +592,21 @@ func chunks(codeword: Digest): array[V, int] =
 
 func wotsSearch(encoder: State, first, last: uint32): Opt[Encoding] =
   ## The least admissible counter in `first .. last`, and its codeword.
-  ## Tries counters two at a time, the lesser first.
-  var c = first
-  while true:
-    if c == last:
-      let d = encode(encoder, c)
-      if d.chunkSum() == TargetSum:
-        return Opt.some(Encoding(counter: c, codeword: d))
-      return Opt.none(Encoding)
+  ## Tries counters in groups, in increasing order.
+  var c = int64 first # an int64: `last` may be high(uint32)
+  while c <= int64 last:
+    let count = int min(int64 Width, int64(last) - c + 1)
+    var states {.noinit.}: array[Width, State]
+    for i in 0 ..< count:
+      states[i] = encoder.withCounter(uint32(c) + uint32(i))
 
-    var dA {.noinit.}, dB {.noinit.}: Digest
-    encodeX2(encoder, c, c + 1, dA, dB)
-    if dA.chunkSum() == TargetSum:
-      return Opt.some(Encoding(counter: c, codeword: dA))
-    if dB.chunkSum() == TargetSum:
-      return Opt.some(Encoding(counter: c + 1, codeword: dB))
+    let digests = states.hashGroup(count, EncLen, secret = false)
+    for i in 0 ..< count:
+      if digests[i].chunkSum() == TargetSum:
+        return Opt.some(Encoding(counter: uint32(c) + uint32(i), codeword: digests[i]))
+    c += count
 
-    if c + 1 == last:
-      return Opt.none(Encoding)
-    c += 2
+  Opt.none(Encoding)
 
 func walkChains(
     values: var ChainValues,
@@ -653,7 +617,7 @@ func walkChains(
 ) =
   ## Hash every chain i from position `start[i]` up to `stop[i]`.
   ## - A step's address is the position it leaves.
-  ## - Steps at the same position are independent: two at a time.
+  ## - Steps at the same position are independent: they go in groups.
   let hashAdrs = key.adrs(WotsHash)
 
   for pos in 0 ..< ChainLen - 1:
@@ -665,42 +629,37 @@ func walkChains(
         active[count] = i
         count += 1
 
-    var k = 0
-    while k + 1 < count:
-      let (a, b) = (active[k], active[k + 1])
-      hashFx2(
-        pkSeed,
-        hashAdrs.withChain(uint32 a).withHash(uint32 pos),
-        hashAdrs.withChain(uint32 b).withHash(uint32 pos),
-        values[a],
-        values[b],
-        values[a],
-        values[b],
-        secret,
-      )
-      k += 2
-    if k < count:
-      let a = active[k]
-      values[a] = hashF(
-        pkSeed, hashAdrs.withChain(uint32 a).withHash(uint32 pos), values[a], secret
-      )
+    for k in countup(0, count - 1, Width):
+      let n = min(Width, count - k)
+      var states {.noinit.}: array[Width, State]
+      for i in 0 ..< n:
+        let chain = active[k + i]
+        states[i] = seeded(
+          pkSeed, hashAdrs.withChain(uint32 chain).withHash(uint32 pos), values[chain]
+        )
+
+      let digests = states.hashGroup(n, FLen, secret)
+      for i in 0 ..< n:
+        values[active[k + i]] = digests[i]
 
 func wotsChains(
     chains: var openArray[byte], sk: ExpandedKey, key: OtsKey, codeword: Digest
 ) =
   ## The 64 chain values a codeword opens, written into `chains`:
   ## chain i from its secret up to position `chunks[i]`.
-  var values {.noinit.}: ChainValues
+  static:
+    doAssert V mod Width == 0
+
   let prfAdrs = key.adrs(WotsPrf)
-  for i in countup(0, V - 1, 2):
-    prfX2(
-      sk.pkSeed,
-      prfAdrs.withChain(uint32 i),
-      prfAdrs.withChain(uint32(i + 1)),
-      sk.skSeed,
-      values[i],
-      values[i + 1],
-    )
+  var values {.noinit.}: ChainValues
+  for first in countup(0, V - 1, Width):
+    var states {.noinit.}: array[Width, State]
+    for i in 0 ..< Width:
+      states[i] = seeded(sk.pkSeed, prfAdrs.withChain(uint32(first + i)), sk.skSeed)
+
+    let secrets = states.hashGroup(Width, PrfLen, secret = true)
+    for i in 0 ..< Width:
+      values[first + i] = secrets[i]
   values.walkChains(sk.pkSeed, key, ChainStarts, codeword.chunks(), secret = true)
 
   copyMem(chains[0].addr, values[0].addr, V * N)
@@ -738,49 +697,39 @@ func wotsLeaf(
 
   Opt.some(hashT(pkSeed, key.adrs(WotsPk), values))
 
-func wotsPublicLeaves(leafA, leafB: var Digest, sk: ExpandedKey, keyA, keyB: OtsKey) =
-  ## The Merkle leaves of two one-time keys: T_v over each key's chain ends.
-  ## Their 264 hashes each go two at a time, one of each key.
-  const Prefix = N + AdrsLen
-  # The inputs of T_v: PK.seed | ADRS | chain ends
-  var inputA {.noinit.}, inputB {.noinit.}: array[Prefix + V * N, byte]
-  let
-    prfA = keyA.adrs(WotsPrf)
-    prfB = keyB.adrs(WotsPrf)
-    hashA = keyA.adrs(WotsHash)
-    hashB = keyB.adrs(WotsHash)
-
-  for i in 0 ..< V:
-    var a {.noinit.}, b {.noinit.}: Digest
-    prfX2(
-      sk.pkSeed, prfA.withChain(uint32 i), prfB.withChain(uint32 i), sk.skSeed, a, b
-    )
+func wotsPublicLeaves(sk: ExpandedKey, first: OtsKey): array[Width, Digest] =
+  ## The Merkle leaves of `Width` one-time keys, from `first` on in its tree:
+  ## T_v over each key's chain ends.
+  ## Their 264 hashes each go in a group, one of each key.
+  var
+    inputs {.noinit.}: array[Width, array[Prefix + V * N, byte]] # T_v's
+    prfAdrs {.noinit.}: array[Width, Adrs]
+    hashAdrs {.noinit.}: array[Width, Adrs]
+  for i in 0 ..< Width:
     let
-      chainA = hashA.withChain(uint32 i)
-      chainB = hashB.withChain(uint32 i)
+      key = OtsKey(layer: first.layer, tree: first.tree, leaf: first.leaf + uint32 i)
+      pkAdrs = key.adrs(WotsPk)
+    prfAdrs[i] = key.adrs(WotsPrf)
+    hashAdrs[i] = key.adrs(WotsHash)
+    inputs[i].writeDigest(0, sk.pkSeed)
+    copyMem(inputs[i][N].addr, pkAdrs.raw[0].addr, AdrsLen)
+
+  for chain in 0 ..< V:
+    var states {.noinit.}: array[Width, State]
+    for i in 0 ..< Width:
+      states[i] = seeded(sk.pkSeed, prfAdrs[i].withChain(uint32 chain), sk.skSeed)
+    var values = states.hashGroup(Width, PrfLen, secret = true)
+
     for pos in 0 ..< ChainLen - 1:
-      hashFx2(
-        sk.pkSeed,
-        chainA.withHash(uint32 pos),
-        chainB.withHash(uint32 pos),
-        a,
-        b,
-        a,
-        b,
-        secret = true,
-      )
-    inputA.writeDigest(Prefix + i * N, a)
-    inputB.writeDigest(Prefix + i * N, b)
+      for i in 0 ..< Width:
+        let adrs = hashAdrs[i].withChain(uint32 chain).withHash(uint32 pos)
+        states[i] = seeded(sk.pkSeed, adrs, values[i])
+      values = states.hashGroup(Width, FLen, secret = true)
 
-  inputA.writeDigest(0, sk.pkSeed)
-  inputB.writeDigest(0, sk.pkSeed)
-  let
-    pkA = keyA.adrs(WotsPk)
-    pkB = keyB.adrs(WotsPk)
-  copyMem(inputA[N].addr, pkA.raw[0].addr, AdrsLen)
-  copyMem(inputB[N].addr, pkB.raw[0].addr, AdrsLen)
+    for i in 0 ..< Width:
+      inputs[i].writeDigest(Prefix + chain * N, values[i])
 
-  hashTx2(inputA, inputB, leafA, leafB)
+  hashTGroup(inputs)
 
 # The hypertree
 # ------------------------------------------------------------
@@ -798,15 +747,15 @@ func treeLevels(nodes: var TreeNodes, pkSeed: Digest, key: OtsKey) =
 
 func treeLeaves(nodes: var TreeNodes, sk: ExpandedKey, key: OtsKey, first, last: int) =
   ## Leaves `first ..< last` of the tree holding `key`: one-time public keys.
-  ## Two at a time: `first` and `last` are even.
-  for leaf in countup(first, last - 1, 2):
-    wotsPublicLeaves(
-      nodes[leaf],
-      nodes[leaf + 1],
-      sk,
-      OtsKey(layer: key.layer, tree: key.tree, leaf: uint32 leaf),
-      OtsKey(layer: key.layer, tree: key.tree, leaf: uint32(leaf + 1)),
-    )
+  ## `Width` at a time: `first` and `last` are multiples of it.
+  static:
+    doAssert (1 shl min(LayerHeights)) mod Width == 0
+
+  for leaf in countup(first, last - 1, Width):
+    let leaves =
+      wotsPublicLeaves(sk, OtsKey(layer: key.layer, tree: key.tree, leaf: uint32 leaf))
+    for i in 0 ..< Width:
+      nodes[leaf + i] = leaves[i]
 
 func buildTree(nodes: var TreeNodes, sk: ExpandedKey, key: OtsKey) =
   ## Every level of the tree holding `key`.
@@ -855,38 +804,31 @@ func forsNodeAdrs(base: Adrs, c, z, j: int): Adrs =
 
 func forsSecret(sk: ExpandedKey, idx: uint64, c, leaf: int): Digest =
   ## `fors_skGen`: the secret of leaf `leaf` of tree `c`
-  let adrs = forsAdrs(idx, ForsPrf).withTreeIndex(uint32((c shl ForsHeight) + leaf))
-  prf(sk.pkSeed, adrs, sk.skSeed)
+  prf(sk.pkSeed, forsNodeAdrs(forsAdrs(idx, ForsPrf), c, 0, leaf), sk.skSeed)
 
 func forsLeaves(
     nodes: var TreeNodes, sk: ExpandedKey, idx: uint64, c: int, first, last: int
 ) =
   ## Leaves `first ..< last` of tree `c`: F of each leaf's secret.
-  ## Two at a time: `first` and `last` are even.
+  ## `Width` at a time: `first` and `last` are multiples of it.
+  static:
+    doAssert (1 shl ForsHeight) mod Width == 0
+
   let
     prfBase = forsAdrs(idx, ForsPrf)
     treeBase = forsAdrs(idx, ForsTree)
 
-  for leaf in countup(first, last - 1, 2):
-    var a {.noinit.}, b {.noinit.}: Digest
-    prfX2(
-      sk.pkSeed,
-      prfBase.withTreeIndex(uint32((c shl ForsHeight) + leaf)),
-      prfBase.withTreeIndex(uint32((c shl ForsHeight) + leaf + 1)),
-      sk.skSeed,
-      a,
-      b,
-    )
-    hashFx2(
-      sk.pkSeed,
-      forsNodeAdrs(treeBase, c, 0, leaf),
-      forsNodeAdrs(treeBase, c, 0, leaf + 1),
-      a,
-      b,
-      nodes[leaf],
-      nodes[leaf + 1],
-      secret = true,
-    )
+  for leaf in countup(first, last - 1, Width):
+    var states {.noinit.}: array[Width, State]
+    for i in 0 ..< Width:
+      states[i] = seeded(sk.pkSeed, forsNodeAdrs(prfBase, c, 0, leaf + i), sk.skSeed)
+    let secrets = states.hashGroup(Width, PrfLen, secret = true)
+
+    for i in 0 ..< Width:
+      states[i] = seeded(sk.pkSeed, forsNodeAdrs(treeBase, c, 0, leaf + i), secrets[i])
+    let digests = states.hashGroup(Width, FLen, secret = true)
+    for i in 0 ..< Width:
+      nodes[leaf + i] = digests[i]
 
 func forsLevels(
     nodes: var TreeNodes,
@@ -971,59 +913,43 @@ func forsRecover(
     openings: openArray[byte],
 ): Digest =
   ## The FORS public key that the openings reach at `leaves`.
-  ## Two trees at a time.
+  ## `Width` trees at a time.
   static:
-    doAssert ForsTrees mod 2 == 0
+    doAssert ForsTrees mod Width == 0
 
   let base = forsAdrs(idx, ForsTree)
-  var roots {.noinit.}: array[ForsTrees, Digest]
+  var
+    roots {.noinit.}: array[ForsTrees, Digest]
+    states {.noinit.}: array[Width, State]
 
-  for c in countup(0, ForsTrees - 1, 2):
-    let
-      d = c + 1
-      (sC, sD) = (leaves[c], leaves[d])
-      (atC, atD) = (c * ForsOpeningSize, d * ForsOpeningSize)
-
-    var nodeC {.noinit.}, nodeD {.noinit.}: Digest
-    hashFx2(
-      pkSeed,
-      forsNodeAdrs(base, c, 0, sC),
-      forsNodeAdrs(base, d, 0, sD),
-      openings.readDigest(atC),
-      openings.readDigest(atD),
-      nodeC,
-      nodeD,
-      secret = false,
-    )
-
-    for z in 0 ..< ForsHeight:
-      let
-        siblingC = openings.readDigest(atC + N + z * N)
-        siblingD = openings.readDigest(atD + N + z * N)
-        (leftC, rightC) =
-          if ((sC shr z) and 1) == 0:
-            (nodeC, siblingC)
-          else:
-            (siblingC, nodeC)
-        (leftD, rightD) =
-          if ((sD shr z) and 1) == 0:
-            (nodeD, siblingD)
-          else:
-            (siblingD, nodeD)
-      hashHx2(
+  for first in countup(0, ForsTrees - 1, Width):
+    # The leaves: F of the opened secrets
+    for i in 0 ..< Width:
+      let c = first + i
+      states[i] = seeded(
         pkSeed,
-        forsNodeAdrs(base, c, z + 1, (sC shr z) shr 1),
-        forsNodeAdrs(base, d, z + 1, (sD shr z) shr 1),
-        leftC,
-        rightC,
-        leftD,
-        rightD,
-        nodeC,
-        nodeD,
+        forsNodeAdrs(base, c, 0, leaves[c]),
+        openings.readDigest(c * ForsOpeningSize),
       )
+    var nodes = states.hashGroup(Width, FLen, secret = false)
 
-    roots[c] = nodeC
-    roots[d] = nodeD
+    # Up the paths: H of each node and its sibling, in the path's order
+    for z in 0 ..< ForsHeight:
+      for i in 0 ..< Width:
+        let
+          c = first + i
+          e = leaves[c] shr z
+          sibling = openings.readDigest(c * ForsOpeningSize + N + z * N)
+          adrs = forsNodeAdrs(base, c, z + 1, e shr 1)
+        states[i] =
+          if (e and 1) == 0:
+            hInput(pkSeed, adrs, nodes[i], sibling)
+          else:
+            hInput(pkSeed, adrs, sibling, nodes[i])
+      nodes = states.hashGroup(Width, HLen, secret = false)
+
+    for i in 0 ..< Width:
+      roots[first + i] = nodes[i]
 
   forsKey(pkSeed, idx, roots)
 
@@ -1179,6 +1105,9 @@ const
     # FORS trees go by subtrees of 64 leaves: 191 permutations per task.
     # Only each tree's top 15 nodes are left for after.
   SearchChunk = 64 # counters a search task takes at once
+
+static:
+  doAssert LeavesPerTask mod Width == 0 and (1 shl ForsSubtreeHeight) mod Width == 0
 
 proc syncTasks(futs: var seq[Flowvar[bool]]) =
   for f in futs.mitems():

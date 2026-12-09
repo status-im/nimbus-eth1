@@ -27,6 +27,19 @@ const
     # Signing time varies with the message, through the WOTS+C counter search:
     # every run signs the same messages.
   Sha3 = keccakSha3 and defined(arm64) and defined(macosx)
+  Avx2 = keccakAvx2 and defined(amd64) and (defined(gcc) or defined(clang))
+
+when Avx2:
+  import eth/keccak/keccak_x86_avx2
+
+proc keccakBackend(): string =
+  ## How `keccakFx4` permutes its four states, on this machine
+  when Sha3:
+    "two at once, with ARM64's SHA3 instructions"
+  elif Avx2:
+    if hasAvx2(): "four at once, with AVX2" else: "one at a time: this CPU has no AVX2"
+  else:
+    "one at a time"
 
 template bench(op: string, iters: int, body: untyped) =
   block:
@@ -45,7 +58,7 @@ proc main() {.raises: [CatchableError].} =
     for i in 0 ..< LeanSphincsMessageSize:
       messages[k][i] = byte((7 * i + 3 + k) and 0xFF)
 
-  echo "keccakFx2 with ARM64's SHA3 instructions: ", Sha3
+  echo "Keccak, groups of four states: ", keccakBackend()
   echo "-".repeat(64)
 
   # Warm-up: lets the CPU reach its top frequency before the first measurement
