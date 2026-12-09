@@ -116,6 +116,13 @@ const
   create2DeployInput = hexToSeqByte(
     "0x0000000000000000000000000000000000000000000000000000000000000000" &
     "600a600c600039600a6000f3602a60005260206000f3")
+  # Init code from ethereum/execution-apis#1070. It reverts unless the gas
+  # left at its start reaches a threshold, then burns the rest. The first needs
+  # a gas limit of 2^24 + 1, above the EIP-7825 cap, the second exactly 2^24.
+  needsAboveTxGasCap = hexToSeqByte(
+    "0x5a6300ff2f7d116014575b6127105a11600a57005b60205ffd")
+  needsTxGasCap = hexToSeqByte(
+    "0x5a6300ff2f7c116014575b6127105a11600a57005b60205ffd")
 
 proc persistFixtureBlock(chainDB: CoreDbTxRef) =
   let header = getBlockHeader4514995()
@@ -1013,6 +1020,13 @@ proc rpcMain*() =
       check res > w3Qty(20999'u64)
       check res < w3Qty(1_000_000'u64)
 
+    test "eth_estimateGas is not capped at 2^24 before Osaka":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsAboveTxGasCap))
+      let res = await client.eth_estimateGas(ec)
+      check res.uint64 > TX_MAX_GAS_LIMIT.uint64
+
     test "eth_getBlockByHash":
       let res = await client.eth_getBlockByHash(env.blockHash, true)
       check res.isNil.not
@@ -1442,6 +1456,42 @@ proc rpcMain*() =
       check config.blobSchedule.max.uint64 == 0
       check config.blobSchedule.target.uint64 == 0
       check config.blobSchedule.baseFeeUpdateFraction.uint64 == 0
+
+    env.close()
+
+  suite "Remote Procedure Calls - Osaka":
+    var env = setupEnv(Osaka)
+    env.generateBlock()
+    let client = env.client
+
+    test "eth_estimateGas is capped at the EIP-7825 gas limit":
+      var ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsTxGasCap))
+      check (await client.eth_estimateGas(ec)) == w3Qty(TX_MAX_GAS_LIMIT.uint64)
+
+      # A request gas above the cap is valid, the cap is used in its place.
+      ec.gas = Opt.some(w3Qty(2'u64 * TX_MAX_GAS_LIMIT.uint64))
+      check (await client.eth_estimateGas(ec)) == w3Qty(TX_MAX_GAS_LIMIT.uint64)
+
+    test "eth_estimateGas reverts when more than the EIP-7825 gas limit is needed":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsAboveTxGasCap))
+      try:
+        discard await client.eth_estimateGas(ec)
+        check false
+      except RpcResponseError as exc:
+        check exc.code == 3
+        check exc.msg == "execution reverted"
+        check exc.data == JsonString("\"0x" & "00".repeat(32) & "\"")
+
+    test "eth_estimateGas of a transfer is unchanged":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        to: Opt.some(extraAddress),
+        value: Opt.some(100.u256))
+      check (await client.eth_estimateGas(ec)) == w3Qty(21000'u64)
 
     env.close()
 
