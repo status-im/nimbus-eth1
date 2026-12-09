@@ -38,6 +38,7 @@ in stdenv.mkDerivation rec {
       ./../execution_chain ./../verified_proxy
       ./../portal ./../execution_api
       ./../vendor ./../scripts ./../tools
+      ./../jemalloc
     ];
   };
 
@@ -109,7 +110,7 @@ in stdenv.mkDerivation rec {
 
   installPhase = ''
     mkdir -p $out/bin
-    rm -rf build/generate_makefile build/*rocksdb*
+    rm -rf build/generate_makefile build/*rocksdb* build/jemalloc
     find build -type f -executable -exec install -Dt $out/bin {} \;
   '';
 
