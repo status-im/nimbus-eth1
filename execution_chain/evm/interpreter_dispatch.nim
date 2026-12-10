@@ -47,6 +47,9 @@ proc runVM(
       op = Op(code[pc])
       {.pop.}
       c.code.pc = pc + 1
+    else:
+      # Past the end of the code: an implicit STOP, which is not traced.
+      break
     when tracingEnabled:
       c.instr = op
 
