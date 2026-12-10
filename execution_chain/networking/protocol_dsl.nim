@@ -519,34 +519,6 @@ template rlpxWithFutureHandler*(PROTO: distinct type;
     resolveResponseFuture(peer,
       perPeerMsgId, addr(packet), reqId)
 
-template rlpxWithFutureHandler*(PROTO: distinct type;
-                        MSGTYPE: distinct type;
-                        PROTYPE: distinct type;
-                        msgId: static[uint64];
-                        peer: Peer;
-                        data: Rlp,
-                        fields: untyped): untyped =
-  wrapRlpxWithPacketException(MSGTYPE, peer):
-    var rlp = data
-    tryEnterList(rlp)
-    let reqId = read(rlp, uint64)
-    PROTO.constOrLet(perPeerMsgId):
-      msgIdImpl(PROTO, peer, msgId)
-    if peer.requestNeverSent(reqId):
-      await peer.disconnectAndRaise(BreachOfProtocol,
-        "Response to a request that was never sent")
-      return
-    if not peer.hasOutstandingRequest(perPeerMsgId, reqId):
-      # Late, duplicate or for another request type: dropped without decoding.
-      trace "RLPx response without waiting request",
-        responseMsgId = perPeerMsgId, reqId
-      return
-    var packet: MSGTYPE
-    checkedRlpFields(peer, rlp, packet, fields)
-    var proType = packet.to(PROTYPE)
-    resolveResponseFuture(peer,
-      perPeerMsgId, addr(proType), reqId)
-
 template registerMsg*(protocol: ProtocolInfo,
                      msgId: static[uint64],
                      msgName: static[string],
