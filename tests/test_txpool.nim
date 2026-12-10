@@ -1003,6 +1003,38 @@ suite "TxPool test suite":
     check xp.len == MAX_POOL_SIZE
     xp.checkAddTx(badSidecarTx(1, GasInt(10 ^ 9)), txErrorPoolIsFull)
 
+  test "fee and pool-full rejections come before the signature check":
+    # They need neither the sender nor any state. The txs are unsigned, so
+    # a signature check run first would reject them as invalid signature.
+    let
+      env = initEnv(Osaka)
+      xp = env.xp
+      mx = env.sender
+
+    proc unsignedTx(feeCap: GasInt): Transaction =
+      Transaction(
+        txType: TxEip1559,
+        chainId: mx.chainId,
+        maxPriorityFeePerGas: 1.u256,
+        maxFeePerGas: feeCap.u256,
+        gasLimit: 21000,
+        to: Opt.some(recipient))
+
+    # maxFeePerGas below the base fee
+    xp.checkAddTx(unsignedTx(1.GasInt), txErrorTxInvalid)
+
+    # Pool full
+    var filler = unsignedTx(GasInt(10 ^ 9))
+    for k in 1 .. 5:
+      let key = mx.getAccount(k).key
+      for n in 1 .. MAX_TXS_PER_ACCOUNT:
+        if xp.len >= MAX_POOL_SIZE:
+          break
+        filler.nonce = n.AccountNonce
+        check xp.addTx(signTransaction(filler, key)).isOk
+    check xp.len == MAX_POOL_SIZE
+    xp.checkAddTx(unsignedTx(GasInt(10 ^ 9)), txErrorPoolIsFull)
+
   test "EIP-7594 BlobsBundle transition from Prague to Osaka":
     privateAccess(CommonRef)
     let
