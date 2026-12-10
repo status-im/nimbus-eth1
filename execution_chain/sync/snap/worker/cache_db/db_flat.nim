@@ -152,11 +152,11 @@ proc putStoMissingIntv*(
       ): PutResult =
   db.put33(cMissingIntv, accPath, encodeStoMissingIntvData ranges)
 
-proc delStoMissingIntv*(
-    db: CacheDbRef,
-    accPath: Hash32;
-      ): DelResult =
+proc delStoMissingIntv*(db: CacheDbRef, accPath: Hash32): DelResult =
   db.del33(cMissingIntv, accPath)
+
+proc clearStoMissingIntv*(db: CacheDbRef, accRange: ItemKeyRange): DelResult =
+  db.clr33(cMissingIntv, accRange)
 
 iterator walkStoMissingIntv*(db: CacheDbRef): WalkStoMissingIntvData =
   for (key,value) in db.adb.colWalk33 key33(cMissingIntv, zeroHash32):
@@ -186,6 +186,9 @@ proc putMissingBlob*(db: CacheDbRef, accPath: Hash32): PutResult =
 proc delMissingBlob*(db: CacheDbRef, accPath: Hash32): DelResult =
   db.del33(cMissingBlob, accPath)
 
+proc clearMissingBlob*(db: CacheDbRef, accRange: ItemKeyRange): DelResult =
+  db.clr33(cMissingBlob, accRange)
+
 iterator walkMissingBlob*(db: CacheDbRef): Hash32 =
   for (key, _) in db.adb.colWalk33 [byte cMissingBlob]:
     yield key
@@ -207,6 +210,9 @@ proc putStoLock*(db: CacheDbRef, accPath: Hash32): PutResult =
 
 proc delStoLock*(db: CacheDbRef, accPath: Hash32): DelResult =
   db.del33(cLockStoMpt, accPath)
+
+proc clearStoLock*(db: CacheDbRef, accRange: ItemKeyRange): DelResult =
+  db.clr33(cLockStoMpt, accRange)
 
 iterator walkStoLock*(db: CacheDbRef): Hash32 =
   for (key, _) in db.adb.colWalk33 [byte cLockStoMpt]:
@@ -230,6 +236,9 @@ proc putCodeLock*(db: CacheDbRef, accPath: Hash32): PutResult =
 proc delCodeLock*(db: CacheDbRef, accPath: Hash32): DelResult =
   db.del33(cLockCode, accPath)
 
+proc clearCodeLock*(db: CacheDbRef, accRange: ItemKeyRange): DelResult =
+  db.clr33(cLockCode, accRange)
+
 iterator walkCodeLock*(db: CacheDbRef): Hash32 =
   for (key, _) in db.adb.colWalk33 [byte cLockCode]:
     yield key
@@ -251,14 +260,17 @@ proc getFlatAcc*(db: CacheDbRef, accPath: Hash32): OptFlatAccResult =
   ok Opt.some(move res)
 
 proc putFlatAcc*(
-  db: CacheDbRef;
-  accPath: Hash32;
-  accData: CacheFlatAccData;
-    ): PutResult =
+    db: CacheDbRef;
+    accPath: Hash32;
+    accData: CacheFlatAccData;
+      ): PutResult =
   db.put33(cFlatAccount, accPath, encodeFlatAccData(accData))
 
 proc delFlatAcc*(db: CacheDbRef, accPath: Hash32): DelResult =
   db.del33(cFlatAccount, accPath)
+
+proc clearFlatAcc*(db: CacheDbRef, accRange: ItemKeyRange): DelResult =
+  db.clr33(cFlatAccount, accRange)
 
 iterator walkFlatAcc*(db: CacheDbRef): WalkFlatAccData =
   for (key,value) in db.adb.colWalk33 key33(cFlatAccount):
@@ -323,7 +335,10 @@ proc delFlatSlot*(db: CacheDbRef, accPath: Hash32): DelResult =
   ok()
 
 proc clearFlatSlot*(db: CacheDbRef, accPath: Hash32): DelResult =
-  db.clr65(cFlatSlot, accPath.data)
+  db.clr65(cFlatSlot, accPath)
+
+proc clearFlatSlot*(db: CacheDbRef, accRange: ItemKeyRange): DelResult =
+  db.clr33(cFlatSlot, accRange)
 
 iterator walkFlatSlot*(db: CacheDbRef, accPath: Hash32): WalkFlatSlotData =
   for (key1,key2,value) in db.adb.colWalk65 key65(cFlatSlot, accPath):
@@ -359,6 +374,9 @@ proc putFlatCode*(
 
 proc delFlatCode*(db: CacheDbRef, accPath: Hash32): DelResult =
   db.del33(cFlatCode, accPath)
+
+proc clearFlatCode*(db: CacheDbRef, accRange: ItemKeyRange): DelResult =
+  db.clr33(cFlatCode, accRange)
 
 iterator walkFlatCode*(db: CacheDbRef): tuple[key: Hash32, data: seq[byte]] =
   for (key,value) in db.adb.colWalkAtLeast1 @[byte cFlatCode]:

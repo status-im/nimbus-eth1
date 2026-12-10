@@ -10,7 +10,7 @@
 {.push raises: [].}
 
 import
-  std/[sequtils, typetraits],
+  std/typetraits,
   pkg/eth/common,
   ./[db_const, db_desc, db_r_cmd]
 
@@ -145,20 +145,23 @@ template del65*(
       ): untyped =
   db.adb.rDel col.key65(path, key)
 
-template clr65*(db: CacheDbRef, col: MptAsmCol, key1: untyped): untyped =
-  doAssert key1.len == 32
-
+template clr65*(db: CacheDbRef, col: MptAsmCol, key1: Hash32): untyped =
   var minKey: array[65,byte]
   minKey[0] = col.ord
   (addr minKey[1]).copyMem(addr (key1.distinctBase)[0], 32)
+  # followd by zeros
 
-  const ffff = 0xffu8.repeat(32)
-  var maxKey: array[65,byte]
-  maxKey[0] = col.ord
-  (addr maxKey[1]).copyMem(addr (key1.distinctBase)[0], 32)
-  (addr maxKey[32]).copyMem(addr (ffff.distinctBase)[0], 32)
+  let key1Item = key1.to(ItemKey)
+  if key1Item == high(ItemKey):                     # quite unusual
+    db.adb.rClear(minKey, @[(col.ord + 1).byte])    # provided for completeness
+  else:
+    var limKey: array[65,byte]
+    let key2 = (key1Item + 1).to(Hash32)
+    limKey[0] = col.ord
+    (addr limKey[1]).copyMem(addr (key2.distinctBase)[0], 32)
+    # followd by zeros
 
-  db.adb.rClear(minKey, maxKey)
+    db.adb.rClear(minKey, limKey)
 
 # ------------------------------------------------------------------------------
 # End
