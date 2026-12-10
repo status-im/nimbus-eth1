@@ -38,6 +38,7 @@ import
     test_op_misc,
     test_optimistic_prefetch,
     test_precompiles,
+    test_protocol_verifiers,
     test_rpc,
     test_sender_recovery_cache,
     test_trace_rpc,
