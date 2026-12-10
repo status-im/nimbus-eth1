@@ -457,15 +457,15 @@ proc setupTraceRpc*(
           tracerInst.preSnap(vmState.ledger, header.coinbase)
           if args.to.isSome:
             tracerInst.preSnap(vmState.ledger, args.to.get)
-        let callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = true)
-        if callRes.isOk:
-          settleCallFees(vmState, args, header, callRes.get.gasUsed)
+        let callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = true).valueOr:
+          vmState.dispose()
+          raise invalidParams(error)
+        settleCallFees(vmState, args, header, callRes.gasUsed)
         vmState.ledger.persist(clearEmptyAccounts = false)
         tracerInst.finalizeStateDiff(vmState.ledger)
         vmState.dispose()
         let entry = newJObject()
-        entry["output"] = newJString(
-          if callRes.isOk: tracerInst.output.to0xHex else: "0x")
+        entry["output"] = newJString(tracerInst.output.to0xHex)
         entry["stateDiff"] =
           if ttStateDiff in flags: stateDiffToJson(tracerInst.stateDiff)
           else: newJNull()
