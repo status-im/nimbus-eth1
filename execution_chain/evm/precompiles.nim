@@ -144,6 +144,10 @@ const
     "P256VERIFY"
   ]
 
+  STATE_READING_PRE_COMPILED_CONTRACTS* = [
+    paEcRecoverAddress
+  ]
+
 # ------------------------------------------------------------------------------
 # Private functions
 # ------------------------------------------------------------------------------
@@ -209,12 +213,15 @@ proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
       reason="ECRecover Precompile accessGasCost")
 
     # STATE ACCESS (STATE-DEPENDENT GAS)
+    # This read is why `ECRECOVER` is listed in
+    # `STATE_READING_PRE_COMPILED_CONTRACTS`, which keeps it out of the
+    # pure context of a proof frame's verifier.
     if isColdAccess:
       ledger.accessList(address)
 
     if c.vmState.balTrackerEnabled:
       c.vmState.balTracker.trackAddressAccess(address)
-      
+
     let
       code = ledger.getCode(address)
 

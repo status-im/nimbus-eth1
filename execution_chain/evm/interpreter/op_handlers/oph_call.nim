@@ -506,8 +506,12 @@ proc staticCallOp(cpt: VmCpt): EvmResultVoid =
   var p: LocalParams
   ?cpt.staticCallParams(p)
 
-  if not isPrecompile(cpt.vmState.fork, p.currentTarget) and cpt.isPureContext:
-    return err(opErr(InvalidInpureContext))
+  if cpt.vmState.fork >= FkBogota and cpt.isPureContext:
+    if not isPrecompile(cpt.vmState.fork, p.currentTarget):
+      return err(opErr(InvalidInpureContext))
+
+    if p.currentTarget in STATE_READING_PRE_COMPILED_CONTRACTS:
+      return err(opErr(InvalidInpureContext))
 
   let
     params1 = GasParamsCall1(
