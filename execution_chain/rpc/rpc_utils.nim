@@ -344,7 +344,7 @@ proc createAccessList*(header: Header,
       txFrame = txFrame.txFrameBegin()
       tracer  = AccessListTracer.new(accessList, sender, to, precompiles)
       vmState = BaseVMState.new(parent, header, com, txFrame, tracer)
-      callRes = rpcCallEvm(args, header, vmState, gasCap)
+      callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = false)
 
     vmState.dispose()
     txFrame.dispose()

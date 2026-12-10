@@ -403,7 +403,7 @@ proc setupTraceRpc*(
         tracerInst.preSnap(vmState.ledger, header.coinbase)
         if args.to.isSome:
           tracerInst.preSnap(vmState.ledger, args.to.get)
-      let callRes = rpcCallEvm(args, header, vmState, gasCap).valueOr:
+      let callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = true).valueOr:
         raise invalidParams(error)
       settleCallFees(vmState, args, header, callRes.gasUsed)
       vmState.ledger.persist(clearEmptyAccounts = false)
@@ -457,7 +457,7 @@ proc setupTraceRpc*(
           tracerInst.preSnap(vmState.ledger, header.coinbase)
           if args.to.isSome:
             tracerInst.preSnap(vmState.ledger, args.to.get)
-        let callRes = rpcCallEvm(args, header, vmState, gasCap)
+        let callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = true)
         if callRes.isOk:
           settleCallFees(vmState, args, header, callRes.get.gasUsed)
         vmState.ledger.persist(clearEmptyAccounts = false)

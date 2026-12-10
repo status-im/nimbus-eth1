@@ -87,6 +87,19 @@ const
     Push1 "0x00"
     Return
   gasLeftAddress = address"0x00000000000000000000000000000000000000b3"
+  # reverts unless more than TX_MAX_GAS_LIMIT gas is left
+  capCheckerCode = evmByteCode:
+    Push4 "0x01000000"
+    Gas
+    Gt
+    Push1 "0x0f"
+    JumpI
+    Push1 "0x00"
+    Push1 "0x00"
+    Revert
+    JumpDest
+    Stop
+  capCheckerAddress = address"0x00000000000000000000000000000000000000b4"
   revertCode = evmByteCode:
     Push4 "0xDEADBEEF"
     Push1 "0x00"
@@ -253,6 +266,7 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
   params.genesis.alloc[blockNumberAddress] = GenesisAccount(code: blockNumberCode)
   params.genesis.alloc[baseFeeAddress] = GenesisAccount(code: baseFeeCode)
   params.genesis.alloc[gasLeftAddress] = GenesisAccount(code: gasLeftCode)
+  params.genesis.alloc[capCheckerAddress] = GenesisAccount(code: capCheckerCode)
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
@@ -1608,6 +1622,30 @@ proc rpcMain*() =
     let
       client = env.client
       com = env.com
+
+    test "eth_call gets its whole gas limit as execution gas":
+      # EIP-8037 caps the execution gas of a transaction at TX_MAX_GAS_LIMIT;
+      # eth_call is not a transaction and has no such cap.
+      var ec = TransactionArgs(
+        to: Opt.some(gasLeftAddress),
+        gas: Opt.some(w3Qty(1_000_000'u64)))
+      let small = UInt256.fromBytesBE(await client.eth_call(ec, "latest"))
+      ec.gas = Opt.some(w3Qty(40_000_000'u64))
+      let large = UInt256.fromBytesBE(await client.eth_call(ec, "latest"))
+      check large - small == 39_000_000.u256
+      check large > TX_MAX_GAS_LIMIT.u256
+
+    test "eth_estimateGas and eth_createAccessList keep the execution gas cap":
+      let args = %*{"to": capCheckerAddress.to0xHex, "gas": "0x2625a00"}
+      discard await client.call("eth_call", %[args, %"latest"], EthJson)
+      try:
+        discard await client.call("eth_estimateGas", %[args, %"latest"], EthJson)
+        check false
+      except RpcResponseError:
+        discard
+      let accessList =
+        await client.call("eth_createAccessList", %[args, %"latest"], EthJson)
+      check parseJson(accessList.string).hasKey("error")
 
     test "debug_getRawBlockAccessList - happy path":
       let r = await client.call("debug_getRawBlockAccessList",
