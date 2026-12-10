@@ -11,7 +11,7 @@
 
 import
   ../evm/[state, types, precompiles, protocol_verifiers, evm_errors]
-   
+
 proc checkEcdsaDisabledDelegate*(vmState: BaseVMState, delegateAddress: Address): EvmResultVoid =
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(delegateAddress)
@@ -21,8 +21,7 @@ proc checkEcdsaDisabledDelegate*(vmState: BaseVMState, delegateAddress: Address)
      isPrecompile(vmState.fork, delegateAddress) or
      delegateAddress in PROTOCOL_VERIFIERS or
      code.len == 0 or
-     code.isDelegation() or
+     code.isDelegation(vmState.fork) or
      vmState.ledger.newlyCreated(zeroAddress):
     return err(evmErr(SelfDelegateToInvalidDelegate))
   ok()
-  

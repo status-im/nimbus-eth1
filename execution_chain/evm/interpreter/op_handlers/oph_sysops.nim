@@ -210,7 +210,7 @@ proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
   let
     code = cpt.getCode(cpt.msg.currentTarget)
 
-  if code.parseDelegationAddress().isNone:
+  if code.parseDelegationAddress(cpt.fork).isNone:
     return err(opErr(SelfDelegateWithoutDelegation))
 
   ? cpt.vmState.checkEcdsaDisabledDelegate(delegateAddress)

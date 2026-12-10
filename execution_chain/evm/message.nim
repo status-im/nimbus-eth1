@@ -51,7 +51,7 @@ proc getRecipientCode*(vmState: BaseVMState, msg: Message): CodeBytesRef =
   if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
     return code
 
-  msg.delegateTo = parseDelegationAddress(code).valueOr:
+  msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
     return code
 
   # If the `call.to` has a delegation, mark it and let the caller load the

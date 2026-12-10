@@ -226,7 +226,7 @@ proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
       code = ledger.getCode(address)
 
     # OPERATION
-    if code.len > 0 and not code.isDelegation:
+    if code.len > 0 and not code.isDelegation(fork):
       # Leave the output empty if the account holds code other
       # than a delegation designation
       return ok()

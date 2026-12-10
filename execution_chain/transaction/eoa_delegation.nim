@@ -43,7 +43,7 @@ proc validateAuthorization(auth: Authorization, vmState: BaseVMState): Opt[addre
   let
     code = ledger.getCode(authority)
   if code.len > 0:
-    if not isDelegation(code):
+    if not isDelegation(code, vmState.fork):
       return Opt.none(addresses.Address)
 
   # EIP-7851: the key of an ECDSA-disabled authority authorizes nothing.
@@ -120,7 +120,7 @@ proc setDelegation*(params: CallParams, c: Computation): EvmResultVoid =
 
     let
       code = ledger.getOriginalCode(authority)
-      delegatedBeforeTx = isDelegation(code)
+      delegatedBeforeTx = isDelegation(code, vmState.fork)
 
     let authCode =
       if auth.address == zeroAddress:

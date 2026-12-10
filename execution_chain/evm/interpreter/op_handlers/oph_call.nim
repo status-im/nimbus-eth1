@@ -121,7 +121,7 @@ proc gasCallDelegate(c: Computation, codeAddress: Address, flags: set[MsgFlags])
         c.msg.delegateTo = codeAddress
         return 0.GasInt
 
-      let delegateTo = parseDelegationAddress(c.getCode(codeAddress)).valueOr:
+      let delegateTo = parseDelegationAddress(c.getCode(codeAddress), c.fork).valueOr:
         c.msg.delegateTo = codeAddress
         return 0.GasInt
       c.msg.flags.incl MsgFlags.Delegated

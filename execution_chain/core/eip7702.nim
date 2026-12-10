@@ -11,6 +11,7 @@
 {.push raises: [].}
 
 import
+  ../common/evmforks,
   ../evm/code_bytes,
   ../constants,
   ./pubkey_recovery,
@@ -47,14 +48,14 @@ func authority*(auth: Authorization): Opt[Address] =
 
   ok(keccak256(pubkey).to(Address))
 
-export isDelegation, isEcdsaDisabledDelegation
+export isDelegation, isEcdsaDisabledDelegation, isExact7702Delegation
 
 func addressToDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
   assign(result.toOpenArray(0, 2), EIP7702_DELEGATION_PREFIX)
   assign(result.toOpenArray(3, 22), auth.data)
 
-func parseDelegationAddress*(code: CodeBytesRef): Opt[Address] =
-  if not isDelegation(code.bytes()):
+func parseDelegationAddress*(code: CodeBytesRef, fork: EVMFork): Opt[Address] =
+  if not isDelegation(code.bytes(), fork):
     return Opt.none(Address)
 
   Opt.some(Address(slice[20](code, 3, 22)))
@@ -62,4 +63,3 @@ func parseDelegationAddress*(code: CodeBytesRef): Opt[Address] =
 func addressToDisabledDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
   assign(result.toOpenArray(0, 2), EIP7851_DELEGATION_PREFIX)
   assign(result.toOpenArray(3, 22), auth.data)
-  

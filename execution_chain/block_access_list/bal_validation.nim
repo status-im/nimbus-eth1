@@ -16,6 +16,7 @@ import
   results,
   ../constants,
   ../core/eip7702,
+  ../common/evmforks,
   ./bal_utils
 
 export block_access_lists, hashes, results
@@ -31,13 +32,13 @@ export block_access_lists, hashes, results
 
 const BAL_ITEM_COST = 2000.GasInt
 
-func checkCodeChange(newCode: openArray[byte]): Result[void, string] =
+func checkCodeChange(newCode: openArray[byte], fork: EVMFork): Result[void, string] =
   if newCode.len > EIP7954_MAX_CODE_SIZE:
     return err("Code change exceeds the maximum contract code size")
 
   # EIP-3541 forbids new contract code starting with the 0xEF byte. The only
   # valid code beginning with 0xEF is an EIP-7702 delegation designator.
-  if newCode.len > 0 and newCode[0] == 0xEF.byte and not newCode.isDelegation():
+  if newCode.len > 0 and newCode[0] == 0xEF.byte and not newCode.isDelegation(fork):
     return err(
       "Code change starting with 0xEF must be a valid EIP-7702 delegation (EIP-3541)"
     )
@@ -66,6 +67,7 @@ func checkBalSize*(
 func validate*(
     bal: BlockAccessListRef,
     expectedHash: Hash32,
+    fork: EVMFork,
     blockGasLimit: GasInt = DEFAULT_GAS_LIMIT,
 ): Result[void, string] =
   ## Validate that a block access list is structurally correct and matches the
@@ -120,7 +122,7 @@ func validate*(
 
     # Validate the bytecode recorded by each code change.
     for codeChange in accountChanges.codeChanges:
-      ?checkCodeChange(codeChange.newCode)
+      ?checkCodeChange(codeChange.newCode, fork)
 
   # Check that the block access list matches the expected hash.
   if bal[].computeBlockAccessListHash() != expectedHash:

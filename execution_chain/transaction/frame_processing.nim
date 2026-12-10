@@ -91,7 +91,7 @@ proc resolveDelegatedCodeAddress(vmState: BaseVMState,
     return ok(code)
 
   let
-    delegateTo = parseDelegationAddress(code).valueOr:
+    delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
       return ok(code)
     accessGas = ledger.gasAccountCheck(delegateTo)
 
@@ -367,7 +367,7 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
   if code.len == 0:
     return false
 
-  if code.isDelegation:
+  if code.isDelegation(vmState.fork):
     return false
 
   let

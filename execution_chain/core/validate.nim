@@ -46,7 +46,8 @@ func validateBlockAccessList(
     if not skipPreExecBalCheck:
       if blockAccessList.isNone:
         return err("Post-Amsterdam block must have blockAccessList")
-      blockAccessList.get.validate(header.blockAccessListHash.get, header.gasLimit).isOkOr:
+      let fork = com.toEVMFork(header.timestamp)
+      blockAccessList.get.validate(header.blockAccessListHash.get, fork, header.gasLimit).isOkOr:
         return err("blockAccessList failed pre-execution validation: " & $error)
   else:
     if header.blockAccessListHash.isSome:
@@ -465,7 +466,7 @@ proc validateTransaction*(
   # EOA = Externally Owned Account
   let
     code = ledger.getCode(sender)
-    delegated = code.isDelegation()
+    delegated = code.isDelegation(vmState.fork)
   if code.len > 0 and not (delegated and vmState.hardFork >= Prague):
     return err(&"invalid tx: sender is not an EOA. sender={sender.toHex}, codeLen={code.len}")
 

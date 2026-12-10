@@ -49,7 +49,7 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
     if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
       return ok(code)
 
-    msg.delegateTo = parseDelegationAddress(code).valueOr:
+    msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
       return ok(code)
 
     msg.flags.incl MsgFlags.Delegated
