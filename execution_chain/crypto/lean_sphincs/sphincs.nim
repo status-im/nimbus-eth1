@@ -12,31 +12,63 @@
 ## - WOTS+C: the counter search, the chains, the one-time public keys
 ## - the hypertree's Merkle trees: built, or folded up a path
 ## - FORS: its trees built and opened, or its public key recovered
+## - the top tree: its kept part and the surrogates above it
+## - the randomizer's search
 ## - the API: `init`, `clear`, `publicKey`, `keyGen`, `sign`, `verify`
 ##
 ## Only the API is exported. `parallel` imports the rest with `{.all.}`.
 
 {.push raises: [], gcsafe, checks: off.} # checks: off, see `primitives`
 
-import stew/endians2, results, ./[helpers, primitives]
+import
+  stew/endians2,
+  results,
+  ./[helpers, primitives]
 
-type LeanSphincsSigningKey* = object
-  ## A secret key with the top tree of its hypertree.
-  ## - Every signature needs the top tree: for PK.root and the top layer's path.
-  ## - Building it (1024 one-time keys) is about half of signing.
-  ## - A signing key builds it once: keep one to sign several messages.
-  ## Prepare it with `init` or `initParallel`, and `clear` it after use:
-  ## it holds the secret key. About 32 KiB.
-  sk: ExpandedKey
-  top: TreeNodes
+const
+  LowerHeight = LayerHeights[0] # the trees below the top one
+
+static:
+  doAssert LayerHeights[1] == LowerHeight
+
+type
+  TreeNodes = array[2 shl LowerHeight, Digest]
+    ## Every level of a tree below the top one, leaves first (`levelStart`)
+
+  ForsNodes = array[2 shl ForsHeight, Digest] ## Every level of a FORS tree
+
+  LeanSphincsSigningKey* = object
+    ## A secret key with the kept part of its top tree.
+    ## - Every signature needs it: for the root, and the top layer's path.
+    ## - Building it is all of key generation's work.
+    ## - A signing key builds it once: keep one to sign several messages.
+    ## Prepare it with `init` or `initParallel`, and `clear` it after use:
+    ## it holds the secret key.
+    ## - It cannot be copied: a copy would be one more secret to clear.
+    ## - Threads: many may sign with it at once. `init`, `initParallel` and
+    ##   `clear` only while none does: `clear` frees what they read.
+    ## - Its nodes: 37 KiB for the standard profile, 9 MiB for the automated one.
+    sk: ExpandedKey
+    keptHeight: int # b
+    kept: seq[Digest] # every level of the kept part, leaves first; empty: not prepared
+    surrogates: array[TopHeight, Digest] # the nodes above it: TopHeight - b
+    root: Digest
+
+proc `=copy`(
+  dst: var LeanSphincsSigningKey, src: LeanSphincsSigningKey
+) {.error: "a signing key holds the secret key: pass it by reference".}
+
+func prepared(signingKey: LeanSphincsSigningKey): bool =
+  ## Set by `init` and `initParallel`, unset by `clear`
+  signingKey.kept.len > 0
 
 # WOTS+C, the one-time signature
 # ------------------------------------------------------------
 #
-# A codeword is v chunks of w bits that sum to T.
-# - Two codewords of equal sum cannot be ordered chunk by chunk.
-# - So revealing chain position x_i on every chain gives a forger nothing.
-# Most messages do not encode: the signer searches for a counter that does,
+# A key signs 36 digits that sum to T.
+# - Two digit strings of equal sum cannot be ordered digit by digit.
+# - So revealing position x_i on every chain gives a forger nothing.
+# Most values do not encode: the signer searches for a counter that does,
 # and the signature carries it.
 
 const
@@ -44,22 +76,22 @@ const
   ChainEnds = block: # the last position on every chain
     var ends: array[V, int]
     for e in ends.mitems:
-      e = ChainLen - 1
+      e = W - 1
     ends
 
 func encoder(pkSeed: Digest, key: OtsKey, message: Digest): State =
-  ## Enc(K, M, c) before its counter: PK.seed | ADRS_enc(K) | M
-  seeded(pkSeed, key.adrs(WotsEnc), message)
+  ## The digits' input before its counter: P | ADRS_enc(K) | M
+  seeded(pkSeed, key.adrs(Encoding), message)
 
 func withCounter(encoder: State, c: uint32): State =
-  ## Enc's input for counter `c`.
-  ## BE_32(c) is bytes 64..68: the low half of lane 8.
+  ## The digits' input for counter `c`: BE_32(c) after M
   var s = encoder
-  s[8] = s[8] xor uint64(swapBytes(c))
+  s.put(Prefix + N, c.toBytesBE())
   s
 
 func encode(encoder: State, c: uint32): Digest =
-  ## Trunc_n(Keccak-256(PK.seed | ADRS_enc(K) | M | BE_32(c)))
+  ## The digits of counter `c`: the first n bytes of
+  ## Keccak-256(P | ADRS_enc(K) | M | BE_32(c))
   var s = encoder.withCounter(c)
   s.hashOne(EncLen)
 
@@ -74,9 +106,9 @@ func wotsSearch(encoder: State, first, last: uint32): Opt[uint32] =
     for i in 0 ..< count:
       states[i] = encoder.withCounter(uint32(c) + uint32(i))
 
-    let digests = states.hashGroup(count, EncLen)
+    let values = states.hashGroup(count, EncLen)
     for i in 0 ..< count:
-      if digests[i].chunkSum() == TargetSum:
+      if values[i].digitSum() == TargetSum:
         return Opt.some(uint32(c) + uint32(i))
     c += count
 
@@ -93,10 +125,10 @@ func walkChains(
   ## - A step's address is the position it leaves.
   ## - Steps at the same position are independent: they go in groups.
   ## - `secret`: wipe the states after, as they held chain values.
-  let hashAdrs = key.adrs(WotsHash)
+  let chainAdrs = key.adrs(Chain)
   var states {.noinit.}: array[Width, State]
 
-  for pos in 0 ..< ChainLen - 1:
+  for pos in 0 ..< W - 1:
     var
       active {.noinit.}: array[V, int] # the chains with a step at `pos`
       count = 0
@@ -110,7 +142,7 @@ func walkChains(
       for i in 0 ..< n:
         let chain = active[k + i]
         states[i] = seeded(
-          pkSeed, hashAdrs.withChain(uint32 chain).withHash(uint32 pos), values[chain]
+          pkSeed, chainAdrs.withChain(uint32 chain).withHash(uint32 pos), values[chain]
         )
 
       let digests = states.hashGroup(n, FLen)
@@ -121,28 +153,19 @@ func walkChains(
     states.wipe()
 
 func wotsChains(
-    chains: var openArray[byte], sk: ExpandedKey, key: OtsKey, codeword: Digest
+    chains: var openArray[byte], sk: ExpandedKey, key: OtsKey, value: Digest
 ) =
-  ## The 64 chain values a codeword opens, written into `chains`:
-  ## chain i from its secret up to position `chunks[i]`.
-  static:
-    doAssert V mod Width == 0
-
-  let prfAdrs = key.adrs(WotsPrf)
+  ## The 36 chain values that signed digits open, written into `chains`:
+  ## chain i from its secret up to position `digits[i]`.
   var
-    values {.noinit.}: ChainValues
-    states {.noinit.}: array[Width, State]
-  for first in countup(0, V - 1, Width):
-    for i in 0 ..< Width:
-      states[i] = seeded(sk.pkSeed, prfAdrs.withChain(uint32(first + i)), sk.skSeed)
+    states: array[Width, State]
+    values {.noinit.}: array[Width, ChainValues] # only the first is used
+  states[0] = seeded(sk.pkSeed, key.adrs(WotsPrf), sk.skSeed)
+  states.shakeGroup(1, values)
+  states.wipe() # it absorbed S
 
-    let secrets = states.hashGroup(Width, PrfLen)
-    for i in 0 ..< Width:
-      values[first + i] = secrets[i]
-  states.wipe() # they give back SK.seed
-
-  values.walkChains(sk.pkSeed, key, ChainStarts, codeword.chunks(), secret = true)
-  copyMem(chains[0].addr, values[0].addr, V * N)
+  values[0].walkChains(sk.pkSeed, key, ChainStarts, value.digits(), secret = true)
+  copyMem(chains[0].addr, values[0][0].addr, V * N)
 
 func wotsSign(
     chains: var openArray[byte], sk: ExpandedKey, key: OtsKey, message: Digest
@@ -150,11 +173,11 @@ func wotsSign(
   ## `message`'s one-time signature: its chain values, written into `chains`,
   ## and its counter, returned.
   ## - The counter is the LEAST admissible one: a resumed or randomized search
-  ##   would sign two incomparable codewords with one key.
-  ## - None only if no counter of the 2^32 is admissible: below 2^-378193.
+  ##   would sign two incomparable digit strings with one key.
+  ## - None only if no counter of the 2^32 is admissible: about 2^-3600000.
   let
     enc = encoder(sk.pkSeed, key, message)
-    counter = wotsSearch(enc, 0, high(uint32)).valueOr:
+    counter = wotsSearch(enc, 0, uint32(Attempts - 1)).valueOr:
       return Opt.none(uint32)
 
   chains.wotsChains(sk, key, encode(enc, counter))
@@ -169,48 +192,48 @@ func wotsLeaf(
 ): Opt[Digest] =
   ## The leaf a one-time signature recovers: T_v over its chain ends.
   ## None if the counter is not admissible for the message.
-  let codeword = encode(encoder(pkSeed, key, message), counter)
-  if codeword.chunkSum() != TargetSum:
+  let value = encode(encoder(pkSeed, key, message), counter)
+  if value.digitSum() != TargetSum:
     return Opt.none(Digest)
 
   var values {.noinit.}: ChainValues
   copyMem(values[0].addr, chainValues[0].addr, V * N)
-  values.walkChains(pkSeed, key, codeword.chunks(), ChainEnds, secret = false)
+  values.walkChains(pkSeed, key, value.digits(), ChainEnds, secret = false)
 
   Opt.some(hashT(pkSeed, key.adrs(WotsPk), values))
 
 func wotsPublicLeaves(sk: ExpandedKey, first: OtsKey): array[Width, Digest] =
   ## The Merkle leaves of `Width` one-time keys, from `first` on in its tree:
   ## T_v over each key's chain ends.
-  ## Their 264 hashes each go in a group, one of each key.
+  ## Their 551 permutations each go in a group, one of each key.
   var
     inputs {.noinit.}: array[Width, array[Prefix + V * N, byte]] # T_v's
-    prfAdrs {.noinit.}: array[Width, Adrs]
-    hashAdrs {.noinit.}: array[Width, Adrs]
-    states {.noinit.}: array[Width, State]
+    values {.noinit.}: array[Width, ChainValues]
+    chainAdrs {.noinit.}: array[Width, Adrs]
+    states: array[Width, State]
   for i in 0 ..< Width:
     let
       key = OtsKey(layer: first.layer, tree: first.tree, leaf: first.leaf + uint32 i)
       pkAdrs = key.adrs(WotsPk)
-    prfAdrs[i] = key.adrs(WotsPrf)
-    hashAdrs[i] = key.adrs(WotsHash)
+    states[i] = seeded(sk.pkSeed, key.adrs(WotsPrf), sk.skSeed)
+    chainAdrs[i] = key.adrs(Chain)
     inputs[i].writeDigest(0, sk.pkSeed)
     copyMem(inputs[i][N].addr, pkAdrs.raw[0].addr, AdrsLen)
 
+  # The secrets, then every chain up to its end
+  states.shakeGroup(Width, values)
   for chain in 0 ..< V:
-    for i in 0 ..< Width:
-      states[i] = seeded(sk.pkSeed, prfAdrs[i].withChain(uint32 chain), sk.skSeed)
-    var values = states.hashGroup(Width, PrfLen)
-
-    for pos in 0 ..< ChainLen - 1:
+    for pos in 0 ..< W - 1:
       for i in 0 ..< Width:
-        let adrs = hashAdrs[i].withChain(uint32 chain).withHash(uint32 pos)
-        states[i] = seeded(sk.pkSeed, adrs, values[i])
-      values = states.hashGroup(Width, FLen)
+        let adrs = chainAdrs[i].withChain(uint32 chain).withHash(uint32 pos)
+        states[i] = seeded(sk.pkSeed, adrs, values[i][chain])
+      let digests = states.hashGroup(Width, FLen)
+      for i in 0 ..< Width:
+        values[i][chain] = digests[i]
 
     for i in 0 ..< Width:
-      inputs[i].writeDigest(Prefix + chain * N, values[i])
-  states.wipe() # the last ones give back secrets
+      inputs[i].writeDigest(Prefix + chain * N, values[i][chain])
+  states.wipe() # they give back secrets, or chain values below the ends
 
   hashTGroup(inputs)
 
@@ -218,7 +241,7 @@ func wotsPublicLeaves(sk: ExpandedKey, first: OtsKey): array[Width, Digest] =
 # ------------------------------------------------------------
 
 func hashLevel(
-    nodes: var TreeNodes,
+    nodes: var openArray[Digest],
     pkSeed: Digest,
     height, z: int,
     level: Adrs,
@@ -247,41 +270,60 @@ func hashLevel(
     for i in 0 ..< count:
       nodes[here + j + i] = digests[i]
 
-func treeLevels(nodes: var TreeNodes, pkSeed: Digest, key: OtsKey) =
-  ## The levels above the leaves of the tree holding `key`, its root last
-  let
-    height = LayerHeights[key.layer]
-    tree = initAdrs(key.layer, key.tree).withType(Tree)
-
-  for z in 1 .. height:
+func treeLevels(
+    nodes: var openArray[Digest],
+    pkSeed: Digest,
+    base: Adrs,
+    height, firstLevel, lastLevel, firstLeaf, numLeaves: int,
+    forsTree = 0,
+) =
+  ## Levels `firstLevel .. lastLevel` of a tree of height `height`,
+  ## above leaves `firstLeaf ..< firstLeaf + numLeaves`.
+  ## - `base`: its nodes' address, `treeAdrs` or `forsAdrs(idx, ForsTree)`
+  ## - `forsTree`: FORS tree c's number, as tree indices count across the trees
+  for z in firstLevel .. lastLevel:
     nodes.hashLevel(
-      pkSeed, height, z, tree.withTreeHeight(uint32 z), 0, 0, 1 shl (height - z)
+      pkSeed,
+      height,
+      z,
+      base.withTreeHeight(uint32 z),
+      forsTree shl (height - z),
+      firstLeaf shr z,
+      (firstLeaf + numLeaves) shr z,
     )
 
-func treeLeaves(nodes: var TreeNodes, sk: ExpandedKey, key: OtsKey, first, last: int) =
-  ## Leaves `first ..< last` of the tree holding `key`: one-time public keys.
+func treeLeaves(
+    nodes: var openArray[Digest],
+    sk: ExpandedKey,
+    layer: int,
+    tree: uint64,
+    first, last: int,
+) =
+  ## Leaves `first ..< last` of a tree: one-time public keys.
   ## `Width` at a time: `first` and `last` are multiples of it.
   static:
-    doAssert (1 shl min(LayerHeights)) mod Width == 0
+    doAssert (1 shl LowerHeight) mod Width == 0
 
   for leaf in countup(first, last - 1, Width):
     let leaves =
-      wotsPublicLeaves(sk, OtsKey(layer: key.layer, tree: key.tree, leaf: uint32 leaf))
+      wotsPublicLeaves(sk, OtsKey(layer: layer, tree: tree, leaf: uint32 leaf))
     for i in 0 ..< Width:
       nodes[leaf + i] = leaves[i]
 
-func buildTree(nodes: var TreeNodes, sk: ExpandedKey, key: OtsKey) =
-  ## Every level of the tree holding `key`.
-  ## The leaves, one-time public keys, are 99.6% of the hashes.
-  nodes.treeLeaves(sk, key, 0, 1 shl LayerHeights[key.layer])
-  nodes.treeLevels(sk.pkSeed, key)
+func buildTree(
+    nodes: var openArray[Digest], sk: ExpandedKey, layer: int, tree: uint64, height: int
+) =
+  ## Every level of a tree, or of the top tree's kept part.
+  ## The leaves, one-time public keys, are 99.8% of the permutations.
+  nodes.treeLeaves(sk, layer, tree, 0, 1 shl height)
+  nodes.treeLevels(sk.pkSeed, treeAdrs(layer, tree), height, 1, height, 0, 1 shl height)
 
 func treeFold(
     pkSeed: Digest, key: OtsKey, leaf: Digest, path: openArray[byte]
 ): Digest =
   ## The root that the key's leaf and its authentication path reach
   let
-    tree = initAdrs(key.layer, key.tree).withType(Tree)
+    tree = treeAdrs(key.layer, key.tree)
     e = int key.leaf
 
   var node = leaf
@@ -300,77 +342,56 @@ func treeFold(
 # FORS, the few-time signature
 # ------------------------------------------------------------
 #
-# The instance of bottom leaf `idx` has 24 trees of height 10.
-# - Each leaf is F of a secret, which PRF derives from SK.seed.
+# The instance of bottom leaf `idx` has 16 trees of height 10.
+# - A tree's 1024 secrets are one SHAKE256 read.
+# - Each leaf is F of a secret.
 # - The message digest picks one leaf per tree.
 # - The signature opens it: its secret, then its path.
-# - The FORS public key is T_k over the 24 roots. The bottom one-time key signs it.
+# - The FORS public key is T_k over the 16 roots. The bottom one-time key signs it.
 
-func forsSecret(sk: ExpandedKey, idx: uint64, c, leaf: int): Digest =
-  ## `fors_skGen`: the secret of leaf `leaf` of tree `c`
-  prf(sk.pkSeed, forsNodeAdrs(forsAdrs(idx, ForsPrf), c, 0, leaf), sk.skSeed)
+static:
+  doAssert ForsTrees mod Width == 0 and ForsLeaves mod Width == 0
+
+func forsSecrets(
+    secrets: var array[Width, ForsSecrets], sk: ExpandedKey, idx: uint64, first: int
+) =
+  ## The secrets of trees `first ..< first + Width`, read side by side
+  let base = forsAdrs(idx, ForsPrf)
+  var states: array[Width, State]
+  for i in 0 ..< Width:
+    # The address of the tree's first leaf
+    states[i] = seeded(sk.pkSeed, forsNodeAdrs(base, first + i, 0, 0), sk.skSeed)
+
+  states.shakeGroup(Width, secrets)
+  states.wipe() # they absorbed S
 
 func forsLeaves(
-    nodes: var TreeNodes, sk: ExpandedKey, idx: uint64, c: int, first, last: int
+    nodes: var openArray[Digest],
+    pkSeed: Digest,
+    idx: uint64,
+    c: int,
+    secrets: ForsSecrets,
+    first, last: int,
 ) =
   ## Leaves `first ..< last` of tree `c`: F of each leaf's secret.
   ## `Width` at a time: `first` and `last` are multiples of it.
-  static:
-    doAssert (1 shl ForsHeight) mod Width == 0
-
-  let
-    prfBase = forsAdrs(idx, ForsPrf)
-    treeBase = forsAdrs(idx, ForsTree)
+  let base = forsAdrs(idx, ForsTree)
   var states {.noinit.}: array[Width, State]
 
   for leaf in countup(first, last - 1, Width):
     for i in 0 ..< Width:
-      states[i] = seeded(sk.pkSeed, forsNodeAdrs(prfBase, c, 0, leaf + i), sk.skSeed)
-    let secrets = states.hashGroup(Width, PrfLen)
-
-    for i in 0 ..< Width:
-      states[i] = seeded(sk.pkSeed, forsNodeAdrs(treeBase, c, 0, leaf + i), secrets[i])
+      states[i] = seeded(pkSeed, forsNodeAdrs(base, c, 0, leaf + i), secrets[leaf + i])
     let digests = states.hashGroup(Width, FLen)
     for i in 0 ..< Width:
       nodes[leaf + i] = digests[i]
 
   states.wipe() # the last ones give back secrets
 
-func forsLevels(
-    nodes: var TreeNodes,
-    pkSeed: Digest,
-    idx: uint64,
-    c: int,
-    firstLevel = 1,
-    lastLevel = ForsHeight,
-    firstLeaf = 0,
-    numLeaves = 1 shl ForsHeight,
-) =
-  ## Levels `firstLevel .. lastLevel` of tree `c`,
-  ## above leaves `firstLeaf ..< firstLeaf + numLeaves`.
-  ## By default: every level above the leaves, the root last.
-  let base = forsAdrs(idx, ForsTree)
-
-  for z in firstLevel .. lastLevel:
-    nodes.hashLevel(
-      pkSeed,
-      ForsHeight,
-      z,
-      base.withTreeHeight(uint32 z),
-      c shl (ForsHeight - z),
-      firstLeaf shr z,
-      (firstLeaf + numLeaves) shr z,
-    )
-
 func forsOpen(
-    opening: var openArray[byte],
-    nodes: TreeNodes,
-    sk: ExpandedKey,
-    idx: uint64,
-    c, s: int,
+    opening: var openArray[byte], nodes: openArray[Digest], secret: Digest, s: int
 ) =
-  ## The opening of leaf `s` of tree `c`, built in `nodes`: its secret, then its path
-  opening.writeDigest(0, forsSecret(sk, idx, c, s))
+  ## The opening of leaf `s` of a tree built in `nodes`: its secret, then its path
+  opening.writeDigest(0, secret)
   opening.toOpenArray(N, ForsOpeningSize - 1).copyPath(nodes, ForsHeight, s)
 
 func forsKey(pkSeed: Digest, idx: uint64, roots: array[ForsTrees, Digest]): Digest =
@@ -384,19 +405,27 @@ func forsSign(
     leaves: array[ForsTrees, int],
 ): Digest =
   ## Instance `idx`'s openings at `leaves`, written into `openings`.
-  ## Returns the FORS public key. Each tree is built once.
+  ## Returns the FORS public key.
+  ## Each tree is built once; the secrets of `Width` trees at a time (72 KiB).
+  let base = forsAdrs(idx, ForsTree)
   var
-    nodes {.noinit.}: TreeNodes
+    secrets {.noinit.}: array[Width, ForsSecrets]
+    nodes {.noinit.}: ForsNodes
     roots {.noinit.}: array[ForsTrees, Digest]
 
-  for c in 0 ..< ForsTrees:
-    let at = c * ForsOpeningSize
-    nodes.forsLeaves(sk, idx, c, 0, 1 shl ForsHeight)
-    nodes.forsLevels(sk.pkSeed, idx, c)
-    openings.toOpenArray(at, at + ForsOpeningSize - 1).forsOpen(
-      nodes, sk, idx, c, leaves[c]
-    )
-    roots[c] = nodes.root(ForsHeight)
+  for first in countup(0, ForsTrees - 1, Width):
+    secrets.forsSecrets(sk, idx, first)
+    for i in 0 ..< Width:
+      let
+        c = first + i
+        at = c * ForsOpeningSize
+      nodes.forsLeaves(sk.pkSeed, idx, c, secrets[i], 0, ForsLeaves)
+      nodes.treeLevels(sk.pkSeed, base, ForsHeight, 1, ForsHeight, 0, ForsLeaves, c)
+      openings.toOpenArray(at, at + ForsOpeningSize - 1).forsOpen(
+        nodes, secrets[i][leaves[c]], leaves[c]
+      )
+      roots[c] = nodes.root(ForsHeight)
+  secrets.wipe()
 
   forsKey(sk.pkSeed, idx, roots)
 
@@ -408,9 +437,6 @@ func forsRecover(
 ): Digest =
   ## The FORS public key that the openings reach at `leaves`.
   ## `Width` trees at a time.
-  static:
-    doAssert ForsTrees mod Width == 0
-
   let base = forsAdrs(idx, ForsTree)
   var
     roots {.noinit.}: array[ForsTrees, Digest]
@@ -447,55 +473,154 @@ func forsRecover(
 
   forsKey(pkSeed, idx, roots)
 
+# The top tree
+# ------------------------------------------------------------
+#
+# A key keeps the first 2^b leaves of the top tree, and every node above them.
+# - The nodes above the kept part's root are surrogates: one SHAKE256 read.
+# - The root is the kept part's, folded up with them, at tree index 0.
+
+func finishTop(signingKey: var LeanSphincsSigningKey) =
+  ## The surrogates above the kept part, and the root they lead to
+  template sk(): untyped =
+    signingKey.sk
+
+  let b = signingKey.keptHeight
+  var root = signingKey.kept.root(b)
+  if b < TopHeight:
+    # Reads all TopHeight: the first TopHeight - b are the same
+    var
+      states: array[Width, State]
+      outputs {.noinit.}: array[Width, array[TopHeight, Digest]]
+    states[0] =
+      seeded(sk.pkSeed, initAdrs(Layers - 1, 0).withType(Surrogate), sk.skSeed)
+    states.shakeGroup(1, outputs)
+    states.wipe() # it absorbed S
+
+    let nodes = treeAdrs(Layers - 1, 0)
+    for j in 0 ..< TopHeight - b:
+      signingKey.surrogates[j] = outputs[0][j]
+      root =
+        hashH(sk.pkSeed, nodes.withTreeHeight(uint32(b + j + 1)), root, outputs[0][j])
+
+  signingKey.root = root
+
 # Signatures
 # ------------------------------------------------------------
+
+func plus(r: Digest, i: uint64): Digest =
+  ## (R + i) mod 2^(8n), R big-endian
+  var
+    sum = r
+    carry = i
+  for k in countdown(N - 1, 0):
+    if carry == 0:
+      break
+    let t = uint64(sum[k]) + (carry and 0xFF)
+    sum[k] = byte(t and 0xFF)
+    carry = (carry shr 8) + (t shr 8)
+
+  sum
+
+func findRandomizer(
+    input: State, r0: Digest, keptHeight: int
+): Opt[tuple[r: Digest, digest: MessageDigest]] =
+  ## The first of R0, R0 + 1, ... whose index lands in the kept leaves,
+  ## with its digest. Tries them in groups, in order.
+  ## - Standard profile: 256 tries on average. Automated: every one lands.
+  ## - None only if none of 2^32 lands: about 2^-24000000, standard.
+  ## - Variable-time: the time reveals the number of tries i, roughly, so R0.
+  ##   Harmless, see the facade's "Timing".
+  var
+    states {.noinit.}: array[Width, State]
+    tried = 0'u64
+  while tried < Attempts:
+    let count = int min(uint64 Width, Attempts - tried)
+    for i in 0 ..< count:
+      states[i] = input.withRandomizer(r0.plus(tried + uint64 i))
+
+    let digests = states.digestGroup(count)
+    for i in 0 ..< count:
+      let top = otsKey(Layers - 1, digests[i].digestIndex())
+      if top.leaf < (1'u32 shl keptHeight):
+        return Opt.some((r: r0.plus(tried + uint64 i), digest: digests[i]))
+    tried += uint64 count
+
+  Opt.none(tuple[r: Digest, digest: MessageDigest])
 
 func startSignature(
     signature: var LeanSphincsSignature,
     signingKey: LeanSphincsSigningKey,
     message: array[LeanSphincsMessageSize, byte],
-): tuple[idx: uint64, leaves: array[ForsTrees, int]] =
+): Opt[tuple[idx: uint64, leaves: array[ForsTrees, int]]] =
   ## R, written into the signature, and what the message digest picks.
-  ## Deterministic: opt_rand is PK.seed (`slh_sign_internal`'s deterministic variant).
-  let
-    pkRoot = signingKey.top.root(LayerHeights[Layers - 1])
-    r = prfMsg(signingKey.sk.skPrf, signingKey.sk.pkSeed, message)
-  signature.raw.writeDigest(0, r)
+  ## Deterministic: R0 hashes SK.prf, P and the message.
+  template sk(): untyped =
+    signingKey.sk
 
-  digestFields(hMsg(r, signingKey.sk.pkSeed, pkRoot, message))
+  let
+    r0 = randomizerBase(sk.skPrf, sk.pkSeed, message)
+    input = digestInput(sk.pkSeed, signingKey.root, message)
+    found = findRandomizer(input, r0, signingKey.keptHeight).valueOr:
+      return Opt.none(tuple[idx: uint64, leaves: array[ForsTrees, int]])
+  signature.raw.writeDigest(0, found.r)
+
+  Opt.some((idx: found.digest.digestIndex(), leaves: found.digest.digestLeaves()))
 
 func writePath(
     signature: var LeanSphincsSignature, layer: int, nodes: TreeNodes, leaf: uint32
 ) =
-  ## The authentication path of `leaf` in `nodes`, the tree of layer `layer`
+  ## The authentication path of `leaf` in `nodes`, a tree below the top one
+  let at = pathOffset(layer)
+  signature.raw.toOpenArray(at, at + LowerHeight * N - 1).copyPath(
+    nodes, LowerHeight, int leaf
+  )
+
+func writeTopPath(
+    signature: var LeanSphincsSignature, signingKey: LeanSphincsSigningKey, leaf: uint32
+) =
+  ## The top layer's path: b nodes of the kept part, then the surrogates
   let
-    height = LayerHeights[layer]
-    at = pathOffset(layer)
-  signature.raw.toOpenArray(at, at + height * N - 1).copyPath(nodes, height, int leaf)
+    at = pathOffset(Layers - 1)
+    b = signingKey.keptHeight
+  signature.raw.toOpenArray(at, at + b * N - 1).copyPath(signingKey.kept, b, int leaf)
+  for j in 0 ..< TopHeight - b:
+    signature.raw.writeDigest(at + (b + j) * N, signingKey.surrogates[j])
 
 # Public API
 # ------------------------------------------------------------
 
+func startInit(signingKey: var LeanSphincsSigningKey, secretKey: LeanSphincsSecretKey) =
+  ## `init`'s first step, and `initParallel`'s: the expanded key,
+  ## and room for the kept part
+  let b = secretKey.profile.keptHeight
+  signingKey.sk.expand(secretKey)
+  signingKey.keptHeight = b
+  signingKey.kept = newSeqUninit[Digest](2 shl b)
+
 func init*(signingKey: var LeanSphincsSigningKey, secretKey: LeanSphincsSecretKey) =
   ## Prepare a secret key for signing: as costly as `keyGen`.
-  signingKey.sk = secretKey.expand()
-  signingKey.top.buildTree(signingKey.sk, otsKey(Layers - 1, 0))
+  signingKey.startInit(secretKey)
+  signingKey.kept.buildTree(signingKey.sk, Layers - 1, 0, signingKey.keptHeight)
+  signingKey.finishTop()
 
 func clear*(signingKey: var LeanSphincsSigningKey) =
-  ## Zero the signing key's secrets: SK.seed, SK.prf and PK.seed.
-  ## Prepare it again before it signs.
+  ## Zero the signing key's secrets, S, SK.prf and P, and free its nodes.
+  ## It signs nothing more until prepared again.
+  ## Only while no thread signs with it: they would read freed memory.
   signingKey.sk.wipe()
+  signingKey.reset()
 
 func publicKey*(
     publicKey: var LeanSphincsPublicKey, signingKey: LeanSphincsSigningKey
 ) =
-  ## PK.seed | PK.root, the root of the top tree
+  ## P | root, of a prepared signing key
   publicKey.raw.writeDigest(0, signingKey.sk.pkSeed)
-  publicKey.raw.writeDigest(N, signingKey.top.root(LayerHeights[Layers - 1]))
+  publicKey.raw.writeDigest(N, signingKey.root)
 
 func keyGen*(publicKey: var LeanSphincsPublicKey, secretKey: LeanSphincsSecretKey) =
-  ## The public key of a secret key. Builds the top tree: 1024 one-time keys.
-  var signingKey {.noinit.}: LeanSphincsSigningKey
+  ## The public key of a secret key: builds the top tree's kept part.
+  var signingKey: LeanSphincsSigningKey
   signingKey.init(secretKey)
   publicKey.publicKey(signingKey)
 
@@ -506,19 +631,25 @@ func sign*(
     signingKey: LeanSphincsSigningKey,
     message: array[LeanSphincsMessageSize, byte],
 ): bool =
-  ## Sign a 32-byte message.
+  ## Sign a 36-byte message.
   ## - Deterministic: the same key and message give the same signature.
+  ## - Its time reveals R0, roughly: harmless, see the facade's "Timing".
   ## - Builds the FORS instance and the two trees below the top one,
-  ##   with about 70 KiB of stack.
-  ## - False only if a one-time signature finds no admissible counter among 2^32:
-  ##   probability below 2^-378193. The signature is then incomplete.
-  ## A key signs at most 2^30 messages.
+  ##   with about 115 KiB of stack.
+  ## - False if the signing key is not prepared, or cleared.
+  ## - Else false only if a search of the signer finds nothing in 2^32 tries:
+  ##   negligible. The signature is then incomplete.
   template sk(): untyped =
     signingKey.sk
 
-  let (idx, leaves) = signature.startSignature(signingKey, message)
+  if not signingKey.prepared():
+    return false
+
+  let (idx, leaves) = signature.startSignature(signingKey, message).valueOr:
+    return false
   var
-    signed =
+    toSign =
+      # the FORS key, then each layer's root: what the next layer signs
       forsSign(signature.raw.toOpenArray(ForsStart, ForsEnd - 1), sk, idx, leaves)
     nodes {.noinit.}: TreeNodes
   for layer in 0 ..< Layers:
@@ -526,17 +657,17 @@ func sign*(
       key = otsKey(layer, idx)
       chains = chainsOffset(layer)
       counter = wotsSign(
-        signature.raw.toOpenArray(chains, chains + V * N - 1), sk, key, signed
+        signature.raw.toOpenArray(chains, chains + V * N - 1), sk, key, toSign
       ).valueOr:
         return false
     signature.raw.writeBE(layerOffset(layer), counter)
 
     if layer == Layers - 1:
-      signature.writePath(layer, signingKey.top, key.leaf)
+      signature.writeTopPath(signingKey, key.leaf)
     else:
-      nodes.buildTree(sk, key)
+      nodes.buildTree(sk, layer, key.tree, LowerHeight)
       signature.writePath(layer, nodes, key.leaf)
-      signed = nodes.root(LayerHeights[layer])
+      toSign = nodes.root(LowerHeight)
 
   true
 
@@ -545,30 +676,39 @@ func sign*(
     secretKey: LeanSphincsSecretKey,
     message: array[LeanSphincsMessageSize, byte],
 ): bool =
-  ## Sign from the secret key alone: builds the top tree first, about half
-  ## the time. To sign several messages, use a `LeanSphincsSigningKey`.
-  var signingKey {.noinit.}: LeanSphincsSigningKey
+  ## Sign from the secret key alone: builds the top tree's kept part first,
+  ## most of the time. To sign several messages, use a `LeanSphincsSigningKey`.
+  var signingKey: LeanSphincsSigningKey
   signingKey.init(secretKey)
   let signed = signature.sign(signingKey, message)
 
   signingKey.clear()
   signed
 
-func verify*(
-    publicKey: LeanSphincsPublicKey,
-    message: array[LeanSphincsMessageSize, byte],
-    signature: LeanSphincsSignature,
-): bool =
-  ## Verify a signature of a 32-byte message.
-  ## Variable-time: everything it computes is public.
-  let
-    pkSeed = publicKey.raw.readDigest(0)
-    pkRoot = publicKey.raw.readDigest(N)
-    (idx, leaves) =
-      digestFields(hMsg(signature.raw.readDigest(0), pkSeed, pkRoot, message))
+func verifyRaw*(publicKey, message, signature: openArray[byte]): bool =
+  ## Verify raw bytes, e.g. slices of a precompile's input, without copies.
+  ## - False if a length is wrong: 36, 36 and 5646 bytes, as the spec says.
+  ## - Of any profile. Variable-time: everything it computes is public.
 
-  var signed =
-    forsRecover(pkSeed, idx, leaves, signature.raw.toOpenArray(ForsStart, ForsEnd - 1))
+  # Checks are off in this module: these keep every read in bounds
+  if publicKey.len != LeanSphincsPublicKeySize or
+      message.len != LeanSphincsMessageSize or
+      signature.len != LeanSphincsSignatureSize:
+    return false
+
+  let
+    pkSeed = publicKey.readDigest(0)
+    pkRoot = publicKey.readDigest(N)
+    r = signature.readDigest(0)
+  var input = digestInput(pkSeed, pkRoot, message).withRandomizer(r)
+  let
+    digest = input.digestOf()
+    idx = digest.digestIndex()
+    leaves = digest.digestLeaves()
+
+  var recovered =
+    # the FORS key, then each layer's root
+    forsRecover(pkSeed, idx, leaves, signature.toOpenArray(ForsStart, ForsEnd - 1))
 
   for layer in 0 ..< Layers:
     let
@@ -578,19 +718,28 @@ func verify*(
       leaf = wotsLeaf(
         pkSeed,
         key,
-        signed,
-        uint32.fromBytesBE(signature.raw.toOpenArray(at, at + CounterLen - 1)),
-        signature.raw.toOpenArray(chains, chains + V * N - 1),
+        recovered,
+        uint32.fromBytesBE(signature.toOpenArray(at, at + CounterLen - 1)),
+        signature.toOpenArray(chains, chains + V * N - 1),
       ).valueOr:
         return false
       path = pathOffset(layer)
-    signed = treeFold(
+    recovered = treeFold(
       pkSeed,
       key,
       leaf,
-      signature.raw.toOpenArray(path, path + LayerHeights[layer] * N - 1),
+      signature.toOpenArray(path, path + LayerHeights[layer] * N - 1),
     )
 
-  signed == pkRoot
+  recovered == pkRoot
+
+func verify*(
+    publicKey: LeanSphincsPublicKey,
+    message: array[LeanSphincsMessageSize, byte],
+    signature: LeanSphincsSignature,
+): bool =
+  ## Verify a signature of a 36-byte message, of any profile.
+  ## Variable-time: everything it computes is public.
+  verifyRaw(publicKey.raw, message, signature.raw)
 
 {.pop.}

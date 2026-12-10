@@ -11,103 +11,132 @@
 ## leanSPHINCS on a taskpool: the keys and signatures of `sphincs`, sooner.
 ##
 ## What can run in parallel:
-## - Tree leaves are independent: a one-time public key is 264 permutations,
-##   and 99.6% of a hypertree tree's hashes.
-## - The trees a signature opens depend only on the message digest:
-##   the FORS trees and the bottom and middle trees are built together.
-## - The 3 counter searches (~13 600 tries each) run in chunks, in parallel.
+## - Tree leaves are independent: a one-time public key is 551 permutations,
+##   and 99.8% of a tree's.
+## - The trees a signature opens depend only on the message digest.
+## - A FORS tree's secrets are one SHAKE256 read, so they come first:
+##   four trees per task, side by side. A short step: ~2% of the work.
+## - Then the FORS trees and the bottom and middle trees are built together,
+##   in subtrees: one step, so no thread waits on another's trees.
+## - The 3 counter searches (~1 700 tries each) run in chunks, in parallel.
 ##   They still keep the least admissible counter: same signature as `sign`.
 ## - Then the 3 one-time signatures' chains, one task each.
 ##
 ## Every task writes through pointers into memory the caller keeps alive.
 ## The caller syncs every task it spawned before returning.
-## Verification, 515 permutations, is too small to split.
+## The randomizer's search (~256 permutations) and verification (829)
+## are too small to split.
 
 {.push raises: [], gcsafe, checks: off.} # checks: off, see `primitives`
 
-import std/[atomics, importutils], results, taskpools, ./[helpers, primitives]
+import
+  std/[atomics, importutils],
+  results,
+  taskpools,
+  ./[helpers, primitives]
 
 # `sphincs`' private steps, and the signing key's fields
-import ./sphincs {.all.}
+import
+  ./sphincs {.all.}
+  
 privateAccess(LeanSphincsSigningKey)
 
 const
-  LeavesPerTask = 8 # one-time public keys per task: ~2100 permutations
-  ForsSubtreeHeight = 6
-    # FORS trees go by subtrees of 64 leaves: 191 permutations per task.
-    # Only each tree's top 15 nodes are left for after.
+  MinSubtreeHeight = 3
+    # A tree goes by subtrees, one task each: their leaves and the levels up to
+    # their roots. At least 8 leaves (~4 400 permutations)...
+  MaxTaskBits = 11 # ...and at most 2^11 = 2048 tasks
+  ForsSubtreeHeight = 7
+    # FORS trees go by subtrees of 128 leaves: 255 permutations per task.
+    # Only each tree's top 7 nodes are left for after.
   SearchChunk = 64 # counters a search task takes at once
 
 static:
-  doAssert LeavesPerTask mod Width == 0 and (1 shl ForsSubtreeHeight) mod Width == 0
+  doAssert (1 shl MinSubtreeHeight) mod Width == 0
+  doAssert (1 shl ForsSubtreeHeight) mod Width == 0
+  doAssert LowerHeight >= MinSubtreeHeight
+
+func subtreeHeight(height: int): int =
+  max(MinSubtreeHeight, height - MaxTaskBits)
 
 # Tasks
 # ------------------------------------------------------------
+#
+# Every task returns a dummy `true`: `sync` needs a value to wait on.
 
 proc syncTasks(futs: var seq[Flowvar[bool]]) =
   for f in futs.mitems():
     discard sync(f)
   futs.setLen(0)
 
-proc treeLeavesTask(
-    nodes: ptr TreeNodes,
+proc subtreeTask(
+    nodes: ptr UncheckedArray[Digest],
+    len: int,
     sk: ptr ExpandedKey,
     layer: int,
     tree: uint64,
-    first, last: int,
+    height, first: int,
 ): bool {.nimcall.} =
-  nodes[].treeLeaves(sk[], OtsKey(layer: layer, tree: tree), first, last)
+  ## The subtree of a tree of height `height` from leaf `first`
+  let
+    sub = subtreeHeight(height)
+    numLeaves = 1 shl sub
+  nodes.toOpenArray(0, len - 1).treeLeaves(sk[], layer, tree, first, first + numLeaves)
+  nodes.toOpenArray(0, len - 1).treeLevels(
+    sk.pkSeed, treeAdrs(layer, tree), height, 1, sub, first, numLeaves
+  )
   true
 
-proc spawnTreeLeaves(
+proc spawnTree(
     tp: Taskpool,
     futs: var seq[Flowvar[bool]],
-    nodes: ptr TreeNodes,
+    nodes: var openArray[Digest],
     sk: ptr ExpandedKey,
-    key: OtsKey,
+    layer: int,
+    tree: uint64,
+    height: int,
 ) =
-  ## The leaves of the tree holding `key`, `LeavesPerTask` per task.
-  ## Compute the tree's levels after syncing.
-  for first in countup(0, (1 shl LayerHeights[key.layer]) - 1, LeavesPerTask):
-    futs.add tp.spawn treeLeavesTask(
-      nodes, sk, key.layer, key.tree, first, first + LeavesPerTask
-    )
+  ## The subtrees of a tree, a task each.
+  ## Compute its upper levels after syncing, with `upperLevels`.
+  let base = cast[ptr UncheckedArray[Digest]](nodes[0].addr)
+  for first in countup(0, (1 shl height) - 1, 1 shl subtreeHeight(height)):
+    futs.add tp.spawn subtreeTask(base, nodes.len, sk, layer, tree, height, first)
+
+func upperLevels(
+    nodes: var openArray[Digest], pkSeed: Digest, layer: int, tree: uint64, height: int
+) =
+  ## A tree's levels above its subtrees, the root last
+  let base = treeAdrs(layer, tree)
+  nodes.treeLevels(
+    pkSeed, base, height, subtreeHeight(height) + 1, height, 0, 1 shl height
+  )
+
+proc forsSecretsTask(
+    secrets: ptr UncheckedArray[ForsSecrets],
+    sk: ptr ExpandedKey,
+    idx: uint64,
+    first: int,
+): bool {.nimcall.} =
+  ## The secrets of FORS trees `first ..< first + Width`
+  cast[ptr array[Width, ForsSecrets]](secrets[first].addr)[].forsSecrets(
+    sk[], idx, first
+  )
+  true
 
 proc forsSubtreeTask(
-    trees: ptr UncheckedArray[TreeNodes],
-    sk: ptr ExpandedKey,
+    trees: ptr UncheckedArray[ForsNodes],
+    secrets: ptr UncheckedArray[ForsSecrets],
+    pkSeed: ptr Digest,
     idx: uint64,
     c, firstLeaf: int,
 ): bool {.nimcall.} =
+  ## FORS tree `c`'s subtree from leaf `firstLeaf`
   const NumLeaves = 1 shl ForsSubtreeHeight
-  trees[c].forsLeaves(sk[], idx, c, firstLeaf, firstLeaf + NumLeaves)
-  trees[c].forsLevels(
-    sk.pkSeed,
-    idx,
-    c,
-    lastLevel = ForsSubtreeHeight,
-    firstLeaf = firstLeaf,
-    numLeaves = NumLeaves,
+  let base = forsAdrs(idx, ForsTree)
+  trees[c].forsLeaves(pkSeed[], idx, c, secrets[c], firstLeaf, firstLeaf + NumLeaves)
+  trees[c].treeLevels(
+    pkSeed[], base, ForsHeight, 1, ForsSubtreeHeight, firstLeaf, NumLeaves, c
   )
-  true
-
-proc forsTopTask(
-    trees: ptr UncheckedArray[TreeNodes],
-    roots: ptr array[ForsTrees, Digest],
-    openings: ptr UncheckedArray[byte],
-    sk: ptr ExpandedKey,
-    idx: uint64,
-    c, leaf: int,
-): bool {.nimcall.} =
-  ## Tree `c` above its subtrees: its top levels, its root, its opening at `leaf`
-  trees[c].forsLevels(sk.pkSeed, idx, c, firstLevel = ForsSubtreeHeight + 1)
-
-  let at = c * ForsOpeningSize
-  openings.toOpenArray(at, at + ForsOpeningSize - 1).forsOpen(
-    trees[c], sk[], idx, c, leaf
-  )
-  roots[][c] = trees[c].root(ForsHeight)
-
   true
 
 proc counterSearchTask(
@@ -117,7 +146,7 @@ proc counterSearchTask(
   ## - Stop once a chunk would start past `least`, the least counter found.
   ## - The chunk holding the least admissible counter L is always searched,
   ##   and nothing below L is admissible: the least found is L, as in `sign`.
-  const NumChunks = (1'i64 shl 32) div SearchChunk
+  const NumChunks = int64(Attempts div SearchChunk)
 
   while true:
     let k = next[].fetchAdd(1, moRelaxed)
@@ -142,9 +171,9 @@ proc chainsTask(
     sk: ptr ExpandedKey,
     idx: uint64,
     layer: int,
-    codeword: ptr Digest,
+    value: ptr Digest,
 ): bool {.nimcall.} =
-  chains.toOpenArray(0, V * N - 1).wotsChains(sk[], otsKey(layer, idx), codeword[])
+  chains.toOpenArray(0, V * N - 1).wotsChains(sk[], otsKey(layer, idx), value[])
   true
 
 # Public API
@@ -153,21 +182,22 @@ proc chainsTask(
 proc initParallel*(
     tp: Taskpool, signingKey: var LeanSphincsSigningKey, secretKey: LeanSphincsSecretKey
 ) =
-  ## `init`, with the top tree's leaves built on the taskpool
-  signingKey.sk = secretKey.expand()
+  ## `init`, with the top tree's kept part built on the taskpool
+  signingKey.startInit(secretKey)
+  let b = signingKey.keptHeight
 
-  let key = otsKey(Layers - 1, 0)
   var futs: seq[Flowvar[bool]]
-  tp.spawnTreeLeaves(futs, signingKey.top.addr, signingKey.sk.addr, key)
+  tp.spawnTree(futs, signingKey.kept, signingKey.sk.addr, Layers - 1, 0, b)
   syncTasks(futs)
 
-  signingKey.top.treeLevels(signingKey.sk.pkSeed, key)
+  signingKey.kept.upperLevels(signingKey.sk.pkSeed, Layers - 1, 0, b)
+  signingKey.finishTop()
 
 proc keyGenParallel*(
     tp: Taskpool, publicKey: var LeanSphincsPublicKey, secretKey: LeanSphincsSecretKey
 ) =
-  ## `keyGen`, with the top tree's leaves built on the taskpool
-  var signingKey {.noinit.}: LeanSphincsSigningKey
+  ## `keyGen`, with the top tree's kept part built on the taskpool
+  var signingKey: LeanSphincsSigningKey
   tp.initParallel(signingKey, secretKey)
   publicKey.publicKey(signingKey)
 
@@ -180,38 +210,63 @@ proc signParallel*(
     message: array[LeanSphincsMessageSize, byte],
 ): bool =
   ## `sign` on the taskpool: the same signature, false where `sign` is.
+  ## Its time reveals R0, roughly, as `sign`'s does.
+  if not signingKey.prepared():
+    return false
+
   let
     sk = signingKey.sk.addr
     raw = cast[ptr UncheckedArray[byte]](signature.raw.addr)
-    (idx, leaves) = signature.startSignature(signingKey, message)
+    (idx, leaves) = signature.startSignature(signingKey, message).valueOr:
+      return false
 
-  # 1. The leaves of every tree below the top one, together
+  # 1. The FORS secrets
   var
     futs: seq[Flowvar[bool]]
     trees {.noinit.}: array[Layers - 1, TreeNodes]
-    forsTrees = newSeqUninit[TreeNodes](ForsTrees) # 768 KiB: on the heap
-  let forsPtr = cast[ptr UncheckedArray[TreeNodes]](forsTrees[0].addr)
-  for layer in 0 ..< Layers - 1:
-    tp.spawnTreeLeaves(futs, trees[layer].addr, sk, otsKey(layer, idx))
-  for c in 0 ..< ForsTrees:
-    for firstLeaf in countup(0, (1 shl ForsHeight) - 1, 1 shl ForsSubtreeHeight):
-      futs.add tp.spawn forsSubtreeTask(forsPtr, sk, idx, c, firstLeaf)
+    forsSecrets = newSeqUninit[ForsSecrets](ForsTrees) # 288 KiB: on the heap
+    forsTrees = newSeqUninit[ForsNodes](ForsTrees) # 576 KiB
+  let
+    secretsPtr = cast[ptr UncheckedArray[ForsSecrets]](forsSecrets[0].addr)
+    forsPtr = cast[ptr UncheckedArray[ForsNodes]](forsTrees[0].addr)
+  for first in countup(0, ForsTrees - 1, Width):
+    futs.add tp.spawn forsSecretsTask(secretsPtr, sk, idx, first)
   syncTasks(futs)
 
-  # 2. Their levels: the FORS tops on the taskpool, the hypertree's here
+  # 2. Every tree's subtrees: the trees below the top one first, the largest tasks
+  for layer in 0 ..< Layers - 1:
+    tp.spawnTree(futs, trees[layer], sk, layer, otsKey(layer, idx).tree, LowerHeight)
+  for c in 0 ..< ForsTrees:
+    for firstLeaf in countup(0, ForsLeaves - 1, 1 shl ForsSubtreeHeight):
+      futs.add tp.spawn forsSubtreeTask(
+        forsPtr, secretsPtr, sk.pkSeed.addr, idx, c, firstLeaf
+      )
+  syncTasks(futs)
+
+  for layer in 0 ..< Layers - 1:
+    trees[layer].upperLevels(sk.pkSeed, layer, otsKey(layer, idx).tree, LowerHeight)
+
+  # 3. The FORS trees' tops, openings and roots: 7 nodes each
+  const FirstTopLevel = ForsSubtreeHeight + 1
+  let forsBase = forsAdrs(idx, ForsTree)
   var roots {.noinit.}: array[ForsTrees, Digest]
-  let openings = cast[ptr UncheckedArray[byte]](raw[ForsStart].addr)
   for c in 0 ..< ForsTrees:
-    futs.add tp.spawn forsTopTask(forsPtr, roots.addr, openings, sk, idx, c, leaves[c])
-  for layer in 0 ..< Layers - 1:
-    trees[layer].treeLevels(sk.pkSeed, otsKey(layer, idx))
-  syncTasks(futs)
+    let at = ForsStart + c * ForsOpeningSize
+    forsTrees[c].treeLevels(
+      sk.pkSeed, forsBase, ForsHeight, FirstTopLevel, ForsHeight, 0, ForsLeaves, c
+    )
+    signature.raw.toOpenArray(at, at + ForsOpeningSize - 1).forsOpen(
+      forsTrees[c], forsSecrets[c][leaves[c]], leaves[c]
+    )
+    roots[c] = forsTrees[c].root(ForsHeight)
+  for secrets in forsSecrets.mitems:
+    secrets.wipe()
 
-  # 3. The counters: each one-time signature signs the root below it
+  # 4. The counters: each one-time signature signs the root below it
   var encoders {.noinit.}: array[Layers, State]
   encoders[0] = encoder(sk.pkSeed, otsKey(0, idx), forsKey(sk.pkSeed, idx, roots))
   for layer in 1 ..< Layers:
-    let below = trees[layer - 1].root(LayerHeights[layer - 1])
+    let below = trees[layer - 1].root(LowerHeight)
     encoders[layer] = encoder(sk.pkSeed, otsKey(layer, idx), below)
 
   const NotFound = high(int64)
@@ -226,23 +281,23 @@ proc signParallel*(
     )
   syncTasks(futs)
 
-  # 4. The chains, one task per layer
-  var codewords {.noinit.}: array[Layers, Digest]
+  # 5. The chains, one task per layer
+  var values {.noinit.}: array[Layers, Digest]
   for layer in 0 ..< Layers:
     let c = least[layer].load(moRelaxed)
     if c == NotFound:
       return false
     signature.raw.writeBE(layerOffset(layer), uint32 c)
-    codewords[layer] = encode(encoders[layer], uint32 c)
+    values[layer] = encode(encoders[layer], uint32 c)
   for layer in 0 ..< Layers:
     let chains = cast[ptr UncheckedArray[byte]](raw[chainsOffset(layer)].addr)
-    futs.add tp.spawn chainsTask(chains, sk, idx, layer, codewords[layer].addr)
+    futs.add tp.spawn chainsTask(chains, sk, idx, layer, values[layer].addr)
   syncTasks(futs)
 
-  # 5. The paths
+  # 6. The paths
   for layer in 0 ..< Layers - 1:
     signature.writePath(layer, trees[layer], otsKey(layer, idx).leaf)
-  signature.writePath(Layers - 1, signingKey.top, otsKey(Layers - 1, idx).leaf)
+  signature.writeTopPath(signingKey, otsKey(Layers - 1, idx).leaf)
 
   true
 
@@ -254,7 +309,7 @@ proc signParallel*(
 ): bool =
   ## `sign` from the secret key alone, on the taskpool.
   ## To sign several messages, use a `LeanSphincsSigningKey`.
-  var signingKey {.noinit.}: LeanSphincsSigningKey
+  var signingKey: LeanSphincsSigningKey
   tp.initParallel(signingKey, secretKey)
   let signed = tp.signParallel(signature, signingKey, message)
 

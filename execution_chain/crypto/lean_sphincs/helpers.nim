@@ -10,21 +10,23 @@
 
 ## leanSPHINCS's helpers: where things are, and what they are called.
 ## - the signature layout
-## - FIPS 205 addresses, and those of one-time keys and FORS trees
+## - compressed addresses, and those of one-time keys and FORS trees
 ## - what a message digest picks
-## - a codeword's chunks
+## - a signed value's digits
 ## - tree nodes: levels, roots, authentication paths
 
 {.push raises: [], gcsafe, checks: off.} # checks: off, see `primitives`
 
-import ./primitives
+import
+  ./primitives
 
 # Signature layout
 # ------------------------------------------------------------
 #
-# R | 24 FORS openings | 3 layers, bottom first
+# R | 16 FORS openings | 3 layers, bottom first
 # - FORS opening: secret | 10 path nodes
-# - layer: counter BE_32(c) | 64 chain values | h path nodes
+# - layer: counter BE_32(c) | 36 chain values | h path nodes
+# - the top layer's path: b kept nodes, then 18 - b surrogates
 #
 # Every offset comes from here and the constants of `primitives`:
 # a layout change is a change there only.
@@ -49,12 +51,14 @@ static:
 
 # Addresses
 # ------------------------------------------------------------
+#
+# layer (byte 0) | tree (1 .. 8) | type (9) | three words (10, 14, 18)
 
 func initAdrs*(layer: int, tree: uint64): Adrs =
-  ## Tree `tree` of layer `layer`, type WOTS_HASH (0)
+  ## Tree `tree` of layer `layer`, type CHAIN (0)
   var adrs: Adrs
-  adrs.raw.writeBE(0, uint32 layer)
-  adrs.raw.writeBE(8, tree) # the last 8 of the tree's 12 bytes
+  adrs.raw[0] = byte(layer)
+  adrs.raw.writeBE(1, tree)
 
   adrs
 
@@ -63,25 +67,25 @@ func withWord(a: Adrs, at: int, w: uint32): Adrs =
   adrs.raw.writeBE(at, w)
   adrs
 
-func withType*(a: Adrs, t: uint32): Adrs =
-  ## `setTypeAndClear`: type `t`, the last three words zero
+func withType*(a: Adrs, t: AdrsType): Adrs =
+  ## `setTypeAndClear`: type `t`, the three words zero
   var adrs = a
-  for i in 20 ..< AdrsLen:
+  adrs.raw[9] = byte(t)
+  for i in 10 ..< AdrsLen:
     adrs.raw[i] = 0
-  adrs.raw.writeBE(16, t)
 
   adrs
 
 func withKeyPair*(a: Adrs, i: uint32): Adrs =
-  a.withWord(20, i)
+  a.withWord(10, i)
 func withChain*(a: Adrs, i: uint32): Adrs =
-  a.withWord(24, i)
+  a.withWord(14, i)
 func withTreeHeight*(a: Adrs, z: uint32): Adrs =
-  a.withWord(24, z)
+  a.withWord(14, z)
 func withHash*(a: Adrs, j: uint32): Adrs =
-  a.withWord(28, j)
+  a.withWord(18, j)
 func withTreeIndex*(a: Adrs, j: uint32): Adrs =
-  a.withWord(28, j)
+  a.withWord(18, j)
 
 # One-time keys and FORS trees
 # ------------------------------------------------------------
@@ -99,11 +103,15 @@ func otsKey*(layer: int, idx: uint64): OtsKey =
 
   OtsKey(layer: layer, tree: e shr height, leaf: uint32(e and ((1'u64 shl height) - 1)))
 
-func adrs*(key: OtsKey, t: uint32): Adrs =
+func adrs*(key: OtsKey, t: AdrsType): Adrs =
   ## The key's address of type `t`: its tree's, with its leaf as the key pair
   initAdrs(key.layer, key.tree).withType(t).withKeyPair(key.leaf)
 
-func forsAdrs*(idx: uint64, t: uint32): Adrs =
+func treeAdrs*(layer: int, tree: uint64): Adrs =
+  ## The nodes of a hypertree tree: type TREE, key pair 0
+  initAdrs(layer, tree).withType(Tree)
+
+func forsAdrs*(idx: uint64, t: AdrsType): Adrs =
   ## FORS instance `idx`'s address of type `t`:
   ## the bottom key's tree, with its leaf as the key pair
   otsKey(0, idx).adrs(t)
@@ -114,62 +122,71 @@ func forsNodeAdrs*(base: Adrs, c, z, j: int): Adrs =
 
 # The message digest
 # ------------------------------------------------------------
+#
+# What a message digest picks (FIPS 205 Algorithm 19), from its first 24 bytes:
+# - one leaf per FORS tree: `a` bits each, most significant first
+# - the index: the bottom layer's tree, then its leaf,
+#   big-endian integers cut to their bits
 
-func digestFields*(
-    digest: array[32 * DigestCalls, byte]
-): tuple[idx: uint64, leaves: array[ForsTrees, int]] =
-  ## What a message digest picks (FIPS 205 Algorithm 19):
-  ## - one leaf per FORS tree: `a` bits each, most significant first
-  ## - the index: the tree, then the leaf, big-endian integers cut to their bits
-  var leaves: array[ForsTrees, int]
-  for c in 0 ..< ForsTrees:
-    for j in 0 ..< ForsHeight:
-      let p = ForsHeight * c + j
-      leaves[c] = (leaves[c] shl 1) or int((digest[p div 8] shr (7 - p mod 8)) and 1)
-
+func digestIndex*(digest: MessageDigest): uint64 =
   var tree = 0'u64
   for i in MdBytes ..< MdBytes + TreeIndexBytes:
     tree = (tree shl 8) or uint64(digest[i])
   tree = tree and ((1'u64 shl (H - LayerHeights[0])) - 1)
 
   var leaf = 0'u64
-  for i in MdBytes + TreeIndexBytes ..< DigestBytes:
+  for i in MdBytes + TreeIndexBytes ..< MdBytes + TreeIndexBytes + LeafIndexBytes:
     leaf = (leaf shl 8) or uint64(digest[i])
   leaf = leaf and ((1'u64 shl LayerHeights[0]) - 1)
 
-  (idx: (tree shl LayerHeights[0]) or leaf, leaves: leaves)
+  (tree shl LayerHeights[0]) or leaf
 
-# Codewords
+func digestLeaves*(digest: MessageDigest): array[ForsTrees, int] =
+  var leaves: array[ForsTrees, int]
+  for c in 0 ..< ForsTrees:
+    for j in 0 ..< ForsHeight:
+      let p = ForsHeight * c + j
+      leaves[c] = (leaves[c] shl 1) or int((digest[p div 8] shr (7 - p mod 8)) and 1)
+
+  leaves
+
+# Digits
 # ------------------------------------------------------------
+#
+# A one-time key signs the first 36 hexadecimal digits of a Keccak-256 digest:
+# its first n bytes, the high half of each byte first.
 
-func chunkSum*(codeword: Digest): int =
-  ## The sum of the codeword's 2-bit chunks, four per byte
+static:
+  doAssert 2 * N == V
+
+func digitSum*(value: Digest): int =
   var sum = 0
-  for b in codeword:
-    sum += int(b shr 6) + int((b shr 4) and 3) + int((b shr 2) and 3) + int(b and 3)
+  for b in value:
+    sum += int(b shr 4) + int(b and 15)
 
   sum
 
-func chunks*(codeword: Digest): array[V, int] =
-  ## `base_2b(codeword, w, v)` (FIPS 205 Algorithm 4): most significant first
-  var c {.noinit.}: array[V, int]
+func digits*(value: Digest): array[V, int] =
+  var d {.noinit.}: array[V, int]
   for i in 0 ..< V:
-    c[i] = int((codeword[i div 4] shr (6 - 2 * (i mod 4))) and 3)
+    d[i] = int((value[i div 2] shr (4 - 4 * (i mod 2))) and 15)
 
-  c
+  d
 
 # Tree nodes
 # ------------------------------------------------------------
+#
+# A tree of height h fills 2^(h+1) - 1 nodes: its leaves first, then each
+# level, the root last.
 
 func levelStart*(height, z: int): int =
-  ## Where level `z` starts in `TreeNodes`, for a tree of height `height`:
-  ## the 2^height leaves first, then each level, the root last.
+  ## Where level `z` starts
   (2 shl height) - (2 shl (height - z))
 
-func root*(nodes: TreeNodes, height: int): Digest =
+func root*(nodes: openArray[Digest], height: int): Digest =
   nodes[levelStart(height, height)]
 
-func copyPath*(dst: var openArray[byte], nodes: TreeNodes, height, leaf: int) =
+func copyPath*(dst: var openArray[byte], nodes: openArray[Digest], height, leaf: int) =
   ## The authentication path of `leaf`, from the leaf up
   for z in 0 ..< height:
     dst.writeDigest(z * N, nodes[levelStart(height, z) + ((leaf shr z) xor 1)])

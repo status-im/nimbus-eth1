@@ -9,15 +9,14 @@
 # according to those terms.
 
 ## leanSPHINCS's declarations and primitives:
-## - constants: the parameters, with FIPS 205's names (n, w, v, d, h, k, a, m),
-##   the address types, the sizes
-## - types: keys, signatures, digests, addresses, Keccak states
-## - Keccak-256 on one block, alone or in groups of up to four
-## - the tweakable hashes F, H, PRF and T_l, key derivation, the message hashes
+## - constants: the parameters, the address types, the sizes
+## - types: profiles, keys, signatures, hash values, addresses, Keccak states
+## - Keccak-256 and SHAKE256 on one block of input, alone or in groups of up to four
+## - the tweakable hashes, the key derivation, the randomizer, the digest
 ##
-## Hashing uses `eth/keccak/keccak_xkcp` only.
+## Hashing uses `eth/keccak/keccak_xkcp`'s permutations only.
 ## Never `eth/common/hashes.keccak256`: its digest cache would keep
-## short inputs, SK.seed included, in a process-wide table.
+## short inputs in a process-wide table.
 
 # checks: off, as in nim-eth's Keccak:
 # - runtime checks make signing about 20% slower
@@ -25,7 +24,10 @@
 # - the tests walk every path, against the known answers
 {.push raises: [], gcsafe, checks: off.}
 
-import std/volatile, stew/endians2, eth/keccak/keccak_xkcp
+import
+  std/volatile,
+  stew/endians2,
+  eth/keccak/keccak_xkcp
 
 static:
   doAssert cpuEndian == littleEndian, "keccak_xkcp is little-endian only"
@@ -33,85 +35,100 @@ static:
 # Constants
 # ------------------------------------------------------------
 #
-# Source: leanVM's `doc/lean_sphincs/main.tex`, https://github.com/leanEthereum/leanVM
+# Source: the specification, `formal/Scheme/Spec.lean` of
+# https://github.com/ethereum/lean-sphincs
+
+func toBytes(s: static string): array[s.len, byte] =
+  var bytes: array[s.len, byte]
+  for i in 0 ..< s.len:
+    bytes[i] = byte(s[i])
+
+  bytes
 
 const
-  N* = 16 # n: bytes of every hash value, PK.seed and tree node
-  AdrsLen* = 32 # bytes of an address (FIPS 205 §4.2)
+  N* = 18 # bytes of a hash value: P, a tree node, a chain value
+  AdrsLen* = 22 # bytes of an address: FIPS 205's compressed ADRSc
 
   # WOTS+C, the one-time signature
-  W* = 2 # w: bits per chunk
-  ChainLen* = 1 shl W # positions on a hash chain: 0 .. ChainLen-1
-  V* = 64 # v: chunks, one hash chain each
-  TargetSum* = 128 # T: every codeword's chunks sum to this
-  CounterLen* = 4 # bytes of an encoding counter
+  W* = 16 # positions on a chain, 0 .. W-1: a 4-bit digit
+  V* = 36 # chains: the digits of a signed value
+  TargetSum* = 340 # T: the digits of every signed value sum to this
+  CounterLen* = 4 # bytes of a WOTS+C counter
 
   # The hypertree
-  Layers* = 3 # d
-  LayerHeights* = [8, 8, 10] # tree height of each layer, bottom first
-  H* = 26 # h: bits of an index, a bottom leaf and its FORS instance
-  MaxTreeHeight* = 10
+  Layers* = 3
+  LayerHeights* = [5, 5, 18] # tree height of each layer, bottom first
+  H* = 28 # bits of an index: a bottom leaf and its FORS instance
+  TopHeight* = LayerHeights[Layers - 1]
 
   # FORS, the few-time signature
-  ForsTrees* = 24 # k
+  ForsTrees* = 16 # k
   ForsHeight* = 10 # a
+  ForsLeaves* = 1 shl ForsHeight
   ForsOpeningSize* = N + ForsHeight * N # a tree's opening: secret | path
 
-  # The message digest (FIPS 205 Algorithm 19)
-  MdBytes* = (ForsTrees * ForsHeight + 7) div 8 # the FORS leaves
+  # The digest's fields (FIPS 205 Algorithm 19)
+  MdBytes* = ForsTrees * ForsHeight div 8 # the FORS leaves
   TreeIndexBytes* = (H - LayerHeights[0] + 7) div 8
   LeafIndexBytes* = (LayerHeights[0] + 7) div 8
-  DigestBytes* = MdBytes + TreeIndexBytes + LeafIndexBytes # m
-  DigestCalls* = (DigestBytes + 31) div 32 # Keccak-256 calls for m bytes
 
-  SeedTag* = block:
-    # The scheme's tag:
-    # - hashed before SK.seed, so no other scheme derives the same keys
-    # - the context that frames the message in PRF_msg
-    const tag = "leanSPHINCS"
-    var bytes: array[tag.len, byte]
-    for i in 0 ..< tag.len:
-      bytes[i] = byte(tag[i])
+  Attempts* = 1'u64 shl 32
+    # Each search of the signer stops after this many tries:
+    # the randomizer's, and each one-time signature's counter
 
-    bytes
+  Tag* = toBytes("leanSPHINCS") # in P's place in the key derivation
+  Frame* = block:
+    # FIPS 205's framing of a message: 0x00 | len(ctx) | ctx.
+    # The context is the parameter set.
+    const context = toBytes("leanSPHINCS:n18:h5.5.18:k16a10w16v36T340")
+    var frame: array[2 + context.len, byte]
+    frame[1] = byte(context.len)
+    for i in 0 ..< context.len:
+      frame[2 + i] = context[i]
 
-  # Address types (FIPS 205 §4.2), plus WOTS+C's encoding
-  WotsHash* = 0'u32
-  WotsPk* = 1'u32
-  Tree* = 2'u32
-  ForsTree* = 3'u32
-  ForsRoots* = 4'u32
-  WotsPrf* = 5'u32
-  ForsPrf* = 6'u32
-  WotsEnc* = 7'u32
+    frame
+
+  # Sizes
+  LeanSphincsSecretKeySize* = 32
+  LeanSphincsPublicKeySize* = 2 * N
+  LeanSphincsMessageSize* = 36
 
   # Where the FORS openings are in a signature: see `helpers` for the rest
   ForsStart* = N # after R
   ForsEnd* = ForsStart + ForsTrees * ForsOpeningSize
 
-  # Sizes
-  LeanSphincsSecretKeySize* = 32
-  LeanSphincsPublicKeySize* = 2 * N
-  LeanSphincsMessageSize* = 32
   LeanSphincsSignatureSize* = ForsEnd + Layers * (CounterLen + V * N) + H * N
 
 static:
-  doAssert W * V == 8 * N
-  doAssert TargetSum < V * (ChainLen - 1)
+  doAssert 4 * V <= 8 * N # the digits are a hash value's first bits
+  doAssert TargetSum < V * (W - 1)
   doAssert H == LayerHeights[0] + LayerHeights[1] + LayerHeights[2]
-  doAssert MaxTreeHeight >= max(ForsHeight, max(LayerHeights))
-  doAssert DigestBytes == 34 and DigestCalls == 2
-  doAssert LeanSphincsSignatureSize == 7740
+  doAssert MdBytes + TreeIndexBytes + LeafIndexBytes <= 32
+  doAssert Frame.len == 42
+  doAssert LeanSphincsSignatureSize == 5646
 
 # Types
 # ------------------------------------------------------------
 
 type
-  LeanSphincsSecretKey* = object
-    ## SK.seed: the only secret. PK.seed and SK.prf derive from it.
-    seed*: array[LeanSphincsSecretKeySize, byte]
+  LeanSphincsProfile* = enum
+    ## How much of the top tree a key keeps: its first 2^b leaves.
+    ## - The nodes above them are surrogates, pseudorandom.
+    ## - The signer grinds the randomizer until it lands in them.
+    ## b goes into the key derivation: a seed has a key per profile.
+    standard
+      ## b = 10: 340 000 signatures.
+      ## Keys: ~565 000 permutations. Signing: ~77 000.
+    automated
+      ## b = 18: 32 610 000 signatures.
+      ## Keys: ~145 million permutations, and a 9 MiB signing key.
 
-  LeanSphincsPublicKey* = object ## PK.seed | PK.root
+  LeanSphincsSecretKey* = object
+    ## S, the seed: the only secret. P and SK.prf derive from it.
+    seed*: array[LeanSphincsSecretKeySize, byte]
+    profile*: LeanSphincsProfile
+
+  LeanSphincsPublicKey* = object ## P | root
     raw*: array[LeanSphincsPublicKeySize, byte]
 
   LeanSphincsSignature* = object
@@ -119,32 +136,50 @@ type
     raw*: array[LeanSphincsSignatureSize, byte]
 
   Seed* = array[LeanSphincsSecretKeySize, byte]
-  Digest* = array[N, byte]
+  Digest* = array[N, byte] ## A hash value
+  MessageDigest* = array[32, byte] ## H_msg's whole Keccak-256 digest
+  Message* = array[LeanSphincsMessageSize, byte]
   ChainValues* = array[V, Digest]
+  ForsSecrets* = array[ForsLeaves, Digest] ## A FORS tree's secrets, by leaf
   State* = array[25, uint64] ## A Keccak-f[1600] state: lane x + 5y holds A[x, y]
 
+  AdrsType* = enum
+    ## What an address is for: 0 to 6 are FIPS 205's
+    Chain = 0 # a WOTS+C chain step
+    WotsPk = 1 # T_v over a one-time key's chain ends
+    Tree = 2 # a node of a hypertree tree
+    ForsTree = 3 # a FORS tree's leaf or node
+    ForsRoots = 4 # T_k over the FORS roots
+    WotsPrf = 5 # a one-time key's secrets
+    ForsPrf = 6 # a FORS tree's secrets
+    Encoding = 7 # the digits a one-time key signs
+    Surrogate = 8 # the top tree's nodes above the kept ones
+    Keys = 9 # the key derivation
+
   Adrs* = object
-    ## FIPS 205's address: 32 bytes, eight big-endian words.
-    ## - layer, tree (three words), type
-    ## - then three words the type gives meaning to:
+    ## FIPS 205's compressed address, ADRSc: 22 bytes, big-endian.
+    ## - layer (1), tree (8), type (1)
+    ## - then three words (4 each) the type gives meaning to:
     ##   key pair, chain or tree height, hash or tree index
     raw*: array[AdrsLen, byte]
 
   ExpandedKey* = object
-    ## SK.seed with what derives from it:
-    ## - PK.seed = Trunc_n(Keccak-256(tag | SK.seed | 0))
-    ## - SK.prf = Keccak-256(tag | SK.seed | 1), 32 bytes
+    ## S with what derives from it: P | SK.prf is
+    ## SHAKE256("leanSPHINCS" | 0^6 | b | ADRS_keys | S), read to 50 bytes
     skSeed*: Seed
     skPrf*: array[32, byte]
-    pkSeed*: Digest
+    pkSeed*: Digest # P
 
   OtsKey* = object ## A one-time key of the hypertree
     layer*: int # counted from the bottom
     tree*: uint64 # the tree on that layer
     leaf*: uint32 # the leaf in that tree
 
-  TreeNodes* = array[2 shl MaxTreeHeight, Digest]
-    ## Every level of a tree of height up to 10, leaves first (`levelStart`)
+func keptHeight*(profile: LeanSphincsProfile): int =
+  ## b: the height of the top tree's kept part
+  case profile
+  of standard: 10
+  of automated: TopHeight
 
 # Bytes
 # ------------------------------------------------------------
@@ -165,79 +200,92 @@ func wipe*[T](x: var T) =
   ## Zero `x`, which held secret data.
   ## - Volatile stores: the compiler cannot drop them as dead,
   ##   not even with the link-time optimization of release builds.
-  ## - `KeccakCtx.clear` is a plain reset, which it may drop.
-  when sizeof(T) mod 8 == 0 and alignof(T) mod 8 == 0:
-    let words = cast[ptr UncheckedArray[uint64]](x.addr)
-    for i in 0 ..< sizeof(T) div 8:
-      volatileStore(words[i].addr, 0'u64)
-  else:
-    let bytes = cast[ptr UncheckedArray[byte]](x.addr)
-    for i in 0 ..< sizeof(T):
-      volatileStore(bytes[i].addr, 0'u8)
+  ## - 8 bytes at a time when `x`'s address allows, whatever `alignof(T)`:
+  ##   arrays of hash values have byte alignment, and are often large.
+  let
+    words = cast[ptr UncheckedArray[uint64]](x.addr)
+    bytes = cast[ptr UncheckedArray[byte]](x.addr)
+  var i = 0
+  if (cast[uint](x.addr) and 7) == 0:
+    while i + 8 <= sizeof(T):
+      volatileStore(words[i div 8].addr, 0'u64)
+      i += 8
+  while i < sizeof(T):
+    volatileStore(bytes[i].addr, 0'u8)
+    i += 1
 
-# Keccak, one block at a time
+# Keccak, one block of input at a time
 # ------------------------------------------------------------
 #
-# Almost every hash is PK.seed | ADRS | M, with M of 16, 20 or 32 bytes.
-# - It fits one block of Keccak-256's 136-byte rate.
-# - So it fills the state's lanes directly, pads, and permutes once.
-# - Its fields start on lane boundaries. Lanes are little-endian.
+# Almost every input fits one block of the 136-byte rate.
+# - It is written into the state's bytes, padded, and permuted once.
+# - Lanes are little-endian: byte k of the state is byte k of the block.
 #
 # Independent hashes go in groups of up to four, through `keccakFx4`:
 # - x86-64 with AVX2: all four at once
-# - Apple silicon: two pairs, each at once
+# - ARM64 with SHA3: two pairs, each at once
 #
 # A permuted state still holds its input: the permutation can be undone.
 # Wipe the states that hashed secrets, once their caller is done with them.
 
 const
-  Rate = 136 # Keccak-256's rate, in bytes
+  Rate = 136 # Keccak-256's and SHAKE256's rate, in bytes
   Width* = 4 # the most hashes in a group: `keccakFx4`'s states
-  Prefix* = N + AdrsLen # PK.seed | ADRS, which every tweakable hash starts with
+  Prefix* = N + AdrsLen # P | ADRS, which every tweakable hash starts with
 
-  # Input lengths, by what follows the prefix
-  FLen* = Prefix + N # F: one digest
-  HLen* = Prefix + 2 * N # H: two digests
-  PrfLen* = Prefix + LeanSphincsSecretKeySize # PRF: SK.seed
-  EncLen* = Prefix + N + CounterLen # Enc: a digest and a counter
+  # Input lengths
+  FLen* = Prefix + N # a chain step, or a FORS leaf: one hash value
+  HLen* = Prefix + 2 * N # a tree node: two hash values
+  EncLen* = Prefix + N + CounterLen # WOTS+C's digits: a hash value, a counter
+  SecretsLen* = Prefix + LeanSphincsSecretKeySize # SHAKE256's: P | ADRS | S
+  DigestLen* = 3 * N + Frame.len + LeanSphincsMessageSize # R | P | root | M'
+  RandomizerLen* = 32 + N + Frame.len + LeanSphincsMessageSize # SK.prf | P | M'
 
-func absorb(s: var State, lane: int, data: openArray[byte]) =
-  ## XOR `data`, whole 8-byte lanes, into the state from lane `lane`
-  for i in 0 ..< data.len div 8:
+  KeccakPad = 0x01'u8 # Keccak-256's first padding byte
+  ShakePad = 0x1F'u8 # SHAKE256's
+
+static:
+  doAssert DigestLen == 132 and RandomizerLen == 128 # a block each
+
+template bytes(s: State): ptr UncheckedArray[byte] =
+  cast[ptr UncheckedArray[byte]](s[0].addr)
+
+func put*(s: var State, at: int, data: openArray[byte]) =
+  ## Write `data` from byte `at`.
+  ## On zero bytes, as in a new state, that absorbs it.
+  copyMem(s.bytes[at].addr, data[0].addr, data.len)
+
+func absorb(s: var State, data: openArray[byte]) =
+  ## XOR `data`, at most a block, into the state's first bytes
+  let lanes = data.len div 8
+  for i in 0 ..< lanes:
     var w {.noinit.}: uint64
     copyMem(w.addr, data[8 * i].addr, 8)
-    s[lane + i] = s[lane + i] xor w
+    s[i] = s[i] xor w
+  for k in 8 * lanes ..< data.len:
+    s.bytes[k] = s.bytes[k] xor data[k]
 
 func seeded*(pkSeed: Digest, adrs: Adrs, m: openArray[byte]): State =
-  ## A state holding PK.seed | ADRS | M
+  ## A state holding P | ADRS | M
   var s: State
-  s.absorb(0, pkSeed)
-  s.absorb(2, adrs.raw)
-  s.absorb(6, m)
+  s.put(0, pkSeed)
+  s.put(N, adrs.raw)
+  s.put(Prefix, m)
 
   s
 
-func pad(s: var State, len: int) =
-  ## Keccak-256's padding, after `len` bytes of the last block
-  s[len div 8] = s[len div 8] xor (0x01'u64 shl (8 * (len mod 8)))
-  s[Rate div 8 - 1] = s[Rate div 8 - 1] xor (0x80'u64 shl 56)
+func pad(s: var State, len: int, first = KeccakPad) =
+  ## The padding after `len` bytes of the last block: `first`, zeros, 0x80
+  s.bytes[len] = s.bytes[len] xor first
+  s.bytes[Rate - 1] = s.bytes[Rate - 1] xor 0x80
 
-func squeeze(s: State): Digest =
-  ## Trunc_n: the digest's first n bytes
-  var d {.noinit.}: Digest
-  copyMem(d[0].addr, s[0].addr, N)
-  d
+func squeeze[T](s: State): T =
+  ## The output's first `sizeof(T)` bytes: Trunc_n, or a whole digest
+  var output {.noinit.}: T
+  copyMem(output.addr, s.bytes[0].addr, sizeof(T))
+  output
 
-func hashOne*(s: var State, len: static int): Digest =
-  ## Pad after `len` bytes, permute, squeeze
-  static:
-    doAssert len < Rate
-
-  s.pad(len)
-  keccakF(s)
-  s.squeeze()
-
-func permute(states: var array[Width, State], count: int) =
+func permute*(states: var array[Width, State], count: int) =
   ## `keccakF` of `states[0 ..< count]`, in one call.
   ## Three states pass the last one twice: `keccakFx4` permutes it once.
   case count
@@ -248,162 +296,178 @@ func permute(states: var array[Width, State], count: int) =
   else:
     keccakFx4(states[0], states[1], states[2], states[count - 1])
 
-func hashGroup*(
-    states: var array[Width, State], count: int, len: static int
-): array[Width, Digest] =
-  ## `hashOne` of `states[0 ..< count]`, permuted together.
-  ## Digest i is state i's; the others are undefined.
-  static:
-    doAssert len < Rate
+func finishOne[T](s: var State, len: int): T =
+  ## Pad after `len` bytes, permute, squeeze
+  s.pad(len)
+  keccakF(s)
+  squeeze[T](s)
 
+func finishGroup[T](states: var array[Width, State], count, len: int): array[Width, T] =
+  ## `finishOne` of `states[0 ..< count]`, permuted together.
+  ## Output i is state i's; the others are undefined.
   for i in 0 ..< count:
     states[i].pad(len)
   states.permute(count)
 
-  var digests {.noinit.}: array[Width, Digest]
+  var outputs {.noinit.}: array[Width, T]
   for i in 0 ..< count:
-    digests[i] = states[i].squeeze()
+    outputs[i] = squeeze[T](states[i])
 
-  digests
+  outputs
+
+func hashOne*(s: var State, len: int): Digest =
+  ## Keccak-256 of a state holding `len` bytes, truncated to n
+  finishOne[Digest](s, len)
+
+func hashGroup*(
+    states: var array[Width, State], count: int, len: static int
+): array[Width, Digest] =
+  ## `hashOne` of `states[0 ..< count]`, permuted together
+  static:
+    doAssert len < Rate
+
+  finishGroup[Digest](states, count, len)
+
+func shakeGroup*[T](
+    states: var array[Width, State], count: int, outputs: var array[Width, T]
+) =
+  ## SHAKE256 of `states[0 ..< count]`, each holding `SecretsLen` bytes,
+  ## read to `sizeof(T)` bytes: output i is state i's.
+  ## - Its blocks come one after the other; the states, side by side.
+  ## - A longer read starts with the shorter one: it is one stream.
+  const Len = sizeof(T)
+  for i in 0 ..< count:
+    states[i].pad(SecretsLen, ShakePad)
+
+  var at = 0
+  while at < Len:
+    states.permute(count)
+    let n = min(Rate, Len - at)
+    for i in 0 ..< count:
+      let output = cast[ptr UncheckedArray[byte]](outputs[i].addr)
+      copyMem(output[at].addr, states[i].bytes[0].addr, n)
+    at += n
 
 # Tweakable hashes (FIPS 205 §11.2)
 # ------------------------------------------------------------
 #
-# Each is Trunc_n(Keccak-256(PK.seed | ADRS | M)). By the size of M:
-# - F, one digest: a chain step, or a FORS leaf from its secret
-# - H, two digests: a tree node from its children
-# - PRF, SK.seed: a chain's or a FORS leaf's secret
-# - T_l, many digests: a one-time key's chain ends, or the FORS roots
+# Each is Trunc_n(Keccak-256(P | ADRS | M)). By the size of M:
+# - F, one hash value: a chain step, or a FORS leaf from its secret
+# - H, two hash values: a tree node from its children
+# - T_l, many hash values: a one-time key's chain ends, or the FORS roots
+# Secrets are SHAKE256(P | ADRS | S) instead, read to many at once.
 #
-# F, H and PRF fill one state, which `seeded` or `hInput` builds.
+# F and H fill one state, which `seeded` or `hInput` builds.
 # Groups of them go through `hashGroup`.
 
 func hInput*(pkSeed: Digest, adrs: Adrs, left, right: Digest): State =
-  ## H's input: PK.seed | ADRS | left | right
+  ## H's input: P | ADRS | left | right
   var s = seeded(pkSeed, adrs, left)
-  s.absorb(8, right)
+  s.put(Prefix + N, right)
   s
 
 func hashH*(pkSeed: Digest, adrs: Adrs, left, right: Digest): Digest =
   var s = hInput(pkSeed, adrs, left, right)
   s.hashOne(HLen)
 
-func prf*(pkSeed: Digest, adrs: Adrs, skSeed: Seed): Digest =
-  var s = seeded(pkSeed, adrs, skSeed)
-  let digest = s.hashOne(PrfLen)
-  s.wipe() # it gives back SK.seed
-
-  digest
-
 func hashT*(pkSeed: Digest, adrs: Adrs, m: openArray[Digest]): Digest =
-  ## T_l over public digests, absorbed a lane at a time
+  ## T_l over at most `V` public hash values
+  var input {.noinit.}: array[Prefix + V * N, byte]
+  input.writeDigest(0, pkSeed)
+  copyMem(input[N].addr, adrs.raw[0].addr, AdrsLen)
+  copyMem(input[Prefix].addr, m[0].addr, m.len * N)
+
+  let len = Prefix + m.len * N
   var
     s: State
-    lane = 0
+    at = 0
+  while len - at >= Rate:
+    s.absorb(input.toOpenArray(at, at + Rate - 1))
+    keccakF(s)
+    at += Rate
+  s.absorb(input.toOpenArray(at, len - 1))
 
-  template absorbLanes(data: openArray[byte]) =
-    for i in 0 ..< data.len div 8:
-      var w {.noinit.}: uint64
-      copyMem(w.addr, data[8 * i].addr, 8)
-      s[lane] = s[lane] xor w
-      lane += 1
-      if lane == Rate div 8:
-        keccakF(s)
-        lane = 0
-
-  absorbLanes(pkSeed)
-  absorbLanes(adrs.raw)
-  for d in m:
-    absorbLanes(d)
-  s.pad(8 * lane)
-  keccakF(s)
-
-  s.squeeze()
+  s.hashOne(len - at)
 
 func hashTGroup*[L: static int](
     inputs: array[Width, array[L, byte]]
 ): array[Width, Digest] =
-  ## T_l of `Width` whole inputs, each PK.seed | ADRS | M, absorbed together.
-  ## Their length `L` is a multiple of 8 bytes.
-  static:
-    doAssert L mod 8 == 0
-
+  ## T_l of `Width` whole inputs, each P | ADRS | M, absorbed together
   const
     Blocks = L div Rate # whole blocks, before the padded one
     Tail = L mod Rate # bytes in the padded block
   var states: array[Width, State]
   for b in 0 ..< Blocks:
     for i in 0 ..< Width:
-      states[i].absorb(0, inputs[i].toOpenArray(b * Rate, b * Rate + Rate - 1))
+      states[i].absorb(inputs[i].toOpenArray(b * Rate, b * Rate + Rate - 1))
     states.permute(Width)
 
   for i in 0 ..< Width:
-    states[i].absorb(0, inputs[i].toOpenArray(L - Tail, L - 1))
+    states[i].absorb(inputs[i].toOpenArray(L - Tail, L - 1))
   states.hashGroup(Width, Tail)
 
-# Key derivation and the message hashes
+# The key derivation, the randomizer, the digest
 # ------------------------------------------------------------
 
-func expand*(sk: LeanSphincsSecretKey): ExpandedKey =
-  ## `slh_keygen_internal`'s derivation of PK.seed and SK.prf.
-  ## Builds `result` in place: no other copy of SK.prf is left on the stack.
-  result.skSeed = sk.seed
-  for domain in 0'u8 .. 1'u8:
-    var ctx: KeccakCtx
-    ctx.init()
-    ctx.update(SeedTag)
-    ctx.update(sk.seed)
-    ctx.update([domain])
-    var digest {.noinit.}: array[32, byte]
-    ctx.finish(digest)
-    ctx.wipe() # it absorbed SK.seed
+func expand*(key: var ExpandedKey, sk: LeanSphincsSecretKey) =
+  ## The key derivation: P and SK.prf, from one SHAKE256 read.
+  ## - The tag, six zeros and b stand in P's place: 18 bytes.
+  ## - Writes `key` in place: no other copy of S or SK.prf is left on the stack.
+  var
+    keysAdrs: Adrs # A(0, 0, KEYS)
+    states: array[Width, State]
+    outputs {.noinit.}: array[Width, array[N + 32, byte]]
+  keysAdrs.raw[9] = byte(Keys)
+  states[0].put(0, Tag)
+  states[0].bytes[N - 1] = byte(sk.profile.keptHeight)
+  states[0].put(N, keysAdrs.raw)
+  states[0].put(Prefix, sk.seed)
 
-    if domain == 0:
-      result.pkSeed = digest.readDigest(0)
-    else:
-      result.skPrf = digest
-    digest.wipe() # SK.prf, or the unused half of PK.seed's hash
+  states.shakeGroup(1, outputs)
+  states.wipe() # it absorbed S
 
-func prfMsg*(
-    skPrf: array[32, byte],
-    optRand: Digest,
-    message: array[LeanSphincsMessageSize, byte],
-): Digest =
-  ## PRF_msg: Trunc_n(Keccak-256(SK.prf | opt_rand | M')).
-  ## M' = 0x00 | len(ctx) | ctx | M, pure SLH-DSA's framing,
-  ## with the scheme's tag as the context (FIPS 205 Algorithms 22 and 24).
-  var ctx: KeccakCtx
-  ctx.init()
-  ctx.update(skPrf)
-  ctx.update(optRand)
-  ctx.update([0'u8, byte(SeedTag.len)])
-  ctx.update(SeedTag)
-  ctx.update(message)
+  key.skSeed = sk.seed
+  key.pkSeed = outputs[0].readDigest(0)
+  copyMem(key.skPrf[0].addr, outputs[0][N].addr, 32)
+  outputs.wipe() # SK.prf
 
-  var digest {.noinit.}: array[32, byte]
-  ctx.finish(digest)
-  ctx.wipe() # it absorbed SK.prf
+func randomizerBase*(skPrf: array[32, byte], pkSeed: Digest, message: Message): Digest =
+  ## R0 = Trunc_n(Keccak-256(SK.prf | P | M')), with M' = FRAME | m.
+  ## The randomizer's search starts from it.
+  var s: State
+  s.put(0, skPrf)
+  s.put(32, pkSeed)
+  s.put(32 + N, Frame)
+  s.put(32 + N + Frame.len, message)
+  let r0 = s.hashOne(RandomizerLen)
+  s.wipe() # it gives back SK.prf
 
-  digest.readDigest(0)
+  r0
 
-func hMsg*(
-    r, pkSeed, pkRoot: Digest, message: array[LeanSphincsMessageSize, byte]
-): array[32 * DigestCalls, byte] =
-  ## H_msg in counter mode: Keccak-256(R | PK.seed | PK.root | M | BE_32(i)).
-  ## Its first `DigestBytes` bytes are the digest. M is not framed.
-  var z: KeccakCtx
-  z.init()
-  z.update(r)
-  z.update(pkSeed)
-  z.update(pkRoot)
-  z.update(message)
+func digestInput*(pkSeed, pkRoot: Digest, message: openArray[byte]): State =
+  ## H_msg's input R | P | root | M', but R: its n bytes are zero.
+  ## `message`: 36 bytes, checked by the caller.
+  var s: State
+  s.put(N, pkSeed)
+  s.put(2 * N, pkRoot)
+  s.put(3 * N, Frame)
+  s.put(3 * N + Frame.len, message)
 
-  var digests {.noinit.}: array[32 * DigestCalls, byte]
-  for i in 0 ..< DigestCalls:
-    var call = z
-    call.update(toBytesBE(uint32 i))
-    call.finish(digests.toOpenArray(32 * i, 32 * i + 31))
+  s
 
-  digests
+func withRandomizer*(input: State, r: Digest): State =
+  var s = input
+  s.put(0, r)
+  s
+
+func digestOf*(s: var State): MessageDigest =
+  ## H_msg: Keccak-256 of a `digestInput` with its randomizer
+  finishOne[MessageDigest](s, DigestLen)
+
+func digestGroup*(
+    states: var array[Width, State], count: int
+): array[Width, MessageDigest] =
+  ## `digestOf` of `states[0 ..< count]`, permuted together
+  finishGroup[MessageDigest](states, count, DigestLen)
 
 {.pop.}

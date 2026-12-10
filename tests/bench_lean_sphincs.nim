@@ -8,10 +8,11 @@
 # at your option. This file may not be copied, modified, or distributed except
 # according to those terms.
 
-## leanSPHINCS benchmark, the same as Constantine's `bench_lean_sphincs`:
-## - the same key, and 16 messages signed round-robin
-## - verify x2000
-## - its Keccak-256 of the 16 signatures is the one Constantine and leanVM print
+## leanSPHINCS benchmark:
+## - the standard profile: one key, 64 messages, verify x2000
+## - the automated profile: its key on the taskpool, then the same messages
+## - the Keccak-256 of the 64 standard signatures, to compare runs
+## Each row: the mean time of one operation.
 ##
 ## Run: ./env.sh nim c -r -d:release tests/bench_lean_sphincs.nim
 
@@ -23,10 +24,9 @@ import
   ../execution_chain/crypto/lean_sphincs
 
 const
-  NumMessages = 16
-    # Signing time varies with the message, through the WOTS+C counter search:
-    # every run signs the same messages.
-  Sha3 = keccakSha3 and defined(arm64) and defined(macosx)
+  NumMessages = 64
+    # Signing time varies with the message, through the randomizer's and
+    # the counters' searches: every row signs the same messages.
   Avx2 = keccakAvx2 and defined(amd64) and (defined(gcc) or defined(clang))
 
 when Avx2:
@@ -34,20 +34,19 @@ when Avx2:
 
 proc keccakBackend(): string =
   ## How `keccakFx4` permutes its four states, on this machine
-  when Sha3:
-    "two at once, with ARM64's SHA3 instructions"
-  elif Avx2:
-    if hasAvx2(): "four at once, with AVX2" else: "one at a time: this CPU has no AVX2"
-  else:
-    "one at a time"
+  when Avx2:
+    if hasAvx2():
+      return "four at once, with AVX2"
+  if hasSha3(): "two at once, with ARM64's SHA3 instructions" else: "one at a time"
 
 template bench(op: string, iters: int, body: untyped) =
+  ## The mean time of `iters` runs of `body`, which sees the run's number as `i`
   block:
     let start = getMonoTime()
-    for _ in 0 ..< iters:
+    for i {.inject.} in 0 ..< iters:
       body
-    let us = float(inNanoseconds(getMonoTime() - start) div iters) / 1e3
-    echo alignLeft(op, 50), align(formatFloat(us, ffDecimal, 1) & " µs", 13)
+    let ms = float(inNanoseconds(getMonoTime() - start) div iters) / 1e6
+    echo alignLeft(op, 56), align(formatFloat(ms, ffDecimal, 3) & " ms", 14)
 
 proc main() {.raises: [CatchableError].} =
   var sk: LeanSphincsSecretKey
@@ -58,12 +57,19 @@ proc main() {.raises: [CatchableError].} =
     for i in 0 ..< LeanSphincsMessageSize:
       messages[k][i] = byte((7 * i + 3 + k) and 0xFF)
 
+  let
+    numThreads = countProcessors()
+    threads = ", " & $numThreads & " threads"
+  var tp = Taskpool.new(numThreads = numThreads)
+
   echo "Keccak, groups of four states: ", keccakBackend()
-  echo "-".repeat(64)
+  echo "-".repeat(70)
+
+  # Standard profile
 
   # Warm-up: lets the CPU reach its top frequency before the first measurement
   var pk: LeanSphincsPublicKey
-  for _ in 0 ..< 20:
+  for _ in 0 ..< 10:
     pk.keyGen(sk)
 
   bench("key generation", 10):
@@ -71,64 +77,67 @@ proc main() {.raises: [CatchableError].} =
 
   var
     sigs = newSeq[LeanSphincsSignature](NumMessages)
-    k = 0
     signed = true
-  bench("sign (" & $NumMessages & " messages)", NumMessages):
-    signed = signed and sigs[k].sign(sk, messages[k])
-    k += 1
+  bench("sign from the secret key", NumMessages):
+    signed = signed and sigs[i].sign(sk, messages[i])
   doAssert signed
 
   var verified = true
-  k = 0
   bench("verify", 2000):
-    let m = k mod NumMessages
+    let m = i mod NumMessages
     verified = verified and verify(pk, messages[m], sigs[m])
-    k += 1
   doAssert verified
-  echo "-".repeat(64)
+  echo "-".repeat(70)
 
-  let signingKey = new LeanSphincsSigningKey # 32 KiB, on the heap
+  var signingKey: LeanSphincsSigningKey
   bench("signing key (top tree)", 10):
-    signingKey[].init(sk)
+    signingKey.init(sk)
   var withSigningKey = newSeq[LeanSphincsSignature](NumMessages)
-  k = 0
   bench("sign with a signing key", NumMessages):
-    signed = signed and withSigningKey[k].sign(signingKey[], messages[k])
-    k += 1
+    signed = signed and withSigningKey[i].sign(signingKey, messages[i])
   doAssert signed and withSigningKey == sigs
-  echo "-".repeat(64)
+  echo "-".repeat(70)
 
-  let
-    numThreads = countProcessors()
-    threads = ", " & $numThreads & " threads"
-  var
-    tp = Taskpool.new(numThreads = numThreads)
-    pkParallel: LeanSphincsPublicKey
+  var pkParallel: LeanSphincsPublicKey
   bench("keyGenParallel" & threads, 10):
     tp.keyGenParallel(pkParallel, sk)
   doAssert pkParallel == pk
 
   var parallelSigs = newSeq[LeanSphincsSignature](NumMessages)
-  k = 0
-  bench("signParallel" & threads, NumMessages):
-    signed = signed and tp.signParallel(parallelSigs[k], sk, messages[k])
-    k += 1
+  bench("signParallel from the secret key" & threads, NumMessages):
+    signed = signed and tp.signParallel(parallelSigs[i], sk, messages[i])
   doAssert signed and parallelSigs == sigs
 
-  k = 0
   bench("signParallel with a signing key" & threads, NumMessages):
-    signed = signed and tp.signParallel(parallelSigs[k], signingKey[], messages[k])
-    k += 1
+    signed = signed and tp.signParallel(parallelSigs[i], signingKey, messages[i])
   doAssert signed and parallelSigs == sigs
+  signingKey.clear()
+  echo "-".repeat(70)
+
+  # Automated profile: its key is ~145 million permutations, on the taskpool only
+
+  var automated = sk
+  automated.profile = LeanSphincsProfile.automated
+  bench("automated: initParallel" & threads, 1):
+    tp.initParallel(signingKey, automated)
+
+  var automatedSigs = newSeq[LeanSphincsSignature](NumMessages)
+  bench("automated: sign with a signing key", NumMessages):
+    signed = signed and automatedSigs[i].sign(signingKey, messages[i])
+  doAssert signed
+
+  bench("automated: signParallel with a signing key" & threads, NumMessages):
+    signed = signed and tp.signParallel(parallelSigs[i], signingKey, messages[i])
+  doAssert signed and parallelSigs == automatedSigs
   tp.shutdown()
-  signingKey[].clear()
-  echo "-".repeat(64)
+  signingKey.clear()
+  echo "-".repeat(70)
 
   var all: seq[byte]
   for sig in sigs:
     all.add sig.raw
   var digest: array[32, byte]
   keccak256Xkcp(all, digest)
-  echo "Keccak-256 of the ", NumMessages, " signatures: ", digest.toHex()
+  echo "Keccak-256 of the ", NumMessages, " standard signatures: ", digest.toHex()
 
 main()

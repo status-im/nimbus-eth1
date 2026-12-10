@@ -11,46 +11,76 @@
 ## leanSPHINCS: the stateless hash-based signature of lean Ethereum.
 ##
 ## Interface:
-## - `keyGen(pk, sk)`: the 32-byte public key of a 32-byte secret key
-## - `sign(sig, sk, msg)`: sign a 32-byte message; true unless signing failed
-## - `verify(pk, msg, sig)`: true for a valid signature
+## - `keyGen(pk, sk)`: the 36-byte public key of a secret key
+## - `sign(sig, sk, msg)`: sign a 36-byte message; true unless signing failed
+## - `verify(pk, msg, sig)`: true for a valid signature, of either profile.
+##   Also on raw bytes, three `openArray[byte]`: false if a length is wrong.
 ## - many messages: `init` a `LeanSphincsSigningKey`, `sign` with it, `clear` it
 ## - on a `Taskpool`: `keyGenParallel`, `initParallel`, `signParallel`, same results
 ##
+## Two kinds of keys, picked by the secret key's `profile`:
+## - `standard`, the default: for users who sign now and then.
+##   Up to 340 000 signatures. Quick to create (~40 ms on an M4), 37 KiB.
+## - `automated`: for services that sign all the time.
+##   Up to 32 610 000 signatures. Slow to create (~1 s on 14 threads), 9 MiB.
+## - The difference: how much of the top tree the key builds.
+##   Standard builds 1 024 of its 262 144 leaves, placeholders above them;
+##   automated builds them all.
+## - Both: 143-bit security, the same signatures, the same `verify`.
+## - The same seed gives a different public key under each profile.
+##
+## E.g. `LeanSphincsSecretKey(seed: seed, profile: automated)`.
+##
 ## The scheme:
-## - SLH-DSA (FIPS 205) over Keccak-256, truncated to n = 16 bytes
-## - WOTS+C one-time signatures: a counter replaces the checksum
-## - a hypertree of 3 layers, of heights 8, 8 and 10 (bottom first)
-## - FORS few-time signatures: 24 trees of height 10
+## - SLH-DSA (FIPS 205) over Keccak-256, truncated to n = 18 bytes;
+##   secrets from SHAKE256
+## - WOTS+C one-time signatures: 36 digits of 4 bits, of sum 340, with a counter
+## - a hypertree of 3 layers, of heights 5, 5 and 18 (bottom first);
+##   the top tree pruned to the profile's kept part
+## - FORS few-time signatures: 16 trees of height 10
 ##
 ## Sizes:
-## - public key: 32 bytes
-## - signature: 7740 bytes
-## - verification: 515 Keccak-f[1600] permutations
+## - public key: 36 bytes
+## - signature: 5646 bytes
+## - verification: 829 Keccak-f[1600] permutations
 ##
 ## Signing is deterministic and stateless.
-## A key signs at most 2^30 messages.
 ##
-## Keys and signatures are byte-identical to leanVM's `crates/lean_sphincs`
-## and to Constantine's `lean_sphincs`.
+## Timing:
+## - `verify`: variable-time. Everything it computes is public.
+## - Signing: S and SK.prf only ever go through Keccak. Its branches and memory
+##   indices come from values the signature makes public, except one:
+##   the number of randomizer tries, i, which its time reveals, roughly.
+## - R = R0 + i is in the signature, so that reveals R0, roughly.
+##   Harmless: R0 is a keyed hash of the message: unpredictable without SK.prf,
+##   and telling nothing of it.
+## - Standard profile: ~256 tries on average. Automated: always one.
+##
+## Threads:
+## - A prepared `LeanSphincsSigningKey` is read-only while it signs:
+##   any number of threads may sign with it at once, with `sign` or `signParallel`.
+## - `init`, `initParallel` and `clear` change it: call them only while nothing
+##   signs with it. `clear` frees its nodes: a signature still in progress would
+##   read freed memory.
 ##
 ## The code, in `lean_sphincs/`, each file using the ones before it:
 ## - `primitives`: constants, types, Keccak on one block, the tweakable hashes
-## - `helpers`: the signature layout, addresses, digest fields, tree indices
+## - `helpers`: the signature layout, addresses, digest fields, digits, tree indices
 ## - `sphincs`: WOTS+C, the Merkle trees, FORS, and this API on one thread
 ## - `parallel`: the API on a taskpool
 ##
 ## References:
-## - leanVM: https://github.com/leanEthereum/leanVM
-##   (`crates/lean_sphincs`, `doc/lean_sphincs/main.tex`, `formal/lean_sphincs`)
+## - the specification: https://github.com/ethereum/lean-sphincs
+##   (`formal/Scheme/Spec.lean`, normative; `evm/sphincs.py`, a reference signer)
 ## - FIPS 205: https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.205.pdf
 
 {.push raises: [], gcsafe.}
 
-import ./lean_sphincs/[primitives, sphincs, parallel]
+import
+  ./lean_sphincs/[primitives, sphincs, parallel]
 
 export
-  LeanSphincsSecretKey, LeanSphincsPublicKey, LeanSphincsSignature,
+  LeanSphincsProfile, LeanSphincsSecretKey, LeanSphincsPublicKey, LeanSphincsSignature,
   LeanSphincsSecretKeySize, LeanSphincsPublicKeySize, LeanSphincsMessageSize,
   LeanSphincsSignatureSize, sphincs, parallel
 
