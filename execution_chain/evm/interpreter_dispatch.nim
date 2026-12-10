@@ -270,11 +270,13 @@ proc execCallOrCreate*(cParam: Computation) =
     c.child = nil
     c = p
 
-func postExecComputation*(c: Computation) =
+proc postExecComputation*(c: Computation) =
   if c.isSuccess:
     if c.fork < FkLondon:
       # EIP-3529: Reduction in refunds
       c.refundSelfDestruct()
+    if c.fork >= FkBogota:
+      c.vmState.ledger.commitAllPendingDelegations()
   c.vmState.status = c.isSuccess
 
 # ------------------------------------------------------------------------------

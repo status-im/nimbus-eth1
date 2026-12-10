@@ -46,6 +46,10 @@ proc validateAuthorization(auth: Authorization, vmState: BaseVMState): Opt[addre
     if not isDelegation(code):
       return Opt.none(addresses.Address)
 
+  # EIP-7851: the key of an ECDSA-disabled authority authorizes nothing.
+  if vmState.fork >= FkBogota and isEcdsaDisabledDelegation(code):
+    return Opt.none(addresses.Address)
+
   # 6. Verify the nonce of authority is equal to nonce.
   if ledger.getNonce(authority) != auth.nonce:
     return Opt.none(addresses.Address)

@@ -41,6 +41,8 @@ type
     EvmInvalidParam
     InvalidInpureContext
     CallToProtocolVerifier
+    SelfDelegateToInvalidDelegate
+    SelfDelegateWithoutDelegation
 
   EvmErrorObj* = object
     code*: EvmErrorCode

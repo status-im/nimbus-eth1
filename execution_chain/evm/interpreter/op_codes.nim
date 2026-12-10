@@ -176,7 +176,11 @@ type
 
     Log4 =           0xa4, ## Append log record with four topics.
 
-    Nop0xA5, Nop0xA6, Nop0xA7, Nop0xA8, Nop0xA9,
+    Nop0xA5, Nop0xA6,
+
+    SetSelfDelegate = 0xa7, ## The opcode updates only authority.
+
+    Nop0xA8, Nop0xA9,
 
     Approve =        0xaa, ## Exits current EVM call frame successfully.
 

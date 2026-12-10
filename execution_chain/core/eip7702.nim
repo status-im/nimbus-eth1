@@ -47,7 +47,7 @@ func authority*(auth: Authorization): Opt[Address] =
 
   ok(keccak256(pubkey).to(Address))
 
-export isDelegation
+export isDelegation, isEcdsaDisabledDelegation
 
 func addressToDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
   assign(result.toOpenArray(0, 2), EIP7702_DELEGATION_PREFIX)
@@ -58,3 +58,8 @@ func parseDelegationAddress*(code: CodeBytesRef): Opt[Address] =
     return Opt.none(Address)
 
   Opt.some(Address(slice[20](code, 3, 22)))
+
+func addressToDisabledDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
+  assign(result.toOpenArray(0, 2), EIP7851_DELEGATION_PREFIX)
+  assign(result.toOpenArray(3, 22), auth.data)
+  

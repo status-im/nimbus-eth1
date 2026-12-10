@@ -158,10 +158,20 @@ func isDelegation*(code: openArray[byte]): bool =
   code.len == EIP7702_DELEGATION_SIZE and
     code[0] == EIP7702_DELEGATION_PREFIX[0] and
     code[1] == EIP7702_DELEGATION_PREFIX[1] and
-    code[2] == EIP7702_DELEGATION_PREFIX[2]
+    code[2] == EIP7702_DELEGATION_PREFIX[2] or 
+    code[2] == EIP7851_DELEGATION_PREFIX[2]
 
 template isDelegation*(code: CodeBytesRef): bool =
   isDelegation(code.bytes())
+
+func isEcdsaDisabledDelegation*(code: openArray[byte]): bool =
+  code.len == EIP7702_DELEGATION_SIZE and
+    code[0] == EIP7851_DELEGATION_PREFIX[0] and
+    code[1] == EIP7851_DELEGATION_PREFIX[1] and
+    code[2] == EIP7851_DELEGATION_PREFIX[2]
+
+template isEcdsaDisabledDelegation*(code: CodeBytesRef): bool =
+  isEcdsaDisabledDelegation(code.bytes())
 
 func storedJumpdests*(code: openArray[byte]): seq[byte] =
   if not isDelegation(code):

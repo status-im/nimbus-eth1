@@ -469,6 +469,9 @@ proc validateTransaction*(
   if code.len > 0 and not (delegated and vmState.hardFork >= Prague):
     return err(&"invalid tx: sender is not an EOA. sender={sender.toHex}, codeLen={code.len}")
 
+  if vmState.hardFork >= Bogota and isEcdsaDisabledDelegation(code):
+    return err("invalid tx: ECDSA-disabled delegation")
+
   if not skipNonceCheck:
     let
       nonce = ledger.getNonce(sender)

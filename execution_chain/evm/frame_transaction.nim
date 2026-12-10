@@ -38,6 +38,10 @@ type
     snapshot*        : FrameSnapshotRef
     error*           : string
 
+const
+  SET_DELEGATE_SELECTOR* = address"0x00000000000000000000000000000000ca5eb5e1"
+  SET_DELEGATE_DATA_LENGTH* = 36
+
 func hash*(v: AccountSlot): Hash {.inline.} =
   var h: Hash = 0
   h = h !& hash(v.address)

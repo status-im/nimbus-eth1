@@ -79,6 +79,8 @@ const
   EIP7702_DELEGATION_PREFIX* =              [0xEF.byte, 0x01, 0x00]
   EIP7702_DELEGATION_SIZE* =                23
 
+  EIP7851_DELEGATION_PREFIX* =              [0xEF.byte, 0x01, 0x01]
+
   # EIP
   MaxPrecompilesAddr* =                     0xFFFF
 

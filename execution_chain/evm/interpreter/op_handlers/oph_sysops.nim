@@ -16,7 +16,7 @@
 
 import
   stew/assign2,
-    ../../../core/eip8037,
+    ../../../core/[eip8037, eip7702, eip7851],
   ../../evm_errors,
   ../../computation,
   ../../memory,
@@ -196,6 +196,30 @@ proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
   cpt.selfDestruct(beneficiary)
   ok()
 
+proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
+  ## 0xa7, EIP-7851 The opcode updates only authority
+  ? cpt.checkInStaticContext()
+  let
+    delegateAddress = ? cpt.stack.popAddress()
+    accessGas = cpt.gasEip8038AccountCheck(delegateAddress)
+
+  ? cpt.opcodeGasCost(SetSelfDelegate,
+      OPCODE_SETSELFDELEGATE + accessGas,
+      reason = "EIP-7851: SetSelfDelegate")
+
+  let
+    code = cpt.getCode(cpt.msg.currentTarget)
+
+  if code.parseDelegationAddress().isNone:
+    return err(opErr(SelfDelegateWithoutDelegation))
+
+  ? cpt.vmState.checkEcdsaDisabledDelegate(delegateAddress)
+  cpt.vmState.ledger.setPendingDelegation(
+    cpt.msg.currentTarget,
+    addressToDisabledDelegation(delegateAddress))
+
+  ok()
+
 # ------------------------------------------------------------------------------
 # Public, op exec table entries
 # ------------------------------------------------------------------------------
@@ -256,7 +280,13 @@ const
      forks: VmOpAmsterdamAndLater,
      name: "selfDestructEIP8037",
      info: "EIP8037: Halt execution and register account for later deletion",
-     exec: selfDestructEIP8037Op)]
+     exec: selfDestructEIP8037Op),
+
+    (opCode: SetSelfDelegate, ## 0xa7, EIP-7851 The opcode updates only authority
+     forks: VmOpBogotaAndLater,
+     name: "SetSelfDelegate",
+     info: "EIP-7851: The opcode updates only authority",
+     exec: setSelfDelegateOp)]
 
 # ------------------------------------------------------------------------------
 # End

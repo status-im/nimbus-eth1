@@ -224,6 +224,7 @@ type
       ## Code set in this savepoint, by code hash (stateless execution and
       ## witness collection only). Reads of that hash later in the block are
       ## served from it, so the witness omits that code.
+    pendingDelegations: Table[Address, seq[byte]]
 
 const
   EMPTY_STATEMENT = CoreDbAccount(
@@ -688,6 +689,7 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   ledger.savePoint.accessList.mergeAndReset(savePoint.accessList)
   ledger.savePoint.selfDestruct.mergeAndReset(savePoint.selfDestruct)
   ledger.savePoint.writtenCode.mergeAndReset(savePoint.writtenCode)
+  ledger.savePoint.pendingDelegations.mergeAndReset(savePoint.pendingDelegations)
 
   if ledger.savePoint.parentSavePoint.isNil:
     for codeHash, code in savePoint.pendingCode:
@@ -900,6 +902,12 @@ proc originalAccountEmpty*(ledger: LedgerRef, address: Address): bool =
   if acc.isNil:
     return true
   acc.originalStatement.isEmpty()
+
+proc newlyCreated*(ledger: LedgerRef, address: Address): bool =
+  let acc = ledger.getAccount(address, false)
+  if acc.isNil:
+    return false
+  NewlyCreated in acc.flags
 
 proc touch*(ledger: LedgerRef, address: Address) =
   ## Force an account to be written to the database on the next `persist` even
@@ -1418,6 +1426,16 @@ func copySelfDestruct*(ledger: LedgerRef): HashSet[Address] =
 
 func restoreSelfDestruct*(ledger: LedgerRef, selfDestruct: sink HashSet[Address]) =
   ledger.savePoint.selfDestruct = move(selfDestruct)
+
+func setPendingDelegation*(ledger: LedgerRef, address: Address, indicator: openArray[byte]) =
+  ledger.savePoint.pendingDelegations[address] = @indicator
+
+proc commitAllPendingDelegations*(ledger: LedgerRef) =
+  # make sure all savePoint already committed
+  doAssert(ledger.savePoint.parentSavePoint.isNil)
+  for address, indicator in ledger.savePoint.pendingDelegations:
+    ledger.setCode(address, indicator)
+  ledger.savePoint.pendingDelegations.clear()
 
 # ------------------------------------------------------------------------------
 # Public virtual read-only methods

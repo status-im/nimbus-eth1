@@ -374,7 +374,7 @@ template getCurrentFrameIndex*(vmState: BaseVMState): int =
 
 template getCurrentFrame*(vmState: BaseVMState): ptr TransactionFrame =
   vmState.txCtx.tx.frames[vmState.frameCtx.snapshot.currentFrameIndex].addr
-  
+
 template getMaxCost*(vmState: BaseVMState): UInt256 =
   vmState.frameCtx.maxCost
 
@@ -432,10 +432,9 @@ func frameOutcomeFailure*(vmState: BaseVMState, executionGas: GasInt) =
     gasUsed: executionGas,
   )
 
-func frameOutcome*(vmState: BaseVMState, status: bool, executionGas: GasInt, stateGas: GasInt) =
+func frameOutcome*(vmState: BaseVMState, status: uint, executionGas: GasInt, stateGas: GasInt) =
   vmState.frameCtx.snapshot.receipts.add FrameReceipt(
-    status: if status: FRAME_STATUS_SUCCESS
-            else: FRAME_STATUS_FAILURE,
+    status: status.uint8,
     gasUsed: executionGas,
     stateGasUsed: stateGas,
   )

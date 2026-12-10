@@ -155,6 +155,9 @@ const
   ACCESS_LIST_STORAGE_KEY_COST_8038* = COLD_STORAGE_ACCESS_8038 - WARM_ACCESS
   ACCESS_LIST_ADDRESS_COST_8038*     = COLD_ACCOUNT_ACCESS_8038 - WARM_ACCESS
 
+  # EIP-7851
+  OPCODE_SETSELFDELEGATE* = 9600
+
 template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
 
   ## Generate the gas cost for each forks and store them in a const
@@ -489,6 +492,9 @@ template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
     func fixed(gasFeeKind: static[GasFeeKind]): GasCost =
       GasCost(kind: GckFixed, cost: static(GasInt(FeeSchedule[gasFeeKind])))
 
+    func later(gasFeeKind: static[GasFeeKind]): GasCost =
+      GasCost(kind: GckLater, cost: static(GasInt(FeeSchedule[gasFeeKind])))
+
     func fixedOrLater(gasFeeKind: static[GasFeeKind]): GasCost =
       when fork < FkBerlin:
         GasCost(kind: GckFixed, cost: static(GasInt(FeeSchedule[gasFeeKind])))
@@ -686,6 +692,9 @@ template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
           Log2:           memExpansion `prefix gasLog2`,
           Log3:           memExpansion `prefix gasLog3`,
           Log4:           memExpansion `prefix gasLog4`,
+
+          # a7: SetSelfDelegate
+          SetSelfDelegate: later GasZero,
 
           # aa: Approve
           Approve:        memExpansion `prefix gasHalt`,
