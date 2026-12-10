@@ -46,6 +46,14 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       if code.len <= 0:
         return err("No code found for builder deposit or exit requests contract")
 
+    if vmState.fork >= FkBogota and (
+      msg.currentTarget == VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS or
+      msg.currentTarget == BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS
+    ):
+      # EIP-8483 dictates that the code must be present, or else block is invalid
+      if code.len <= 0:
+        return err("No code found for validator or builder PQ registration requests contract")
+
     if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
       return ok(code)
 
