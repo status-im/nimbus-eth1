@@ -22,6 +22,7 @@ import
     test_forked_chain,
     test_forked_chain_blockhash,
     test_forkid,
+    test_frame_tx_hash,
     test_genesis,
     test_getproof_json,
     test_aristo_proof,

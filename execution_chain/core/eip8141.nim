@@ -18,7 +18,10 @@ import
   ../evm/[evm_errors, state],
   ../constants,
   ../compile_info,
-  ../transaction/call_types
+  ../transaction/call_types,
+  ./eip8141_hash
+
+export eip8141_hash
 
 from ./eip8037 import CREATE_ACCOUNT_STATE_GAS
 
@@ -195,75 +198,6 @@ func provesClaim*(tx: Transaction,
        msg == claim.msg:
       return true
   false
-
-proc appendFrame(w: var RlpWriter, frame: TransactionFrame) =
-  w.startList(6)
-  w.append(frame.mode)
-  w.append(frame.flags)
-  w.append(frame.target)
-  block:
-    w.startList(2)
-    w.append(frame.gasLimit)
-    w.append(frame.stateGasLimit)
-  w.append(frame.value)
-  if frame.mode == PROOF_MODE:
-    w.startList(2)
-    w.append(frame.data.toOpenArray(0, PROOF_CLAIM_LENGTH-1))
-    w.append(uint64(frame.data.len - PROOF_CLAIM_LENGTH))
-  else:
-    w.append(frame.data)
-
-proc appendFrames(w: var RlpWriter, frames: openArray[TransactionFrame]) =
-  w.startList(frames.len)
-  for frame in frames:
-    w.appendFrame(frame)
-
-proc encodeFrameTransaction(w: var RlpWriter, tx: Transaction) =
-  w.appendDetached(uint8(TxEip8141))
-  w.startList(7)
-  w.append(tx.chainId)
-  w.append(tx.nonceKeys)
-  w.append(tx.nonceSeq)
-  w.append(tx.sender)
-  w.appendFrames(tx.frames)
-  block:
-    w.startList(2)
-    w.append(tx.maxFeePerGas)
-    w.append(tx.maxPriorityFeePerGas)
-  w.append(tx.versionedHashes)
-
-proc computeFrameSignatureHash*(tx: Transaction): Hash32 =
-  var tracker: DynamicRlpLengthTracker
-  tracker.initLengthTracker()
-  tracker.encodeFrameTransaction(tx)
-  var writer = initHashWriter(tracker)
-  writer.encodeFrameTransaction(tx)
-  writer.finish
-
-type
-  HashHolder = object
-    signatureHash: Hash32
-    witnessHash: Hash32
-
-proc append*(w: var RlpWriter, h: HashHolder) =
-  w.appendDetached(uint8(TxEip8141))
-  w.startList(2)
-  w.append(h.signatureHash)
-  w.append(h.witnessHash)
-
-proc computeFrameTransactionHash*(tx: Transaction): Hash32 =
-  proc computeWitnessHash(tx: Transaction): Hash32 =
-    withKeccak256:
-      for frame in tx.frames:
-        if frame.mode == PROOF_MODE:
-          let hash = keccak256(frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1))
-          h.update(hash.data)
-  let
-    h = HashHolder(
-      signatureHash: computeFrameSignatureHash(tx),
-      witnessHash: computeWitnessHash(tx),
-    )
-  computeRlpHash(h)
 
 proc attemptApproval*(vmState: BaseVMState,
                      frame: TransactionFrame,

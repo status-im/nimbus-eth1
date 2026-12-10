@@ -31,6 +31,7 @@ import
   ../eip7594,
   ../validate,
   ../pooled_txs,
+  ../tx_hash,
   ./tx_tabs,
   ./tx_item
 
@@ -400,7 +401,7 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       chainId = xp.chain.com.chainId
     return err(txErrorChainIdMismatch)
 
-  let (size, id) = getEncodedLengthAndHash(ptx.tx)
+  let (size, id) = getEncodedLengthAndTxHash(ptx.tx)
   if ptx.tx.txType == TxEip4844:
     if size > BLOB_TX_MAX_SIZE:
       return err(txErrorOversized)
