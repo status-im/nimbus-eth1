@@ -130,7 +130,7 @@ proc downloadInit*(
       ctx.accUnproc.synced = true
       info info & ": Continue downloading pivot state data",
         pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
-        cycle=(1+accState.cycle), nAccRefetch=ctx.accRefresh.len
+        cycle=(1+accState.cycle)
     else:                                           # no account state yet
       let firstPivot = ctx.getFirstPivotFromFinNumber(info)
       ?ctx.verifyAmsterdamOrLater(info)
@@ -151,15 +151,6 @@ proc downloadInit*(
   elif ctx.pool.pivotNum == 0:                      # should not happen
     ctx.accUnproc.clear()
     return err()
-
-  # Add marked account addresses. In case `startDownloading()` was called
-  # there is nothing to do as the missing range is the full interval. But
-  # in that case there would be no marked list either.
-  for w in ctx.accRefresh.items:
-    let accKey = w.computeAccPath.to(ItemKey)
-    if not ctx.accUnproc.covered(accKey):
-      ctx.accUnproc.unprocessed.merge accKey
-  ctx.accRefresh.clear()
 
   ctx.accountDownloadMetricsUpdate()
   ctx.storageDownloadMetricsUpdate(info)

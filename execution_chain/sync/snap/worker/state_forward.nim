@@ -111,11 +111,11 @@ template applyAccChanges(
       ): auto =
   ## Async template
   ##
-  ## Apply BAL to account, returns `true` if the storage root was reset to
-  ## zero. In that case, the accounts record must be reloaded and updated
-  ## later in the state download phase.
+  ## Apply BAL to account, returns an account path if the storage root was
+  ## reset to zero. In that case, the accounts record must be reloaded and
+  ## updated later in the state download phase.
   ##
-  var bodyRc = Opt[bool].err()
+  var bodyRc = Opt[Opt[Hash32]].err()
   block body:
     let
       adb = ctx.pool.cacheDB
@@ -136,7 +136,7 @@ template applyAccChanges(
         # If this account record does not exists yet and is to be fetched
         # in the next download round, then there is nothing to do, here.
         if accMiss.ranges.covered(accPath.to(ItemKey)):
-          bodyRc = typeof(bodyRc).ok(false)
+          bodyRc = typeof(bodyRc).ok(Opt.none(Hash32))
           break body                                # ignore for now
         # A new account will be created and silently added if it is not in
         # the range of accounts to be fetched.
@@ -235,13 +235,14 @@ template applyAccChanges(
           adb.clearFlatSlot(accPath, info).isOkOr:  # delete all account slots
             break body
 
-      bodyRc = typeof(bodyRc).ok(false)             # nothing to do
+      bodyRc = typeof(bodyRc).ok(Opt.none(Hash32))  # nothing to do
       break body
 
     adb.putFlatAcc(accPath, acc, info).isOkOr:      # persist account record
       break body                                    # failed
 
-    bodyRc = typeof(bodyRc).ok(resetHashOk)
+    bodyRc = if resetHashOk: typeof(bodyRc).ok(Opt.some(accPath))
+             else: typeof(bodyRc).ok(Opt.none(Hash32))
     # End `block body`
 
   bodyRc
@@ -297,13 +298,14 @@ template stateForward*(
         break
 
       for w in bal[]:
-        let changedOk = ctx.applyAccChanges(w, timer, info).valueOr:
+        let maybeAccPath = ctx.applyAccChanges(w, timer, info).valueOr:
           error info & ": Error applying BAL account changes", pivot=pivotNum,
             newState=accState.number, dist, cycle=accState.cycle,
             accAddr=($w.address), accPath=w.address.computeAccPath.toStr
           break body                                # failed
-        if changedOk:
-          ctx.accRefresh.incl w.address
+        # Import as missing account address if marked for refresh
+        maybeAccPath.isErrOr:
+          accState.ranges.merge value.to(ItemKey)
 
     # Update pivot and forward block numbers if there was some progress
     if pivotNum < accState.number:
