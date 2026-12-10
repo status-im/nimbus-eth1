@@ -14,9 +14,9 @@ import
   results,
   ./types,
   ./interpreter/[gas_meter, gas_costs, utils/utils_numeric],
-  eth/common/keys,
+  eth/common/[keys, hashes],
   nimcrypto/[ripemd, utils],
-  stew/assign2,
+  stew/[assign2, byteutils],
   ../common/evmforks,
   ../core/[eip4844, eip7702],
   ../db/ledger,
@@ -148,6 +148,8 @@ const
     paEcRecoverAddress
   ]
 
+  VOUCH_PREFIX = keccak256(toBytes("EIP-8151 vouch"))
+
 # ------------------------------------------------------------------------------
 # Private functions
 # ------------------------------------------------------------------------------
@@ -226,9 +228,23 @@ proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
       code = ledger.getCode(address)
 
     # OPERATION
+    # Only empty code and the exact EIP-7702 designation keep the address
+    # without a vouch.
     if code.len > 0 and not code.isExact7702Delegation():
-      # Only empty code and the exact EIP-7702 designation keep the address.
-      return ok()
+      # The key covers the four words as recovery read them, so call
+      # data that is shorter or longer than 128 bytes vouches as its
+      # zero-padded or truncated form.
+      var
+        transientAddressHash = 0'u64
+      let
+        vouchKey = withKeccak256:
+          h.update(VOUCH_PREFIX.data)
+          h.update(c.msg.data.toOpenArray(0, 63))      # msgHash + v
+          h.update(sig.sig.toRaw().toOpenArray(0, 63)) # r + s
+        vouch = c.vmState.transientStorage.getStorage(
+          address, transientAddressHash, UInt256.fromBytesBE(vouchKey.data))
+      if vouch.isZero:
+        return ok()
 
   c.output.setLen(32)
   assign(c.output.toOpenArray(12, 31), address.data)
