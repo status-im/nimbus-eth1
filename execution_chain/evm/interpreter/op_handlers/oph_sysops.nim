@@ -16,7 +16,7 @@
 
 import
   stew/assign2,
-    ../../../core/[eip8037, eip7702, eip7851],
+    ../../../core/[eip8037, eip7702],
   ../../evm_errors,
   ../../computation,
   ../../memory,
@@ -197,27 +197,35 @@ proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
   ok()
 
 proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
-  ## 0xa7, EIP-7851 The opcode updates only authority
+  ## 0xa7, EIP-7851: records an ECDSA-disabled delegation of the executing
+  ## account, written when the top-level frame ends, and exits the call
+  ## frame like `RETURN` with empty return data.
+  ? cpt.opcodeGasCost(SetSelfDelegate,
+      SETSELFDELEGATE_ACCESS_GAS,
+      reason = "EIP-7851: SetSelfDelegate")
   ? cpt.checkInStaticContext()
+
   let
     delegateAddress = ? cpt.stack.popAddress()
-    accessGas = cpt.gasEip8038AccountCheck(delegateAddress)
-
-  ? cpt.opcodeGasCost(SetSelfDelegate,
-      OPCODE_SETSELFDELEGATE + accessGas,
-      reason = "EIP-7851: SetSelfDelegate")
-
-  let
-    code = cpt.getCode(cpt.msg.currentTarget)
+    authority = cpt.msg.currentTarget
+    code = cpt.getCode(authority)
 
   if code.parseDelegationAddress(cpt.fork).isNone:
     return err(opErr(SelfDelegateWithoutDelegation))
+  if delegateAddress == zeroAddress:
+    return err(opErr(SelfDelegateToInvalidDelegate))
 
-  ? cpt.vmState.checkEcdsaDisabledDelegate(delegateAddress)
-  cpt.vmState.ledger.setPendingDelegation(
-    cpt.msg.currentTarget,
-    addressToDisabledDelegation(delegateAddress))
+  let
+    ledger = cpt.vmState.ledger
+    indicator = @(addressToDisabledDelegation(delegateAddress))
+    current = ledger.getPendingDelegation(authority).valueOr:
+      code.bytes()
 
+  if current != indicator:
+    ? cpt.gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS,
+        "EIP-7851: SetSelfDelegate write")
+
+  ledger.setPendingDelegation(authority, indicator)
   ok()
 
 # ------------------------------------------------------------------------------

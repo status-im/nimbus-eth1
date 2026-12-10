@@ -19,6 +19,7 @@ import
     test_eip8483_system_call,
     test_evm_support,
     test_evm_errors,
+    test_eip7851,
     test_async_evm,
     test_filters,
     test_forked_chain,

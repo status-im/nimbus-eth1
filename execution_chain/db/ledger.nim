@@ -1427,6 +1427,16 @@ func copySelfDestruct*(ledger: LedgerRef): HashSet[Address] =
 func restoreSelfDestruct*(ledger: LedgerRef, selfDestruct: sink HashSet[Address]) =
   ledger.savePoint.selfDestruct = move(selfDestruct)
 
+func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] =
+  ## The indicator recorded for `address` by EIP-7851 and not yet written,
+  ## from the innermost savepoint that has one.
+  var sp = ledger.savePoint
+  while not sp.isNil:
+    sp.pendingDelegations.withValue(address, indicator):
+      return Opt.some(indicator[])
+    sp = sp.parentSavePoint
+  Opt.none(seq[byte])
+
 func setPendingDelegation*(ledger: LedgerRef, address: Address, indicator: openArray[byte]) =
   ledger.savePoint.pendingDelegations[address] = @indicator
 
