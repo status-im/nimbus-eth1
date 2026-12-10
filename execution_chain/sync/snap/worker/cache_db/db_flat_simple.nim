@@ -92,16 +92,6 @@ proc putAccMissingIntv*(
     return err()
   ok()
 
-proc updAccMissingIntv*(
-    db: CacheDbRef;
-    number: BlockNumber;
-    info: static[string];
-      ): Opt[void] =
-  db.updAccMissingIntv(number).isOkOr:
-    error info.failedRangeUpd "state root for accounts", number, `error`=error
-    return err()
-  ok()
-
 # -------------
 
 const AccountInfo = "account"

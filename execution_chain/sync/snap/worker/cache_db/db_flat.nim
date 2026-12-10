@@ -114,18 +114,6 @@ proc putAccMissingIntv*(
       ): PutResult =
   db.put1(cMissingIntv, encodeAccMissingIntvData(number, cycle, ranges))
 
-proc updAccMissingIntv*(
-    db: CacheDbRef;
-    number: BlockNumber;
-      ): PutResult =
-  let data = db.get1(cMissingIntv).valueOr:
-    return err(error)
-  if data.len == 0:
-    return err("missing record cannot be updated")
-  let res = data.decodeAccMissingIntvData().valueOr:
-    return err(error)
-  db.put1(cMissingIntv, encodeAccMissingIntvData(number, res.cycle, res.ranges))
-
 proc delAccMissingIntv*(
     db: CacheDbRef,
       ): DelResult =

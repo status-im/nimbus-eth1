@@ -268,42 +268,49 @@ template stateForward*(
   block body:
     let
       adb = ctx.pool.cacheDB
+    var
+      timer = TimerDataRef(time: Moment.now())
       accState = adb.getAccMissingIntv(info).valueOr:
         break body                                  # failed
-      pivotNum = accState.number
+    let
+      pivotNum = accState.number                    # temporarily save
 
-    var
-      number = pivotNum
-      timer = TimerDataRef(time: Moment.now())
-    template dist: untyped = (number-pivotNum)
+    template dist: untyped = (accState.number-pivotNum)
+
+    # New cycle, will be persisted when finished. The forward process
+    # leaves an even cycle number. Note that this forward process might
+    # follow another such process, in which case no new cycle number is
+    # needed.
+    if (accState.cycle and 1u) == 1u:
+      accState.cycle.inc
 
     while true:
       if nBalsMax <= dist:
-        chronicles.info info & ": Some BALs applied",
-          pivot=pivotNum, newState=number, dist
+        chronicles.info info & ": Some BALs applied", pivot=pivotNum,
+          newState=accState.number, dist, cycle=accState.cycle
         break
-      number.inc
-      let bal = adb.getBal(number, info).valueOr:
-        number.dec
+      accState.number.inc
+      let bal = adb.getBal(accState.number, info).valueOr:
+        accState.number.dec
         chronicles.info info & ": New pivot state after BALs applied",
-          pivot=pivotNum, newState=number, dist
+          pivot=pivotNum, newState=accState.number, dist, cycle=accState.cycle
         break
 
       for w in bal[]:
         let changedOk = ctx.applyAccChanges(w, timer, info).valueOr:
           error info & ": Error applying BAL account changes", pivot=pivotNum,
-            newState=number, dist, accAddr=($w.address),
-            accPath=w.address.computeAccPath.toStr
+            newState=accState.number, dist, cycle=accState.cycle,
+            accAddr=($w.address), accPath=w.address.computeAccPath.toStr
           break body                                # failed
         if changedOk:
           ctx.accRefresh.incl w.address
 
     # Update pivot and forward block numbers if there was some progress
-    if pivotNum < number:
-      adb.updAccMissingIntv(number, info).isOkOr:
+    if pivotNum < accState.number:
+      adb.putAccMissingIntv(accState, info).isOkOr:
         break body                                  # failed
-      ctx.pool.pivotNum = number
-      ctx.pool.forwardNum = number
+      ctx.pool.pivotNum = accState.number
+      ctx.pool.forwardNum = accState.number
 
     bodyRc = typeof(bodyRc).ok()
     # End `block body`
