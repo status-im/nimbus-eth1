@@ -212,7 +212,9 @@ proc calculateAndPossiblyRefundGas(c: Computation, params: CallParams): GasUsed 
       ledger.addBalance(params.sender, gasRefundAmount, fork.checkEmptyAccount())
 
   GasUsed(
-    evmGasUsed: c.msg.gas - txGasLeft,
+    # Execution gas of the top frame, before refunds and without the floor.
+    # After Amsterdam c.msg.gas excludes the state gas reservoir.
+    evmGasUsed: c.msg.gas - min(c.msg.gas, c.gasMeter.executionGasLeft),
     txGasUsed: txGasUsed,
     blockExecutionGasUsed: blockExecutionGasUsed,
     blockStateGasUsed: blockStateGasUsed,

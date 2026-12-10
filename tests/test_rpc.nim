@@ -16,6 +16,8 @@ import
   eth/common/[transaction_utils, addresses],
   ../execution_api/engine_client,
   ../execution_chain/[constants, transaction, conf, version_info],
+  ../execution_chain/evm/[state, types],
+  ../execution_chain/transaction/call_evm_rpc,
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/db/[ledger, storage_types],
   ../execution_chain/sync/wire_protocol,
@@ -36,6 +38,9 @@ import
    ./proof_helpers
 
 type
+  GasUsedTracer = ref object of TracerRef
+    gasUsed: GasInt
+
   TestEnv = object
     conf     : ExecutionClientConf
     com      : CommonRef
@@ -87,6 +92,13 @@ const
     Push1 "0x00"
     Return
   gasLeftAddress = address"0x00000000000000000000000000000000000000b3"
+  # clears storage slot 0, which holds 1
+  clearSlotCode = evmByteCode:
+    Push1 "0x00"
+    Push1 "0x00"
+    Sstore
+    Stop
+  clearSlotAddress = address"0x00000000000000000000000000000000000000b5"
   revertCode = evmByteCode:
     Push4 "0xDEADBEEF"
     Push1 "0x00"
@@ -242,6 +254,10 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       commitments: @[pooled_txs.KzgCommitment(commitment.bytes)],
       proofs: @[pooled_txs.KzgProof(proof.bytes)]))
 
+method captureEnd(ctx: GasUsedTracer, comp: Computation, output: openArray[byte],
+                  gasUsed: GasInt, error: Opt[string]) {.gcsafe.} =
+  ctx.gasUsed = gasUsed
+
 proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
   doAssert(envFork >= MergeFork)
 
@@ -253,6 +269,8 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
   params.genesis.alloc[blockNumberAddress] = GenesisAccount(code: blockNumberCode)
   params.genesis.alloc[baseFeeAddress] = GenesisAccount(code: baseFeeCode)
   params.genesis.alloc[gasLeftAddress] = GenesisAccount(code: gasLeftCode)
+  params.genesis.alloc[clearSlotAddress] = GenesisAccount(
+    code: clearSlotCode, storage: {0.u256: 1.u256}.toTable)
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
@@ -339,6 +357,22 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
     node   : node,
     chainId: params.config.chainId,
   )
+
+proc traceGasUsed(env: TestEnv, args: TransactionArgs): GasInt =
+  ## The EVM gas used that a call reports to a tracer.
+  let
+    header = env.chain.latestHeader
+    txFrame = env.chain.txFrame(header).txFrameBegin()
+    tracer = GasUsedTracer()
+    vmState = BaseVMState.new(
+      Header(number: header.number - 1), header, env.com, txFrame, tracer)
+  defer:
+    vmState.dispose()
+    txFrame.dispose()
+  vmState.blockCtx.baseFeePerGas = 0
+  let res = rpcCallEvm(args, header, vmState).expect("call runs")
+  doAssert res.error.len == 0, res.error
+  tracer.gasUsed
 
 proc generateBlock(env: var TestEnv) =
   let
@@ -1533,6 +1567,15 @@ proc rpcMain*() =
     env.generateBlock()
     let client = env.client
 
+    test "EVM gas used is counted before the refund":
+      # PUSH1 PUSH1 and a warm SSTORE that clears the slot cost 2906. The
+      # refund of 4800 is larger.
+      check env.traceGasUsed(TransactionArgs(
+        to: Opt.some(clearSlotAddress),
+        gas: Opt.some(w3Qty(1_000_000'u64)),
+        accessList: Opt.some(@[AccessPair(
+          address: clearSlotAddress, storageKeys: @[default(Bytes32)])]))) == 2906
+
     test "eth_estimateGas is capped at the EIP-7825 gas limit":
       var ec = TransactionArgs(
         `from`: Opt.some(signer),
@@ -1592,6 +1635,13 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(amsterdamSystemContracts)
+
+    test "EVM gas used excludes the state gas reservoir":
+      # GAS PUSH1 MSTORE PUSH1 PUSH1 RETURN costs 17. Above TX_MAX_GAS_LIMIT
+      # the rest of the gas limit goes to the state gas reservoir.
+      check env.traceGasUsed(TransactionArgs(
+        to: Opt.some(gasLeftAddress),
+        gas: Opt.some(w3Qty(40_000_000'u64)))) == 17
 
     env.close()
 
