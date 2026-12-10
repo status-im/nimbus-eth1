@@ -8,10 +8,14 @@
 # at your option. This file may not be copied, modified, or distributed except
 # according to those terms.
 
-## leanSPHINCS benchmark:
-## - the standard profile: one key, 64 messages, verify x2000
-## - the automated profile: its key on the taskpool, then the same messages
-## - the Keccak-256 of the 64 standard signatures, to compare runs
+## leanSPHINCS benchmark: one seed under each profile, 64 messages, verify x2000.
+## 1. Standard profile, one thread: key generation, signing with a signing key,
+##    verify
+## 2. The same on the taskpool. Verify has no parallel version.
+## 3. Automated profile, one thread: the same. Its key alone takes ~10 s.
+## 4. Automated profile, on the taskpool
+## 5. Other ways to sign: a signing key's build, signing from the secret key
+## Then the Keccak-256 of the 64 standard signatures, to compare runs.
 ## Each row: the mean time of one operation.
 ##
 ## Run: ./env.sh nim c -r -d:release tests/bench_lean_sphincs.nim
@@ -22,6 +26,8 @@ import
   taskpools,
   eth/keccak/keccak_xkcp,
   ../execution_chain/crypto/lean_sphincs
+
+from std/unicode import runeLen
 
 const
   NumMessages = 64
@@ -39,14 +45,33 @@ proc keccakBackend(): string =
       return "four at once, with AVX2"
   if hasSha3(): "two at once, with ARM64's SHA3 instructions" else: "one at a time"
 
-template bench(op: string, iters: int, body: untyped) =
+type Unit = enum
+  ## How a row shows its time
+  micros = "µs"
+  millis = "ms"
+  secs = "s"
+
+func inUnit(ns: float, unit: Unit): float =
+  case unit
+  of micros: ns / 1e3
+  of millis: ns / 1e6
+  of secs: ns / 1e9
+
+template bench(op: string, iters: int, unit: Unit, body: untyped) =
   ## The mean time of `iters` runs of `body`, which sees the run's number as `i`
   block:
     let start = getMonoTime()
     for i {.inject.} in 0 ..< iters:
       body
-    let ms = float(inNanoseconds(getMonoTime() - start) div iters) / 1e6
-    echo alignLeft(op, 56), align(formatFloat(ms, ffDecimal, 3) & " ms", 14)
+    let
+      ns = float(inNanoseconds(getMonoTime() - start)) / float(iters)
+      shown = formatFloat(ns.inUnit(unit), ffDecimal, 3) & " " & $unit
+    # `runeLen`: "µ" is two bytes but one column
+    echo alignLeft(op, 56), " ".repeat(14 - shown.runeLen), shown
+
+proc section(title: string) =
+  echo "-".repeat(70)
+  echo title
 
 proc main() {.raises: [CatchableError].} =
   var sk: LeanSphincsSecretKey
@@ -59,78 +84,101 @@ proc main() {.raises: [CatchableError].} =
 
   let
     numThreads = countProcessors()
-    threads = ", " & $numThreads & " threads"
+    threads = $numThreads & " threads"
   var tp = Taskpool.new(numThreads = numThreads)
 
   echo "Keccak, groups of four states: ", keccakBackend()
-  echo "-".repeat(70)
-
-  # Standard profile
 
   # Warm-up: lets the CPU reach its top frequency before the first measurement
   var pk: LeanSphincsPublicKey
   for _ in 0 ..< 10:
     pk.keyGen(sk)
 
-  bench("key generation", 10):
+  # 1. Standard profile, one thread
+
+  section("Standard profile, one thread")
+  bench("key generation", 10, millis):
     pk.keyGen(sk)
 
   var
+    signingKey: LeanSphincsSigningKey
     sigs = newSeq[LeanSphincsSignature](NumMessages)
     signed = true
-  bench("sign from the secret key", NumMessages):
-    signed = signed and sigs[i].sign(sk, messages[i])
+    verified = true
+  signingKey.init(sk) # timed in "Other ways to sign"
+  bench("sign with a signing key", NumMessages, millis):
+    signed = signed and sigs[i].sign(signingKey, messages[i])
   doAssert signed
 
-  var verified = true
-  bench("verify", 2000):
+  bench("verify", 2000, micros):
     let m = i mod NumMessages
     verified = verified and verify(pk, messages[m], sigs[m])
   doAssert verified
-  echo "-".repeat(70)
 
-  var signingKey: LeanSphincsSigningKey
-  bench("signing key (top tree)", 10):
-    signingKey.init(sk)
-  var withSigningKey = newSeq[LeanSphincsSignature](NumMessages)
-  bench("sign with a signing key", NumMessages):
-    signed = signed and withSigningKey[i].sign(signingKey, messages[i])
-  doAssert signed and withSigningKey == sigs
-  echo "-".repeat(70)
+  # 2. Standard profile, on the taskpool
 
+  section("Standard profile, " & threads)
   var pkParallel: LeanSphincsPublicKey
-  bench("keyGenParallel" & threads, 10):
+  bench("keyGenParallel", 10, millis):
     tp.keyGenParallel(pkParallel, sk)
   doAssert pkParallel == pk
 
   var parallelSigs = newSeq[LeanSphincsSignature](NumMessages)
-  bench("signParallel from the secret key" & threads, NumMessages):
-    signed = signed and tp.signParallel(parallelSigs[i], sk, messages[i])
-  doAssert signed and parallelSigs == sigs
-
-  bench("signParallel with a signing key" & threads, NumMessages):
+  bench("signParallel with a signing key", NumMessages, millis):
     signed = signed and tp.signParallel(parallelSigs[i], signingKey, messages[i])
   doAssert signed and parallelSigs == sigs
   signingKey.clear()
-  echo "-".repeat(70)
 
-  # Automated profile: its key is ~145 million permutations, on the taskpool only
+  # 3. Automated profile, one thread: its key is ~145 million permutations
 
-  var automated = sk
+  var
+    automated = sk
+    automatedPk, automatedPkParallel: LeanSphincsPublicKey
+    automatedSigs = newSeq[LeanSphincsSignature](NumMessages)
   automated.profile = LeanSphincsProfile.automated
-  bench("automated: initParallel" & threads, 1):
-    tp.initParallel(signingKey, automated)
 
-  var automatedSigs = newSeq[LeanSphincsSignature](NumMessages)
-  bench("automated: sign with a signing key", NumMessages):
+  section("Automated profile, one thread")
+  bench("key generation", 1, secs):
+    automatedPk.keyGen(automated)
+
+  tp.initParallel(signingKey, automated) # untimed: as costly as keyGenParallel
+  bench("sign with a signing key", NumMessages, millis):
     signed = signed and automatedSigs[i].sign(signingKey, messages[i])
   doAssert signed
 
-  bench("automated: signParallel with a signing key" & threads, NumMessages):
+  bench("verify", 2000, micros):
+    let m = i mod NumMessages
+    verified = verified and verify(automatedPk, messages[m], automatedSigs[m])
+  doAssert verified
+
+  # 4. Automated profile, on the taskpool
+
+  section("Automated profile, " & threads)
+  bench("keyGenParallel", 1, millis):
+    tp.keyGenParallel(automatedPkParallel, automated)
+  doAssert automatedPkParallel == automatedPk
+
+  bench("signParallel with a signing key", NumMessages, millis):
     signed = signed and tp.signParallel(parallelSigs[i], signingKey, messages[i])
   doAssert signed and parallelSigs == automatedSigs
-  tp.shutdown()
   signingKey.clear()
+
+  # 5. Other ways to sign, standard profile
+
+  section("Other ways to sign, standard profile")
+  bench("init: build a signing key, one thread", 10, millis):
+    signingKey.init(sk)
+  signingKey.clear()
+
+  var fromSecretKey = newSeq[LeanSphincsSignature](NumMessages)
+  bench("sign from the secret key, one thread", NumMessages, millis):
+    signed = signed and fromSecretKey[i].sign(sk, messages[i])
+  doAssert signed and fromSecretKey == sigs
+
+  bench("signParallel from the secret key, " & threads, NumMessages, millis):
+    signed = signed and tp.signParallel(parallelSigs[i], sk, messages[i])
+  doAssert signed and parallelSigs == sigs
+  tp.shutdown()
   echo "-".repeat(70)
 
   var all: seq[byte]
