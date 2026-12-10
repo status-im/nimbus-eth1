@@ -174,6 +174,7 @@ func newComputation*(vmState: BaseVMState,
   result.vmState = vmState
   result.msg = message
   result.gasMeter.init(message.gas, message.stateGasReservoir)
+  result.entryGas = message.gas
   result.keepStack = keepStack
   result.balTrackerEnabled = vmState.balTrackerEnabled
   result.setCode(code)

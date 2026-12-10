@@ -520,13 +520,16 @@ method captureEnd*(ctx: ParityTracer, comp: Computation,
   else:
     ctx.output = @output
 
-  let meterLeft = comp.gasMeter.executionGasLeft
-  let used =
-    if meterLeft >= 0 and frame.actionGas >= meterLeft:
-      frame.actionGas - meterLeft
+  # After Amsterdam the top frame starts after the charges made before it.
+  if frame.resultIdx >= 0 and comp.entryGas < frame.actionGas:
+    case frame.actionKind
+    of takCall:
+      ctx.results[frame.resultIdx].action.callAction.gas = Quantity(comp.entryGas)
+    of takCreate:
+      ctx.results[frame.resultIdx].action.createAction.gas = Quantity(comp.entryGas)
     else:
-      gasUsed
-  ctx.applyResult(frame, comp, output, used)
+      discard
+  ctx.applyResult(frame, comp, output, gasUsed)
 
 proc finalizeStateDiff*(ctx: ParityTracer, ledger: LedgerRef) =
   if ttStateDiff notin ctx.traceTypes:
