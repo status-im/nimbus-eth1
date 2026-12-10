@@ -215,7 +215,7 @@ proc getPendingNonce*(xp: TxPoolRef; account: Address): AccountNonce =
     inc nonce
   nonce
 
-proc classifyValid(xp: TxPoolRef; tx: Transaction, sender: Address): bool =
+proc classifyValid(xp: TxPoolRef; tx: Transaction): bool =
   if tx.txType == TxEip4844:
     let
       excessBlobGas = xp.excessBlobGas
@@ -412,6 +412,17 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     debug "Transaction already known", txHash = id
     return err(txErrorAlreadyKnown)
 
+  # Cheap rejections first: they need neither the sender nor any state
+  if not xp.classifyValid(ptx.tx):
+    return err(txErrorTxInvalid)
+
+  if xp.idTab.len >= MAX_POOL_SIZE:
+    xp.removeExpiredTxs()
+
+  if xp.idTab.len >= MAX_POOL_SIZE:
+    debug "Transaction rejected: txpool is full"
+    return err(txErrorPoolIsFull)
+
   if ptx.tx.txType == TxEip8141 and ptx.tx.exceedsVerifyGas():
     debug "Transaction rejected: Validation prefix exceeds MAX_VERIFY_GAS",
       txHash = id
@@ -444,9 +455,6 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
         sender = sender
       return err(txErrorNonceTooSmall)
 
-  if not xp.classifyValid(ptx.tx, sender):
-    return err(txErrorTxInvalid)
-
   # A max gas fee of 2^256 or more cannot be covered by any balance
   let cost = ptx.tx.gasCost().valueOr:
     debug "Invalid transaction: max gas fee exceeds 256 bits",
@@ -459,13 +467,6 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     debug "Invalid transaction: sender cannot pay for it",
       txHash = id, sender, balance
     return err(txErrorTxInvalid)
-
-  if xp.idTab.len >= MAX_POOL_SIZE:
-    xp.removeExpiredTxs()
-
-  if xp.idTab.len >= MAX_POOL_SIZE:
-    debug "Transaction rejected: txpool is full"
-    return err(txErrorPoolIsFull)
 
   let item = TxItemRef.new(ptx, id, sender, size.uint64)
   ?xp.checkSenderTab(item)
