@@ -1846,14 +1846,27 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
 
   test "validation prefix at MAX_VERIFY_GAS is admitted, one gas over is rejected":
     let
-      atCap = frameTx(MAX_VERIFY_GAS - 2800)
-      overCap = frameTx(MAX_VERIFY_GAS - 2800 + 1)
+      atCap = frameTx(MAX_VERIFY_GAS)
+      overCap = frameTx(MAX_VERIFY_GAS + 1)
     check not atCap.exceedsVerifyGas()
     check overCap.exceedsVerifyGas()
 
     let rc = xp.addTx(atCap)
     check rc.isOk or rc.error != txErrorVerifyGasExceeded
     xp.checkAddTx(overCap, txErrorVerifyGasExceeded)
+
+  test "proof frames count against MAX_VERIFY_GAS":
+    proc withProof(verifyGas: GasInt): Transaction =
+      let proof = TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
+        gasLimit: 3_000)
+      var tx = frameTx(verifyGas)
+      tx.frames.insert(proof, 0)
+      tx
+
+    check not withProof(MAX_VERIFY_GAS - 3_000).exceedsVerifyGas()
+    check withProof(MAX_VERIFY_GAS - 3_000 + 1).exceedsVerifyGas()
 
   test "frames after the payment approval do not count":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
