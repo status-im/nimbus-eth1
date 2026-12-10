@@ -31,7 +31,7 @@ type
 
   TxSenderTab* = Table[Address, TxSenderNonceRef]
 
-  TxIdTab* = OrderedTable[Hash32, TxItemRef]
+  TxIdTab* = Table[Hash32, TxItemRef]
 
   BlobLookup* = object
     item*: TxItemRef

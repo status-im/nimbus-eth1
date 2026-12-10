@@ -147,8 +147,12 @@ template pop*(stack: EvmStack): EvmResult[void] =
     s.len -= 1
     EvmResultVoid.ok()
 
+const evmStackAlignPadding = when defined(use_jemalloc): 0 else: 31
+
 proc init*(_: type EvmStack): EvmStack =
-  let memory = c_malloc(evmStackSize * sizeof(EvmStackElement) + 31)
+  let memory = c_malloc(evmStackSize * sizeof(EvmStackElement) + evmStackAlignPadding)
+  when defined(use_jemalloc):
+    doAssert (cast[uint](memory) and 31) == 0, "EVM stack memory is not 32-byte aligned"
 
   EvmStack(
     values: cast[ptr EvmStackElement](((cast[uint](memory) + 31) div 32) * 32) ,

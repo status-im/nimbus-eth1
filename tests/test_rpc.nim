@@ -116,6 +116,22 @@ const
   create2DeployInput = hexToSeqByte(
     "0x0000000000000000000000000000000000000000000000000000000000000000" &
     "600a600c600039600a6000f3602a60005260206000f3")
+  # Init code from ethereum/execution-apis#1070. It reverts unless the gas
+  # left at its start reaches a threshold, then burns the rest. The first needs
+  # a gas limit of 2^24 + 1, above the EIP-7825 cap, the second exactly 2^24.
+  needsAboveTxGasCap = hexToSeqByte(
+    "0x5a6300ff2f7d116014575b6127105a11600a57005b60205ffd")
+  needsTxGasCap = hexToSeqByte(
+    "0x5a6300ff2f7c116014575b6127105a11600a57005b60205ffd")
+  # From ethereum/execution-apis#1070: needs a gas limit of exactly 2^24,
+  # and sets and clears 13 storage slots, so its refund lowers the gas used
+  # below 2^24.
+  needsTxGasCapWithRefund = hexToSeqByte(
+    "0x5a6300ff283c1160895760016000555f60005560016001555f600155600160" &
+    "02555f60025560016003555f60035560016004555f60045560016005555f60" &
+    "055560016006555f60065560016007555f60075560016008555f6008556001" &
+    "6009555f6009556001600a555f600a556001600b555f600b556001600c555f" &
+    "600c555b6107d05a11607f57005b60205ffd")
 
 proc persistFixtureBlock(chainDB: CoreDbTxRef) =
   let header = getBlockHeader4514995()
@@ -1013,6 +1029,13 @@ proc rpcMain*() =
       check res > w3Qty(20999'u64)
       check res < w3Qty(1_000_000'u64)
 
+    test "eth_estimateGas is not capped at 2^24 before Osaka":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsAboveTxGasCap))
+      let res = await client.eth_estimateGas(ec)
+      check res.uint64 > TX_MAX_GAS_LIMIT.uint64
+
     test "eth_getBlockByHash":
       let res = await client.eth_getBlockByHash(env.blockHash, true)
       check res.isNil.not
@@ -1400,6 +1423,66 @@ proc rpcMain*() =
           storageProof.len() == 1
           verifySlotLeafExists(proofResponse.storageHash, storageProof[0])
 
+    test "eth_getProof - Storage key echo":
+      const
+        key63 = "0x" & repeat('0', 62) & "1"
+        key64 = "0x" & repeat('0', 63) & "1"
+        key64Upper = "0x" & repeat('0', 62) & "AB"
+      let
+        r = await client.call("eth_getProof", %[
+          %(contractAccWithStorage.to0xHex),
+          %[%key63, %key64, %"0x", %"0x01", %"0x1", %"0x1", %key64Upper],
+          %"latest"], EthJson)
+        storageProof = parseJson(r.string)["storageProof"]
+
+      check:
+        storageProof.len == 7
+        storageProof[0]["key"].getStr == key64
+        storageProof[1]["key"].getStr == key64
+        storageProof[2]["key"].getStr == "0x0"
+        storageProof[3]["key"].getStr == "0x1"
+        storageProof[4]["key"].getStr == "0x1"
+        storageProof[5]["key"].getStr == "0x1"
+        storageProof[6]["key"].getStr == "0x" & repeat('0', 62) & "ab"
+        storageProof[0]["value"].getStr == "0x929"
+        storageProof[1]["value"].getStr == "0x929"
+        storageProof[2]["value"].getStr == "0x4d2"
+        storageProof[3]["value"].getStr == "0x929"
+        storageProof[4] == storageProof[5]
+
+    test "eth_getProof - Invalid storage keys":
+      for key in ["0xzz", "0x" & repeat('0', 64) & "1", "01", ""]:
+        try:
+          discard await client.call("eth_getProof",
+            %[%(contractAccWithStorage.to0xHex), %[%key], %"latest"], EthJson)
+          check false
+        except RpcResponseError as exc:
+          check exc.code == -32602
+
+    test "eth_getProof - 1024 storage keys":
+      var keys = newJArray()
+      for i in 0 ..< 1024:
+        keys.add %("0x" & i.u256.toHex)
+      let
+        r = await client.call("eth_getProof",
+          %[%(contractAccWithStorage.to0xHex), keys, %"latest"], EthJson)
+        storageProof = parseJson(r.string)["storageProof"]
+      check:
+        storageProof.len == 1024
+        storageProof[0]["key"].getStr == "0x0"
+        storageProof[1023]["key"].getStr == "0x3ff"
+
+    test "eth_getProof - Block below the base is pruned history":
+      # The fixture node keeps state from its base block only.
+      try:
+        discard await fixtureClient.call("eth_getProof",
+          %[%(regularAcc.to0xHex), %[], %"0x0"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == 4444
+          exc.msg == "Pruned history unavailable"
+
     test "debug_setHead":
       # The current head is a valid target
       let res = await client.call("debug_setHead", %[%"latest"], EthJson)
@@ -1442,6 +1525,48 @@ proc rpcMain*() =
       check config.blobSchedule.max.uint64 == 0
       check config.blobSchedule.target.uint64 == 0
       check config.blobSchedule.baseFeeUpdateFraction.uint64 == 0
+
+    env.close()
+
+  suite "Remote Procedure Calls - Osaka":
+    var env = setupEnv(Osaka)
+    env.generateBlock()
+    let client = env.client
+
+    test "eth_estimateGas is capped at the EIP-7825 gas limit":
+      var ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsTxGasCap))
+      check (await client.eth_estimateGas(ec)) == w3Qty(TX_MAX_GAS_LIMIT.uint64)
+
+      # A request gas above the cap is valid, the cap is used in its place.
+      ec.gas = Opt.some(w3Qty(2'u64 * TX_MAX_GAS_LIMIT.uint64))
+      check (await client.eth_estimateGas(ec)) == w3Qty(TX_MAX_GAS_LIMIT.uint64)
+
+    test "eth_estimateGas reverts when more than the EIP-7825 gas limit is needed":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsAboveTxGasCap))
+      try:
+        discard await client.eth_estimateGas(ec)
+        check false
+      except RpcResponseError as exc:
+        check exc.code == 3
+        check exc.msg == "execution reverted"
+        check exc.data == JsonString("\"0x" & "00".repeat(32) & "\"")
+
+    test "eth_estimateGas is capped at the EIP-7825 gas limit with a refund":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        input: Opt.some(needsTxGasCapWithRefund))
+      check (await client.eth_estimateGas(ec)) == w3Qty(TX_MAX_GAS_LIMIT.uint64)
+
+    test "eth_estimateGas of a transfer is unchanged":
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        to: Opt.some(extraAddress),
+        value: Opt.some(100.u256))
+      check (await client.eth_estimateGas(ec)) == w3Qty(21000'u64)
 
     env.close()
 

@@ -67,14 +67,14 @@ func toStr*(w: float, precision: static[int] = 7): string =
     else:
       {.error: "Unsupported precision".}
 
-func pcStr*(w: float): string =
+func pcStr*(w: float, precision: static[int] = 6): string =
   ## Shortcut for `toPC(6)`
   if w == 0f:
     "0%"
   elif w == 1f:
     "100%"
   else:
-    w.toPC(6)
+    w.toPC(precision)
 
 func toStr*(w: (float,float), precision: static[int] = 4): string =
   if w[0] < w[1]: w[0].toStr(precision) & ".." & w[1].toStr(precision)

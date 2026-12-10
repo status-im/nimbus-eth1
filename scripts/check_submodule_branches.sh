@@ -2,6 +2,10 @@
 set -Eeuo pipefail
 
 while read -r file; do
+  if [[ "$file" == "vendor/jemalloc" ]]; then
+    echo "Submodule '$file': skipped, pinned to a release commit"
+    continue
+  fi
   commit="$(git -C "$file" rev-parse HEAD)"
   commit_date=$(TZ=UTC0 git -C "$file" show -s --format='%cd' --date=iso-local HEAD)
   if ! branch="$(git config -f .gitmodules --get "submodule.$file.branch")"; then

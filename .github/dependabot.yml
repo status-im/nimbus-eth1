@@ -17,5 +17,6 @@ updates:
       - dependency-name: vendor/nimbus-eth2
         versions: ["<= 0.0.0"]
       - dependency-name: vendor/nim-rocksdb
+      - dependency-name: vendor/jemalloc
     schedule:
       interval: daily

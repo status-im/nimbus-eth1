@@ -52,7 +52,7 @@ const
   defaultAdminListenAddress = (static parseIpAddress("127.0.0.1"))
   defaultAdminListenAddressDesc = $defaultAdminListenAddress & ", meaning local host only"
   logLevelDesc = getLogLevels()
-  defaultParallelStateRootComputation* = false
+  defaultParallelStateRootComputation* = true
   defaultParallelSenderRecovery* = true
   defaultOptimisticStatePrefetch* = false
   defaultBalStatePrefetch* = false
@@ -574,15 +574,18 @@ type
         name: "debug-jwt-secret-value" .}: Option[string]
 
       snapSyncEnabled* {.
-        hidden
-        desc: "Start syncing using the snap/2 protocol to be followed by" &
+        desc: "Start syncing using the snap/2 protocol to be continued by" &
               " beacon syncing using the eth/xx protocol. Without this" &
-              " option, a full sync will be performed by beacon syncing." &
-              "Note that this option requires, that the unerlying block" &
+              " option, a full beacon sync will be performed." &
+              " Note that this option requires, that the underlying block" &
               " chain supports the Amsterdam fork. If not reached yet, the" &
-              " syncer will wait until reached."
+              " syncer will hold and wait until reached." &
+              # FIXME: The following text needs to be removed in time.
+              " Currently, Amsterdam supporting networks are Sepolia, and" &
+              " soon Hoodi and Mainnet. Some specialised Devnets may support" &
+              " it, too"
         defaultValue: false
-        name: "debug-snap-sync" .}: bool
+        name: "snap-sync" .}: bool
 
       snapSyncResume* {.
         hidden

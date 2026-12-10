@@ -115,10 +115,6 @@ proc headerDownloadTrigger*(
     ctx.pool.headerSync = HeaderDone                # mark header update done
     ctx.pool.beaconTarget = false                   # exhausted now (if any)
 
-  # The header sync state may need to be reset after a cache DB reset.
-  if firstNum <= 1:
-    ctx.pool.headerSync = HeaderNone                # no headers yet
-
   # Trigger beacon syncer
   let header = ctx.getLastHeaderOrGenesis()
   bcSync.singleRun(header, storeTopHeaderCB).isOkOr:
@@ -136,8 +132,8 @@ proc headerDownloadTrigger*(
         nEthPeers=ctx.nEthPeers(), `error`=error
     return err(error)
 
-  ctx.pool.headerSync =                             # mark ongoing header update
-    if ctx.pool.headerSync == HeaderNone: HeaderGenSyncing else: HeaderSyncing
+  # Mark ongoing header update
+  ctx.pool.headerSync = if 1 < firstNum: HeaderSyncing else: HeaderGenSyncing
 
   ctx.pool.lastTrggHdrsLog.logCtrl(triggeredHeadersLogWaitInterval):
     trace info & ": Triggered headers downloading", firstNum,

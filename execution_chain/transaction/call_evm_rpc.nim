@@ -140,6 +140,11 @@ proc rpcEstimateGas*(
     warn "Caller gas above allowance, capping", requested = hi, cap = gasCap
     hi = gasCap
 
+  # EIP-7825: from Osaka a transaction gas limit above TX_MAX_GAS_LIMIT is
+  # invalid, so never estimate above it. Amsterdam (EIP-8037) lifts this cap.
+  if fork >= FkOsaka and fork < FkAmsterdam and hi > TX_MAX_GAS_LIMIT:
+    hi = TX_MAX_GAS_LIMIT
+
   let
     minGasLimit = intrinsic.minGasLimit
 
