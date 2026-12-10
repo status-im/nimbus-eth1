@@ -202,17 +202,22 @@ func wipe*[T](x: var T) =
   ##   not even with the link-time optimization of release builds.
   ## - 8 bytes at a time when `x`'s address allows, whatever `alignof(T)`:
   ##   arrays of hash values have byte alignment, and are often large.
+  ## - Every loop has constant bounds. A byte loop starting where the word
+  ##   loop stopped made GCC 13 warn of an out-of-bounds write, falsely.
+  const
+    Size = sizeof(T)
+    WordsEnd = Size div 8 * 8
   let
     words = cast[ptr UncheckedArray[uint64]](x.addr)
     bytes = cast[ptr UncheckedArray[byte]](x.addr)
-  var i = 0
   if (cast[uint](x.addr) and 7) == 0:
-    while i + 8 <= sizeof(T):
-      volatileStore(words[i div 8].addr, 0'u64)
-      i += 8
-  while i < sizeof(T):
-    volatileStore(bytes[i].addr, 0'u8)
-    i += 1
+    for w in 0 ..< Size div 8:
+      volatileStore(words[w].addr, 0'u64)
+    for b in WordsEnd ..< Size:
+      volatileStore(bytes[b].addr, 0'u8)
+  else:
+    for b in 0 ..< Size:
+      volatileStore(bytes[b].addr, 0'u8)
 
 # Keccak, one block of input at a time
 # ------------------------------------------------------------
