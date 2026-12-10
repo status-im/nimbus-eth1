@@ -326,9 +326,7 @@ proc internalRestart(
     waitFor nimbus.snapSyncRef.stop()
     nimbus.snapSyncRef = SnapSyncRef(nil)
 
-    if nimbus.snapWire.isNil.not and not config.snapSyncEnabled:
-      waitFor nimbus.snapWire.stop()
-
+    # Temporarily stop beacon sync. To be restarted in normal mode.
     waitFor nimbus.beaconSyncRef.stop()
     nimbus.beaconSyncRef = BeaconSyncRef(nil)
 
