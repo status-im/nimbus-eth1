@@ -117,12 +117,16 @@ proc actionToJson(action: TraceAction): JsonNode =
     result["from"]     = newJString(a.`from`.to0xHex)
     result["to"]       = newJString(a.to.to0xHex)
     result["gas"]      = newJString($a.gas)
+    if a.stateGasReservoir.isSome:
+      result["stateGasReservoir"] = newJString($a.stateGasReservoir.get)
     result["input"]    = newJString(a.input.to0xHex)
     result["value"]    = newJString("0x" & a.value.toHex)
   of takCreate:
     let a = action.createAction
     result["from"]  = newJString(a.`from`.to0xHex)
     result["gas"]   = newJString($a.gas)
+    if a.stateGasReservoir.isSome:
+      result["stateGasReservoir"] = newJString($a.stateGasReservoir.get)
     result["init"]  = newJString(a.init.to0xHex)
     result["value"] = newJString("0x" & a.value.toHex)
     if a.creationMethod.len > 0:
@@ -138,14 +142,22 @@ proc actionToJson(action: TraceAction): JsonNode =
     result["rewardType"] = newJString(a.rewardType)
     result["value"]      = newJString("0x" & a.value.toHex)
 
+func signedHex(v: int64): string =
+  if v < 0: "-0x" & uint64(-v).u256.toHex
+  else: "0x" & uint64(v).u256.toHex
+
 proc resultToJson(r: TraceResult): JsonNode =
   result = newJObject()
   case r.kind
   of trkCall:
     result["gasUsed"] = newJString($r.callResult.gasUsed)
+    if r.callResult.stateGasUsed.isSome:
+      result["stateGasUsed"] = newJString(signedHex(r.callResult.stateGasUsed.get))
     result["output"]  = newJString(r.callResult.output.to0xHex)
   of trkCreate:
     result["gasUsed"] = newJString($r.createResult.gasUsed)
+    if r.createResult.stateGasUsed.isSome:
+      result["stateGasUsed"] = newJString(signedHex(r.createResult.stateGasUsed.get))
     result["code"]    = newJString(r.createResult.code.to0xHex)
     if r.createResult.address.isSome:
       result["address"] = newJString(r.createResult.address.get.to0xHex)
@@ -192,6 +204,8 @@ proc vmTraceOpToJson(op: VmTraceOp): JsonNode {.gcsafe.} =
   result = newJObject()
   result["pc"]   = newJInt(op.pc)
   result["cost"] = newJInt(op.cost.BiggestInt)
+  if op.stateGasCost != 0:
+    result["stateGasCost"] = newJInt(op.stateGasCost)
   if op.op.len > 0:
     result["op"] = newJString(op.op)
   if op.ex.isSome:
@@ -218,6 +232,8 @@ proc vmTraceOpToJson(op: VmTraceOp): JsonNode {.gcsafe.} =
     else:
       exJ["store"] = newJNull()
     exJ["used"]  = newJInt(ex.used.BiggestInt)
+    if ex.stateUsed != 0:
+      exJ["stateUsed"] = newJInt(ex.stateUsed.BiggestInt)
     result["ex"] = exJ
   else:
     result["ex"] = newJNull()

@@ -45,6 +45,8 @@ type
     storeVal:     UInt256
     isStore:      bool
     emptySubOk:   bool
+    stateGasUsed: int64
+    stateGasSet:  bool
     memKind:      MemReadKind
     memOff:       int
     memLen:       int
@@ -121,6 +123,22 @@ func parityError(comp: Computation): Opt[string] =
 func isReverted(comp: Computation): bool =
   (not comp.isSuccess) and (not comp.error.isNil) and
     comp.error.status == StatusCode.Revert
+
+func stateGasReservoir(comp: Computation, reservoir: GasInt): Opt[Quantity] =
+  if comp.fork >= FkAmsterdam:
+    Opt.some(Quantity(reservoir))
+  else:
+    Opt.none(Quantity)
+
+func amsterdamGasUsed(comp: Computation): (GasInt, Opt[int64]) =
+  ## From Amsterdam the frame reports its execution gas without the state gas
+  ## it spilled into execution gas, and its net state gas, zero if it failed.
+  let
+    entry = comp.entryGasMeter
+    stateGasUsed =
+      if comp.isSuccess: comp.gasMeter.stateGasUsed - entry.stateGasUsed
+      else: 0
+  (comp.gasMeter.executionGasUsed - entry.executionGasUsed, Opt.some(stateGasUsed))
 
 func opName(op: Op): string =
   case op
@@ -199,7 +217,11 @@ proc applyResult(ctx: ParityTracer, frame: ParityFrame, comp: Computation,
   let error    = parityError(comp)
   let isRevert = comp.isReverted
   let isHalt   = error.isSome and not isRevert
-  let used     = if gasUsed > frame.actionGas: GasInt(0) else: gasUsed
+  var (used, stateGasUsed) =
+    if comp.fork >= FkAmsterdam: comp.amsterdamGasUsed()
+    else: (gasUsed, Opt.none(int64))
+  if used > frame.actionGas:
+    used = 0
 
   let traceResult =
     if isHalt:
@@ -208,6 +230,7 @@ proc applyResult(ctx: ParityTracer, frame: ParityFrame, comp: Computation,
       Opt.some TraceResult(kind: trkCall,
         callResult: TraceCallResult(
           gasUsed: Quantity(used),
+          stateGasUsed: stateGasUsed,
           output:  @output))
     else:
       case frame.actionKind
@@ -215,6 +238,7 @@ proc applyResult(ctx: ParityTracer, frame: ParityFrame, comp: Computation,
         Opt.some TraceResult(kind: trkCall,
           callResult: TraceCallResult(
             gasUsed: Quantity(used),
+            stateGasUsed: stateGasUsed,
             output:  @output))
       of takCreate:
         let codeRef  = comp.vmState.ledger.getCode(frame.createAddress)
@@ -222,6 +246,7 @@ proc applyResult(ctx: ParityTracer, frame: ParityFrame, comp: Computation,
         Opt.some TraceResult(kind: trkCreate,
           createResult: TraceCreateResult(
             gasUsed: Quantity(used),
+            stateGasUsed: stateGasUsed,
             code:    deployed,
             address: Opt.some(frame.createAddress)))
       else:
@@ -237,12 +262,14 @@ method captureStart*(ctx: ParityTracer, comp: Computation,
                      gasLimit: GasInt, value: UInt256) {.gcsafe.} =
   let frameGas = comp.msg.gas
   let target   = if create: comp.msg.currentTarget else: to
+  let reservoir = comp.stateGasReservoir(comp.msg.stateGasReservoir)
   let action =
     if create:
       TraceAction(kind: takCreate,
         createAction: TraceCreateAction(
           `from`:         sender,
           gas:            Quantity(frameGas),
+          stateGasReservoir: reservoir,
           init:           @input,
           value:          value,
           creationMethod: "create"))
@@ -253,6 +280,7 @@ method captureStart*(ctx: ParityTracer, comp: Computation,
           `from`:   sender,
           to:       to,
           gas:      Quantity(frameGas),
+          stateGasReservoir: reservoir,
           input:    @input,
           value:    value))
 
@@ -276,6 +304,13 @@ method captureEnter*(ctx: ParityTracer, comp: Computation, op: Op,
   if ctx.frames.len == 0:
     return
 
+  if ttVmTrace in ctx.traceTypes and ctx.frames[^1].pending.active and
+     not ctx.frames[^1].pending.stateGasSet and not comp.parent.isNil:
+    # The state gas of a create is what it charged before the child.
+    ctx.frames[^1].pending.vmOp.stateGasCost =
+      comp.parent.gasMeter.stateGasUsed - ctx.frames[^1].pending.stateGasUsed
+    ctx.frames[^1].pending.stateGasSet = true
+
   let isCreate = op in {Create, Create2}
 
   if not isCreate and value.isZero and
@@ -296,6 +331,7 @@ method captureEnter*(ctx: ParityTracer, comp: Computation, op: Op,
     else:
       (sender, to)
   let target = if isCreate: comp.msg.currentTarget else: actTo
+  let reservoir = comp.stateGasReservoir(comp.msg.stateGasReservoir)
 
   let action =
     if isCreate:
@@ -303,6 +339,7 @@ method captureEnter*(ctx: ParityTracer, comp: Computation, op: Op,
         createAction: TraceCreateAction(
           `from`:         actFrom,
           gas:            Quantity(gasLimit),
+          stateGasReservoir: reservoir,
           init:           comp.code.bytes,
           value:          value,
           creationMethod: if op == Create2: "create2" else: "create"))
@@ -313,6 +350,7 @@ method captureEnter*(ctx: ParityTracer, comp: Computation, op: Op,
           `from`:   actFrom,
           to:       actTo,
           gas:      Quantity(gasLimit),
+          stateGasReservoir: reservoir,
           input:    @input,
           value:    value))
 
@@ -375,9 +413,10 @@ method captureOpStart*(ctx: ParityTracer, comp: Computation,
     if ctx.frames[^1].vmTrace.code.len == 0 and ctx.frames[^1].vmTrace.ops.len == 0:
       ctx.frames[^1].vmTrace.code = comp.code.bytes
     var pending = PendingOp(
-      active: true,
-      op:     op,
-      vmOp:   VmTraceOp(pc: pc, op: opName(op)))
+      active:       true,
+      op:           op,
+      vmOp:         VmTraceOp(pc: pc, op: opName(op)),
+      stateGasUsed: comp.gasMeter.stateGasUsed)
     if op in {Call, CallCode, DelegateCall, StaticCall}:
       pending.emptySubOk = true
     inc ctx.frames[^1].opIdx
@@ -440,6 +479,11 @@ method captureGasCost*(ctx: ParityTracer, comp: Computation,
     return
   if ctx.frames[^1].pending.active:
     ctx.frames[^1].pending.vmOp.cost = gasCost
+    if op in {Call, CallCode, DelegateCall, StaticCall}:
+      # The new-account charge of a call, which a failed precheck refunds.
+      ctx.frames[^1].pending.vmOp.stateGasCost =
+        comp.gasMeter.stateGasUsed - ctx.frames[^1].pending.stateGasUsed
+      ctx.frames[^1].pending.stateGasSet = true
 
 method captureOpEnd*(ctx: ParityTracer, comp: Computation,
                      fixed: bool, pc: int, op: Op, gas: GasInt, refund: int64,
@@ -451,7 +495,7 @@ method captureOpEnd*(ctx: ParityTracer, comp: Computation,
   if not pending.active:
     return
 
-  var ex = VmTraceOpEx(used: gas)
+  var ex = VmTraceOpEx(used: gas, stateUsed: comp.gasMeter.stateGasLeft)
 
   let n = pushCount(pending.op)
   if n > 0 and comp.stack.len >= n:
@@ -474,6 +518,8 @@ method captureOpEnd*(ctx: ParityTracer, comp: Computation,
 
   var vmOp  = pending.vmOp
   vmOp.ex   = Opt.some(ex)
+  if not pending.stateGasSet:
+    vmOp.stateGasCost = comp.gasMeter.stateGasUsed - pending.stateGasUsed
   if pending.emptySubOk and vmOp.sub.isNone:
     vmOp.sub = Opt.some(VmTrace())
   ctx.frames[^1].vmTrace.ops.add vmOp
@@ -505,14 +551,11 @@ method captureEnd*(ctx: ParityTracer, comp: Computation,
   let frame = ctx.frames.pop()
 
   if ttVmTrace in ctx.traceTypes:
-    var vmOp = frame.pending.vmOp
+    # An operation still pending halted the frame: it has no effects.
+    var trace = frame.vmTrace
     if frame.pending.active:
-      vmOp.ex = Opt.some(VmTraceOpEx(used: gasUsed))
-      var trace = frame.vmTrace
-      trace.ops.add vmOp
-      ctx.vmTrace = Opt.some(trace)
-    else:
-      ctx.vmTrace = Opt.some(frame.vmTrace)
+      trace.ops.add frame.pending.vmOp
+    ctx.vmTrace = Opt.some(trace)
 
   if frame.actionKind == takCreate and comp.isSuccess:
     let codeRef = comp.vmState.ledger.getCode(frame.createAddress)
@@ -521,12 +564,17 @@ method captureEnd*(ctx: ParityTracer, comp: Computation,
     ctx.output = @output
 
   # After Amsterdam the top frame starts after the charges made before it.
-  if frame.resultIdx >= 0 and comp.entryGas < frame.actionGas:
+  if frame.resultIdx >= 0 and comp.fork >= FkAmsterdam:
+    let
+      entry = comp.entryGasMeter
+      reservoir = Opt.some(Quantity(entry.stateGasLeft))
     case frame.actionKind
     of takCall:
-      ctx.results[frame.resultIdx].action.callAction.gas = Quantity(comp.entryGas)
+      ctx.results[frame.resultIdx].action.callAction.gas = Quantity(entry.executionGasLeft)
+      ctx.results[frame.resultIdx].action.callAction.stateGasReservoir = reservoir
     of takCreate:
-      ctx.results[frame.resultIdx].action.createAction.gas = Quantity(comp.entryGas)
+      ctx.results[frame.resultIdx].action.createAction.gas = Quantity(entry.executionGasLeft)
+      ctx.results[frame.resultIdx].action.createAction.stateGasReservoir = reservoir
     else:
       discard
   ctx.applyResult(frame, comp, output, gasUsed)

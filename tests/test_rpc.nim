@@ -120,6 +120,56 @@ const
   delegatedToGasLeft = address"0x00000000000000000000000000000000000000b6"
   delegatedToRevert = address"0x00000000000000000000000000000000000000b7"
   freshAddress = address"0x00000000000000000000000000000000000000b8"
+  # sets storage slot 0 to 1, then back to 0
+  setClearCode = evmByteCode:
+    Push1 "0x01"
+    Push1 "0x00"
+    Sstore
+    Push1 "0x00"
+    Push1 "0x00"
+    Sstore
+    Stop
+  setClearAddress = address"0x00000000000000000000000000000000000000b9"
+  # sets storage slot 0 to 1
+  setterCode = evmByteCode:
+    Push1 "0x01"
+    Push1 "0x00"
+    Sstore
+    Stop
+  setterAddress = address"0x00000000000000000000000000000000000000ba"
+  # calls setterAddress with all its gas
+  callSetterCode = evmByteCode:
+    Push1 "0x00"
+    Push1 "0x00"
+    Push1 "0x00"
+    Push1 "0x00"
+    Push1 "0x00"
+    Push1 "0xba"
+    Gas
+    Call
+    Stop
+  callSetterAddress = address"0x00000000000000000000000000000000000000bb"
+  # sends 1 wei, which it does not have, to freshAddress
+  sendUnfundedCode = evmByteCode:
+    Push1 "0x00"
+    Push1 "0x00"
+    Push1 "0x00"
+    Push1 "0x00"
+    Push1 "0x01"
+    Push1 "0xb8"
+    Gas
+    Call
+    Stop
+  sendUnfundedAddress = address"0x00000000000000000000000000000000000000bc"
+  # sets storage slot 0 to 1, then reverts
+  setRevertCode = evmByteCode:
+    Push1 "0x01"
+    Push1 "0x00"
+    Sstore
+    Push1 "0x00"
+    Push1 "0x00"
+    Revert
+  setRevertAddress = address"0x00000000000000000000000000000000000000bd"
   revertCode = evmByteCode:
     Push4 "0xDEADBEEF"
     Push1 "0x00"
@@ -298,6 +348,11 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
   params.genesis.alloc[delegatedToRevert] =
     GenesisAccount(code: @[0xef'u8, 0x01, 0x00] & @(revertAddress.data))
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
+  params.genesis.alloc[setClearAddress] = GenesisAccount(code: setClearCode)
+  params.genesis.alloc[setterAddress] = GenesisAccount(code: setterCode)
+  params.genesis.alloc[callSetterAddress] = GenesisAccount(code: callSetterCode)
+  params.genesis.alloc[sendUnfundedAddress] = GenesisAccount(code: sendUnfundedCode)
+  params.genesis.alloc[setRevertAddress] = GenesisAccount(code: setRevertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
     GenesisAccount(code: create2DeployerCode, nonce: 1)
@@ -396,23 +451,31 @@ proc traceGasUsed(env: TestEnv, args: TransactionArgs): (GasInt, string) =
     vmState.dispose()
     txFrame.dispose()
   vmState.blockCtx.baseFeePerGas = 0
-  let res = rpcCallEvm(args, header, vmState, DEFAULT_RPC_GAS_CAP, true).expect("call runs")
+  # Keep the execution gas cap, as a transaction has it.
+  let res = rpcCallEvm(args, header, vmState, DEFAULT_RPC_GAS_CAP, false).expect("call runs")
   (tracer.gasUsed, res.error)
 
-proc parityTrace(env: TestEnv, args: TransactionArgs): TraceObject =
-  ## The top-level parity trace of a call.
+proc parityTracer(env: TestEnv, args: TransactionArgs,
+                  traceTypes: set[TraceTypeFlag],
+                  skipExecutionGasCap = true): ParityTracer =
+  ## The parity tracer after a call, by default as trace_call runs it.
   let
     header = env.chain.latestHeader
     txFrame = env.chain.txFrame(header).txFrameBegin()
-    tracer = newParityTracer()
+    tracer = newParityTracer(traceTypes)
     vmState = BaseVMState.new(
       Header(number: header.number - 1), header, env.com, txFrame, tracer)
   defer:
     vmState.dispose()
     txFrame.dispose()
   vmState.blockCtx.baseFeePerGas = 0
-  discard rpcCallEvm(args, header, vmState, DEFAULT_RPC_GAS_CAP, true).expect("call runs")
-  tracer.results[0]
+  discard rpcCallEvm(args, header, vmState, DEFAULT_RPC_GAS_CAP,
+    skipExecutionGasCap).expect("call runs")
+  tracer
+
+proc parityTrace(env: TestEnv, args: TransactionArgs): TraceObject =
+  ## The top-level parity trace of a call.
+  env.parityTracer(args, {ttTrace}).results[0]
 
 proc evmGas(env: TestEnv, args: TransactionArgs): GasInt =
   ## The gas limit of args minus its intrinsic execution gas.
@@ -1855,6 +1918,77 @@ proc rpcMain*() =
       check halted.action.callAction.gas.uint64 == env.evmGas(noRoom)
       check halted.result.isNone
       check halted.error.isSome
+
+    test "parity trace reports state gas apart from execution gas":
+      const stateGas = STATE_GAS_STORAGE_SET.int64
+      let setClear = env.parityTracer(TransactionArgs(
+        to: Opt.some(setClearAddress), gas: Opt.some(w3Qty(300_000'u64))),
+        {ttTrace, ttVmTrace})
+      var stateGasCosts: seq[int64]
+      for op in setClear.vmTrace.get.ops:
+        stateGasCosts.add op.stateGasCost
+      check stateGasCosts == @[0'i64, 0, stateGas, 0, 0, -stateGas, 0]
+      check setClear.vmTrace.get.ops[^1].op == "STOP"
+      check setClear.results[0].result.get.callResult.stateGasUsed ==
+        Opt.some(0'i64)
+
+      # The child pays the state gas from execution gas. The parent counts
+      # it as state gas, not as execution gas.
+      let args = TransactionArgs(
+        to: Opt.some(callSetterAddress), gas: Opt.some(w3Qty(300_000'u64)))
+      let
+        nested = env.parityTracer(args, {ttTrace}).results
+        (evmGasUsed, _) = env.traceGasUsed(args)
+      check nested[1].action.callAction.stateGasReservoir ==
+        Opt.some(Quantity(0))
+      check nested[1].result.get.callResult.stateGasUsed == Opt.some(stateGas)
+      check nested[0].result.get.callResult.stateGasUsed == Opt.some(stateGas)
+      check nested[0].result.get.callResult.gasUsed.int64 + stateGas ==
+        evmGasUsed.int64
+
+      # A reverted frame keeps no state gas.
+      let reverted = env.parityTrace(TransactionArgs(
+        to: Opt.some(setRevertAddress), gas: Opt.some(w3Qty(300_000'u64))))
+      check reverted.error == Opt.some("Reverted")
+      check reverted.result.get.callResult.stateGasUsed == Opt.some(0'i64)
+
+      # The charge for the delegated account is made before the frame runs.
+      let delegated = env.parityTrace(TransactionArgs(
+        to: Opt.some(delegatedToGasLeft), gas: Opt.some(w3Qty(300_000'u64))))
+      check delegated.result.get.callResult.gasUsed.uint64 == 17
+
+    test "parity trace reports the state gas reservoir":
+      # With the execution gas cap, gas above it goes to the reservoir, which
+      # pays for the SSTORE.
+      let
+        args = TransactionArgs(
+          to: Opt.some(setterAddress), gas: Opt.some(w3Qty(40_000_000'u64)))
+        tracer = env.parityTracer(args, {ttTrace, ttVmTrace},
+          skipExecutionGasCap = false)
+        action = tracer.results[0].action.callAction
+        reservoir = action.stateGasReservoir.get.uint64
+      check reservoir > 0
+      check action.gas.uint64 + reservoir == env.evmGas(args)
+      check tracer.vmTrace.get.ops[2].ex.get.stateUsed ==
+        GasInt(reservoir - STATE_GAS_STORAGE_SET)
+
+    test "parity vmTrace reports the state gas of a call that fails its precheck":
+      # The new-account charge is refunded when the value transfer fails.
+      let ops = env.parityTracer(TransactionArgs(
+        to: Opt.some(sendUnfundedAddress), gas: Opt.some(w3Qty(300_000'u64))),
+        {ttVmTrace}).vmTrace.get.ops
+      check ops[7].op == "CALL"
+      check ops[7].stateGasCost == CREATE_ACCOUNT_STATE_GAS.int64
+
+    test "parity vmTrace reports no effects for the operation that halts":
+      # SSTORE cannot pay its state gas from what is left of 60000 gas.
+      let halted = env.parityTracer(TransactionArgs(
+        to: Opt.some(setterAddress), gas: Opt.some(w3Qty(60_000'u64))),
+        {ttTrace, ttVmTrace})
+      let ops = halted.vmTrace.get.ops
+      check ops[^1].op == "SSTORE"
+      check ops[^1].ex.isNone
+      check halted.results[0].result.isNone
 
     env.close()
 

@@ -1,1 +1,1 @@
-Fixtures from https://github.com/ethereum/execution-apis/pull/895 (banteg/execution-apis feat/trace) at commit 2f8ca20535d5797b21765dd75817453c5d0d108d
+Fixtures from https://github.com/ethereum/execution-apis/pull/895 (banteg/execution-apis feat/trace) at commit 06461c881ee0bddc1d7bbe2776ae091199e9fe32
