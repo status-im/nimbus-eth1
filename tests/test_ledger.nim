@@ -1007,6 +1007,51 @@ proc runLedgerBasicOperationsTests() =
       stateRoot == Hash32.fromHex("0xc70266a02ed1531d8e2c47c7ead2a6e8b1f01bf7dbee3b36f8d5dc543ad09658")
       storageRoot == Hash32.fromHex("0x619034bd7de60f9f8a08cdf277dc55da1984aae08c79e190faeafba27bc3c9d2")
 
+suite "Ledger pending EIP-7851 delegations":
+  setup:
+    var
+      memDB = newCoreDbRef DefaultDbMemory
+      ledger = LedgerRef.init(memDB.baseTxFrame())
+    let
+      authority = address"0x0f572e5295c57f15886f9b263e2f6d2d6c7b5ec6"
+      oldIndicator =
+        @[0xef'u8, 0x01, 0x00] & @(address"0x00000000000000000000000000000000000000aa".data)
+      newIndicator =
+        @[0xef'u8, 0x01, 0x01] & @(address"0x00000000000000000000000000000000000000bb".data)
+    ledger.setCode(authority, oldIndicator)
+
+  test "pending indicator is written at the end of the top-level frame, inside the transaction":
+    let
+      txSp = ledger.beginSavePoint()
+      frameSp = ledger.beginSavePoint()
+    ledger.setPendingDelegation(authority, newIndicator)
+    check ledger.getCode(authority) == oldIndicator
+    ledger.commit(frameSp)
+    ledger.commitAllPendingDelegations()
+    check ledger.getCode(authority) == newIndicator
+    ledger.commit(txSp)
+    check ledger.getCode(authority) == newIndicator
+
+  test "rolling back the transaction undoes the written indicator":
+    let
+      txSp = ledger.beginSavePoint()
+      frameSp = ledger.beginSavePoint()
+    ledger.setPendingDelegation(authority, newIndicator)
+    ledger.commit(frameSp)
+    ledger.commitAllPendingDelegations()
+    ledger.rollback(txSp)
+    check ledger.getCode(authority) == oldIndicator
+
+  test "a reverted frame leaves no pending indicator":
+    let
+      txSp = ledger.beginSavePoint()
+      frameSp = ledger.beginSavePoint()
+    ledger.setPendingDelegation(authority, newIndicator)
+    ledger.rollback(frameSp)
+    ledger.commitAllPendingDelegations()
+    ledger.commit(txSp)
+    check ledger.getCode(authority) == oldIndicator
+
 # ------------------------------------------------------------------------------
 # Main function(s)
 # ------------------------------------------------------------------------------

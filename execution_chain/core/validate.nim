@@ -326,6 +326,8 @@ func validateTxBasic*(
   if tx.txType == TxEip8141:
     if tx.nonceKeys.len != 0:
       return err("invalid tx: nonce keys must be empty")
+    if tx.nonce == high(uint64):
+      return err("invalid tx: nonce at maximum")
     return validateTxEip8141(tx, intrinsic)
 
   # The total must be the larger of the two
@@ -422,6 +424,12 @@ proc validateTransaction*(
     ): Result[void, string] =
 
   if tx.txType == TxEip8141:
+    # EIP-8141: the frames authorize the transaction, but replay protection
+    # still comes from the sender's account nonce.
+    if not skipNonceCheck:
+      let nonce = vmState.ledger.getNonce(tx.sender)
+      if tx.nonce != nonce:
+        return err(&"invalid tx: account nonce mismatch. txNonce={tx.nonce}, accNonce={nonce}")
     return ok()
 
   let

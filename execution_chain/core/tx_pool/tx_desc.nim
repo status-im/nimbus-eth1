@@ -434,15 +434,14 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       error = error
     return err(txErrorBasicValidation)
 
-  if ptx.tx.txType != TxEip8141:
-    let
-      nonce = xp.getNonce(sender)
-    if ptx.tx.nonce < nonce:
-      debug "Transaction rejected: Nonce too small",
-        txNonce = ptx.tx.nonce,
-        nonce = nonce,
-        sender = sender
-      return err(txErrorNonceTooSmall)
+  let
+    nonce = xp.getNonce(sender)
+  if ptx.tx.nonce < nonce:
+    debug "Transaction rejected: Nonce too small",
+      txNonce = ptx.tx.nonce,
+      nonce = nonce,
+      sender = sender
+    return err(txErrorNonceTooSmall)
 
   if not xp.classifyValid(ptx.tx, sender):
     return err(txErrorTxInvalid)

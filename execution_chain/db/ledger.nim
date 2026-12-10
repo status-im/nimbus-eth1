@@ -1431,8 +1431,10 @@ func setPendingDelegation*(ledger: LedgerRef, address: Address, indicator: openA
   ledger.savePoint.pendingDelegations[address] = @indicator
 
 proc commitAllPendingDelegations*(ledger: LedgerRef) =
-  # make sure all savePoint already committed
-  doAssert(ledger.savePoint.parentSavePoint.isNil)
+  ## Write the pending EIP-7851 delegation indicators at the end of a
+  ## top-level frame. The frame's own savepoint is committed by then, so its
+  ## pending indicators sit in the current savepoint (the transaction's), and
+  ## the writes are journaled there: rolling that savepoint back undoes them.
   for address, indicator in ledger.savePoint.pendingDelegations:
     ledger.setCode(address, indicator)
   ledger.savePoint.pendingDelegations.clear()
