@@ -146,6 +146,17 @@ func removeFromSenderTab(xp: TxPoolRef; item: TxItemRef) =
 func alreadyKnown(xp: TxPoolRef, id: Hash32): bool =
   xp.idTab.getOrDefault(id).isNil.not
 
+func checkSenderTab(xp: TxPoolRef; item: TxItemRef): Result[void, TxError] =
+  ## The checks of `insertToSenderTab`, without changing the pool
+  let sn = xp.senderTab.getOrDefault(item.sender)
+  if sn.isNil:
+    return ok()
+  let current = xp.getCurrentFromSenderTab(item).valueOr:
+    if sn.len >= MAX_TXS_PER_ACCOUNT:
+      return err(txErrorSenderMaxTxs)
+    return ok()
+  current.validateTxGasBump(item)
+
 func insertToSenderTab(xp: TxPoolRef; item: TxItemRef): Result[void, TxError] =
   ## Add transaction `item` to the list. The function has no effect if the
   ## transaction exists, already.
@@ -433,13 +444,6 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
         sender = sender
       return err(txErrorNonceTooSmall)
 
-  if ptx.tx.txType == TxEip4844:
-    ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
-      debug "Invalid transaction: Blob transaction wrapper validation failed",
-        tx = ptx.tx,
-        error = error
-      return err(txErrorInvalidBlob)
-
   if not xp.classifyValid(ptx.tx, sender):
     return err(txErrorTxInvalid)
 
@@ -464,6 +468,16 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     return err(txErrorPoolIsFull)
 
   let item = TxItemRef.new(ptx, id, sender, size.uint64)
+  ?xp.checkSenderTab(item)
+
+  # Last: the KZG checks of a sidecar cost far more than all other checks
+  if ptx.tx.txType == TxEip4844:
+    ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
+      debug "Invalid transaction: Blob transaction wrapper validation failed",
+        tx = ptx.tx,
+        error = error
+      return err(txErrorInvalidBlob)
+
   ?xp.insertToSenderTab(item)
   xp.idTab[item.id] = item
   xp.blobTab.addLookup(item)

@@ -959,6 +959,50 @@ suite "TxPool test suite":
     xp.checkAddTx(tx)
     xp.checkImportBlock(1, 0)
 
+  test "blob sidecar is verified after the cheaper admission checks":
+    # The KZG checks of a sidecar take tens of milliseconds. A tx the pool
+    # rejects anyway must be rejected before them; an invalid sidecar shows
+    # which check ran first.
+    let
+      env = initEnv(Osaka)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(0)
+
+    template badSidecarTx(txNonce: AccountNonce, feeCap: GasInt): PooledTransaction =
+      var ptx = makeTx(
+        MakeTxParams(chainId: mx.chainId, key: acc.key, nonce: txNonce),
+        BlobTx7594(recipient: Opt.some(recipient), gasLimit: 100000.GasInt,
+          gasTip: 1.GasInt, gasFee: feeCap, blobGasFee: 1.u256,
+          blobCount: 1, blobID: 2))
+      ptx.blobsBundle.proofs[0].data[0] = ptx.blobsBundle.proofs[0].data[0] xor 1
+      ptx
+
+    # maxFeePerGas below the base fee
+    xp.checkAddTx(badSidecarTx(0, 1.GasInt), txErrorTxInvalid)
+
+    # Replacement without a fee bump
+    xp.checkAddTx(mx.createPooledTransactionWithBlob7594(acc, recipient, amount, 0))
+    xp.checkAddTx(badSidecarTx(0, GasInt(10 ^ 9)), txErrorReplacementGasTooLow)
+
+    # Pool full
+    var filler = Transaction(
+      txType: TxEip1559,
+      chainId: mx.chainId,
+      maxPriorityFeePerGas: 1.u256,
+      maxFeePerGas: (10 ^ 9).u256,
+      gasLimit: 21000,
+      to: Opt.some(recipient))
+    for k in 1 .. 5:
+      let key = mx.getAccount(k).key
+      for n in 1 .. MAX_TXS_PER_ACCOUNT:
+        if xp.len >= MAX_POOL_SIZE:
+          break
+        filler.nonce = n.AccountNonce
+        check xp.addTx(signTransaction(filler, key)).isOk
+    check xp.len == MAX_POOL_SIZE
+    xp.checkAddTx(badSidecarTx(1, GasInt(10 ^ 9)), txErrorPoolIsFull)
+
   test "EIP-7594 BlobsBundle transition from Prague to Osaka":
     privateAccess(CommonRef)
     let
