@@ -368,6 +368,38 @@ proc processBuilderExitRequests*(vmState: BaseVMState): Result[seq[byte], string
     return err("processBuilderExitRequests: " & res.error)
   ok(move(res.output))
 
+proc processValidatorPQRegistrationRequests*(vmState: BaseVMState): Result[seq[byte], string] =
+  ## processValidatorPQRegistrationRequests applies the EIP-8483 system call
+  ## to the validator PQ registration requests contract.
+  let
+    call = SysCallParams(
+      vmState  : vmState,
+      sender   : SYSTEM_ADDRESS,
+      gasLimit : 30_000_000.GasInt,
+      to       : VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+    )
+
+  var res = call.systemCall(OutputResult)
+  if res.error.len > 0:
+    return err("processValidatorPQRegistrationRequests: " & res.error)
+  ok(move(res.output))
+
+proc processBuilderPQRegistrationRequests*(vmState: BaseVMState): Result[seq[byte], string] =
+  ## processBuilderPQRegistrationRequests applies the EIP-8483 system call
+  ## to the builder PQ registration requests contract.
+  let
+    call = SysCallParams(
+      vmState  : vmState,
+      sender   : SYSTEM_ADDRESS,
+      gasLimit : 30_000_000.GasInt,
+      to       : BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+    )
+
+  var res = call.systemCall(OutputResult)
+  if res.error.len > 0:
+    return err("processBuilderPQRegistrationRequests: " & res.error)
+  ok(move(res.output))
+
 # ------------------------------------------------------------------------------
 # End
 # ------------------------------------------------------------------------------

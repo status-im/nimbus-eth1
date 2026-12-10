@@ -27,6 +27,10 @@ export
   CONSOLIDATION_REQUEST_TYPE, BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE
 
+const
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE* = 0x05'u8
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE* = 0x06'u8
+
 template calcTxRoot*(transactions: openArray[Transaction]): Root =
   orderedTrieRoot(transactions)
 
