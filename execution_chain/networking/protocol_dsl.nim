@@ -157,51 +157,6 @@ proc failResolver[MsgType](reason: DisconnectionReason, future: FutureBase) =
     warn = false,
   )
 
-proc resolveResponseFuture(peer: Peer, msgId: uint64, msg: pointer) =
-  ## This function is a split off from the previously combined version with
-  ## the same name using optional request ID arguments. This here is the
-  ## version without a request ID (there is the other part below.).
-  ##
-  ## Optional arguments for macro helpers seem easier to handle with
-  ## polymorphic functions (than a `Opt[]` prototype argument.)
-  ##
-  let msgInfo = peer.dispatcher.messages[msgId]
-
-  logScope:
-    msg = msgInfo.name
-    msgContents = msgInfo.printer(msg)
-    receivedReqId = -1
-    remotePeer = peer.remote
-
-  template outstandingReqs(): auto =
-    peer.perMsgId[msgId].outstandingRequest
-
-  block: # no request ID
-    # XXX: This is a response from an ETH-like protocol that doesn't feature
-    # request IDs. Handling the response is quite tricky here because this may
-    # be a late response to an already timed out request or a valid response
-    # from a more recent one.
-    #
-    # We can increase the robustness by recording enough features of the
-    # request so we can recognize the matching response, but this is not very
-    # easy to do because our peers are allowed to send partial responses.
-    #
-    # A more generally robust approach is to maintain a set of the wanted
-    # data items and then to periodically look for items that have been
-    # requested long time ago, but are still missing. New requests can be
-    # issues for such items potentially from another random peer.
-    var expiredRequests = 0
-    for req in outstandingReqs:
-      if not req.future.finished:
-        break
-      inc expiredRequests
-    outstandingReqs.shrink(fromFirst = expiredRequests)
-    if outstandingReqs.len > 0:
-      let oldestReq = outstandingReqs.popFirst
-      msgInfo.requestResolver(msg, oldestReq.future)
-    else:
-      trace "late or dup RPLx reply ignored", msgId
-
 proc hasOutstandingRequest(peer: Peer, msgId: uint64, reqId: uint64): bool =
   ## Whether a request with `reqId` still waits for a `msgId` response.
   for req in peer.perMsgId[msgId].outstandingRequest:
@@ -214,8 +169,8 @@ func requestNeverSent(peer: Peer, reqId: uint64): bool =
   peer.lastReqId.isNone or reqId > peer.lastReqId.value
 
 proc resolveResponseFuture(peer: Peer, msgId: uint64, msg: pointer, reqId: uint64) =
-  ## Variant of `resolveResponseFuture()` for request ID argument. Only called
-  ## for a response that `hasOutstandingRequest` matched.
+  ## Hand a response to the request with `reqId`. Only called for a response
+  ## that `hasOutstandingRequest` matched.
   let msgInfo = peer.dispatcher.messages[msgId]
   logScope:
     msg = msgInfo.name
