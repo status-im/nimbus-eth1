@@ -99,30 +99,28 @@ proc getProof*(
       storageProof: storage,
     )
 
-proc parseStorageKey(
+func parseStorageKey(
     key: string
 ): tuple[slot: UInt256, echoKey: string] {.raises: [RpcResponseError].} =
   ## An eth_getProof key echoes as 32 bytes when it has 63 or 64 hex digits,
   ## and as a minimal quantity otherwise.
   if key.len < 2 or key[0] != '0' or key[1] notin {'x', 'X'}:
     raise invalidParams("invalid hex in storage key: \"" & key & "\"")
-  let digits = key[2 .. ^1]
-  if digits.len > 64:
+  let digits = key.len - 2
+  if digits > 64:
     raise invalidParams(
       "storage key too long (want at most 32 bytes): \"" & key & "\"")
-  for c in digits:
-    if c notin HexDigits:
+  for i in 2 ..< key.len:
+    if key[i] notin HexDigits:
       raise invalidParams("invalid hex in storage key: \"" & key & "\"")
 
+  # `parse` skips the 0x prefix and reads a bare 0x as zero
   let slot =
-    if digits.len == 0:
-      0.u256
-    else:
-      try:
-        parse(digits, UInt256, 16)
-      except ValueError as exc:
-        raiseAssert "validated hex digits: " & exc.msg
-  if digits.len >= 63:
+    try:
+      parse(key, UInt256, 16)
+    except ValueError as exc:
+      raiseAssert "validated hex digits: " & exc.msg
+  if digits >= 63:
     (slot, slot.to(Bytes32).to0xHex)
   else:
     (slot, "0x" & slot.toHex)
@@ -130,17 +128,23 @@ proc parseStorageKey(
 proc headerFromTag(api: ServerAPIRef, blockTag: BlockTag): Result[Header, string] =
   api.chain.headerFromTag(blockTag)
 
+proc frameFromHeader(api: ServerAPIRef, header: Header): Opt[CoreDbTxRef] =
+  ## The state at `header`, none when it is below the base and not kept.
+  if header.number < api.chain.baseNumber:
+    return Opt.none(CoreDbTxRef)
+
+  # TODO maybe use a new frame derived from txFrame, to protect against abuse?
+  Opt.some(api.chain.txFrame(header))
+
 proc frameFromTag(api: ServerAPIRef, blockTag: BlockTag): Result[CoreDbTxRef, string] =
   # TODO avoid loading full header if hash is given
 
   let
     header = ?api.headerFromTag(blockTag)
+    txFrame = api.frameFromHeader(header).valueOr:
+      return err("Historical data not available")
 
-  if header.number < api.chain.baseNumber:
-    return err("Historical data not available")
-
-  # TODO maybe use a new frame derived from txFrame, to protect against abuse?
-  ok api.chain.txFrame(header)
+  ok txFrame
 
 proc blockFromTag(api: ServerAPIRef, blockTag: BlockTag, noHash: bool = false): Result[Block, string] =
   api.chain.blockFromTag(blockTag, noHash)
@@ -458,13 +462,11 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## args: the transaction call object.
       ## blockTag: integer block number, block hash, or the string "latest", "earliest" or "pending", see the default block parameter.
       ## Returns the amount of gas used.
-      let header = api.headerFromTag(blockTag.get(defaultTag)).valueOr:
-        raise newGenericException("Block not found")
-      if header.number < api.chain.baseNumber:
-        raise newGenericException("Historical data not available")
       let
-        headerHash = header.computeBlockHash
-        txFrame = api.chain.txFrame(headerHash)
+        header = api.headerFromTag(blockTag.get(defaultTag)).valueOr:
+          raise newGenericException("Block not found")
+        txFrame = api.frameFromHeader(header).valueOr:
+          raise newGenericException("Historical data not available")
         gasUsed = rpcEstimateGas(args, header, api.com, txFrame, DEFAULT_RPC_GAS_CAP).valueOr:
           if error.output.len == 0:
             raise newGenericException(error.error)
@@ -714,19 +716,21 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         keys.add key
         echoKeys.add echoKey
 
-      let header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
-        raise newException(ValueError, error)
-      if header.number < api.chain.baseNumber:
-        raise prunedHistory()
+      let
+        header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
+          raise newException(ValueError, error)
+        txFrame = api.frameFromHeader(header).valueOr:
+          raise prunedHistory()
 
-      let proof = getProof(api.chain.txFrame(header), data, keys)
-      var storageProof = newSeqOfCap[RpcStorageProof](proof.storageProof.len)
-      for i, item in proof.storageProof:
+      var
+        proof = getProof(txFrame, data, keys)
+        storageProof = newSeqOfCap[RpcStorageProof](proof.storageProof.len)
+      for i, item in proof.storageProof.mpairs:
         storageProof.add RpcStorageProof(
-          key: echoKeys[i], value: item.value, proof: item.proof)
+          key: move(echoKeys[i]), value: item.value, proof: move(item.proof))
       RpcProofResponse(
         address: proof.address,
-        accountProof: proof.accountProof,
+        accountProof: move(proof.accountProof),
         balance: proof.balance,
         codeHash: proof.codeHash,
         nonce: proof.nonce,

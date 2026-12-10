@@ -44,13 +44,13 @@ func median(prices: var openArray[GasInt]): GasInt =
 
   prices[middle]
 
-proc invalidParams*(msg: string): ref RpcResponseError =
+func invalidParams*(msg: string): ref RpcResponseError =
   (ref RpcResponseError)(
     code: -32602,
     msg: msg,
   )
 
-proc prunedHistory*(): ref RpcResponseError =
+func prunedHistory*(): ref RpcResponseError =
   (ref RpcResponseError)(
     code: 4444,
     msg: "Pruned history unavailable",
