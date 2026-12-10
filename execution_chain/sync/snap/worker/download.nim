@@ -160,9 +160,15 @@ proc downloadInit*(
       ctx.accUnproc.unprocessed = accState.ranges   # copy persistent reference
       ctx.pool.pivotNum = accState.number           # set pivot
       ctx.accUnproc.synced = true
-      info info & ": Continue downloading pivot state data",
-        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
-        cycle=(1+accState.cycle)
+      if (accState.cycle and 1u) == 0:
+        info info & ": Continue downloading pivot state data",
+          pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
+          cycle=(1 + accState.cycle)
+      else:
+        # This one comes in with resuming a session
+        info info & ": Continue forwarding pivot state",
+          pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
+          cycle=accState.cycle
     else:                                           # no account state yet
       let firstPivot = ctx.getFirstPivotFromFinNumber(info)
       ?ctx.verifyAmsterdamOrLater(info)
@@ -354,7 +360,8 @@ template downloadBals*(
     bodyRc = typeof(bodyRc).ok()
 
     chronicles.info info & ": Downloaded BALs", pivot=ctx.pool.pivotNum,
-      forward=ctx.pool.forwardNum, nBALs=rc.value
+      forward=ctx.pool.forwardNum, nBALs=rc.value,
+      balsDone=(ctx.pool.forwardNum <= ctx.pool.pivotNum)
 
   bodyRc
 
