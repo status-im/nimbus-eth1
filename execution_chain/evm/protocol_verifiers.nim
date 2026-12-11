@@ -13,7 +13,8 @@ import
   stew/assign2,
   eth/common/[base, addresses, keys],
   ../constants,
-  ../compile_info
+  ../compile_info,
+  ../core/pubkey_recovery
 
 when enable_zkvm_accelerators:
   from ../stateless/zkvm/zkvm_accelerators import verifyRaw
@@ -56,23 +57,24 @@ proc secp256k1Verifier(data: openArray[byte]): bool =
 
   if v != 0 and v != 1:
     return false
-  if r >= SECPK1_N:
+  if r.isZero or r >= SECPK1_N:
     return false
-  if s > SECP256K1halfN:
+  if s.isZero or s > SECP256K1halfN:
     return false
 
   var bytes {.noinit.}: array[65, byte]
   assign(bytes.toOpenArray(0, 63), data.toOpenArray(65, 128))
   bytes[64] = v
 
+  # `msg` is the 32-byte digest itself: recover from it without hashing it
+  # again.
   let
-    sig = Signature.fromRaw(bytes).valueOr:
+    pubkey = recoverPubkeyRaw(Hash32.copyFrom(data.toOpenArray(32, 63)), bytes).valueOr:
       return false
-    publickey = recover(sig, data.toOpenArray(32, 63)).valueOr:
-      return false
+    signer = Address.copyFrom(keccak256(pubkey).data, 12)
     key = Bytes32.copyFrom(data.toOpenArray(0, 31))
 
-  key != publickey.toCanonicalAddress().to(Bytes32)
+  key == signer.to(Bytes32)
 
 proc p256Verifier(data: openArray[byte]): bool =
   if data.len != 64 + P256_PROOF_LENGTH:
@@ -86,9 +88,9 @@ proc p256Verifier(data: openArray[byte]): bool =
     SECP256R1_N = UInt256.fromHex("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
     SECP256R1halfN = SECP256R1_N div 2
 
-  if r >= SECP256R1_N:
+  if r.isZero or r >= SECP256R1_N:
     return false
-  if s > SECP256R1halfN:
+  if s.isZero or s > SECP256R1halfN:
     return false
 
   let
@@ -98,8 +100,9 @@ proc p256Verifier(data: openArray[byte]): bool =
   if key != expectedSigner.to(Bytes32):
     return false
 
-  # r,s: msg: qx,qy
-  verifyRaw(data.toOpenArray(64, 127), data, data.toOpenArray(128, 192))
+  # sig = r || s, hash = msg, pubkey = qx || qy
+  verifyRaw(data.toOpenArray(64, 127), data.toOpenArray(32, 63),
+    data.toOpenArray(128, 191))
 
 proc leansphincsVerifier(data: openArray[byte]): bool =
   # Check whether the proof in `data`, the input `key || msg || proof`, is
