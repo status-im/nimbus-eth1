@@ -163,7 +163,7 @@ proc pooledTransactions*(responder: Responder;
 
 proc getReceipts*(peer: Peer; packet: ReceiptsRequest;
                   timeout: Duration = milliseconds(10000'i64)): Future[
-    Opt[ReceiptsPacket]] {.async: (raises: [CancelledError, EthP2PError],
+    Opt[StoredReceiptsPacket]] {.async: (raises: [CancelledError, EthP2PError],
                                    raw: true).} =
   doAssert(peer.supports(eth69), "'getReceipts' function without 'firstBlockReceiptIndex' only available for eth/69")
   eth69.rlpxSendRequest(peer, timeout, GetReceiptsMsg, packet.blockHashes)

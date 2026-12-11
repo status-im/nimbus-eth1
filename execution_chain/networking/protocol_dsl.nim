@@ -157,53 +157,20 @@ proc failResolver[MsgType](reason: DisconnectionReason, future: FutureBase) =
     warn = false,
   )
 
-proc resolveResponseFuture(peer: Peer, msgId: uint64, msg: pointer) =
-  ## This function is a split off from the previously combined version with
-  ## the same name using optional request ID arguments. This here is the
-  ## version without a request ID (there is the other part below.).
-  ##
-  ## Optional arguments for macro helpers seem easier to handle with
-  ## polymorphic functions (than a `Opt[]` prototype argument.)
-  ##
-  let msgInfo = peer.dispatcher.messages[msgId]
+proc hasOutstandingRequest(peer: Peer, msgId: uint64, reqId: uint64): bool =
+  ## Whether a request with `reqId` still waits for a `msgId` response.
+  for req in peer.perMsgId[msgId].outstandingRequest:
+    if req.id == reqId and not req.future.finished:
+      return true
+  false
 
-  logScope:
-    msg = msgInfo.name
-    msgContents = msgInfo.printer(msg)
-    receivedReqId = -1
-    remotePeer = peer.remote
-
-  template outstandingReqs(): auto =
-    peer.perMsgId[msgId].outstandingRequest
-
-  block: # no request ID
-    # XXX: This is a response from an ETH-like protocol that doesn't feature
-    # request IDs. Handling the response is quite tricky here because this may
-    # be a late response to an already timed out request or a valid response
-    # from a more recent one.
-    #
-    # We can increase the robustness by recording enough features of the
-    # request so we can recognize the matching response, but this is not very
-    # easy to do because our peers are allowed to send partial responses.
-    #
-    # A more generally robust approach is to maintain a set of the wanted
-    # data items and then to periodically look for items that have been
-    # requested long time ago, but are still missing. New requests can be
-    # issues for such items potentially from another random peer.
-    var expiredRequests = 0
-    for req in outstandingReqs:
-      if not req.future.finished:
-        break
-      inc expiredRequests
-    outstandingReqs.shrink(fromFirst = expiredRequests)
-    if outstandingReqs.len > 0:
-      let oldestReq = outstandingReqs.popFirst
-      msgInfo.requestResolver(msg, oldestReq.future)
-    else:
-      trace "late or dup RPLx reply ignored", msgId
+func requestNeverSent(peer: Peer, reqId: uint64): bool =
+  ## Request ids are sequential per peer, so a larger one was never sent.
+  peer.lastReqId.isNone or reqId > peer.lastReqId.value
 
 proc resolveResponseFuture(peer: Peer, msgId: uint64, msg: pointer, reqId: uint64) =
-  ## Variant of `resolveResponseFuture()` for request ID argument.
+  ## Hand a response to the request with `reqId`. Only called for a response
+  ## that `hasOutstandingRequest` matched.
   let msgInfo = peer.dispatcher.messages[msgId]
   logScope:
     msg = msgInfo.name
@@ -223,10 +190,6 @@ proc resolveResponseFuture(peer: Peer, msgId: uint64, msg: pointer, reqId: uint6
     # correctly (because then, we'll be reusing the same reqIds for different
     # types of requests). Alternatively, we can assign a separate interval in
     # the `reqId` space for each type of response.
-    if peer.lastReqId.isNone or reqId > peer.lastReqId.value:
-      debug "RLPx response without matching request", msgId, reqId
-      return
-
     var idx = 0
     while idx < outstandingReqs.len:
       template req(): auto =
@@ -255,8 +218,6 @@ proc resolveResponseFuture(peer: Peer, msgId: uint64, msg: pointer, reqId: uint6
         return
 
       inc idx
-
-    trace "late or dup RPLx reply ignored"
 
 proc linkSendFailureToReqFuture[S, R](sendFut: Future[S], resFut: Future[R]) =
   sendFut.addCallback do(arg: pointer):
@@ -494,38 +455,24 @@ template rlpxWithFutureHandler*(PROTO: distinct type;
                         data: Rlp,
                         fields: untyped): untyped =
   wrapRlpxWithPacketException(MSGTYPE, peer):
-    var
-      rlp = data
-      packet = MSGTYPE()
-
+    var rlp = data
     tryEnterList(rlp)
     let reqId = read(rlp, uint64)
     PROTO.constOrLet(perPeerMsgId):
       msgIdImpl(PROTO, peer, msgId)
+    if peer.requestNeverSent(reqId):
+      await peer.disconnectAndRaise(BreachOfProtocol,
+        "Response to a request that was never sent")
+      return
+    if not peer.hasOutstandingRequest(perPeerMsgId, reqId):
+      # Late, duplicate or for another request type: dropped without decoding.
+      trace "RLPx response without waiting request",
+        responseMsgId = perPeerMsgId, reqId
+      return
+    var packet = MSGTYPE()
     checkedRlpFields(peer, rlp, packet, fields)
     resolveResponseFuture(peer,
       perPeerMsgId, addr(packet), reqId)
-
-template rlpxWithFutureHandler*(PROTO: distinct type;
-                        MSGTYPE: distinct type;
-                        PROTYPE: distinct type;
-                        msgId: static[uint64];
-                        peer: Peer;
-                        data: Rlp,
-                        fields: untyped): untyped =
-  wrapRlpxWithPacketException(MSGTYPE, peer):
-    var
-      rlp = data
-      packet: MSGTYPE
-
-    tryEnterList(rlp)
-    let reqId = read(rlp, uint64)
-    PROTO.constOrLet(perPeerMsgId):
-      msgIdImpl(PROTO, peer, msgId)
-    checkedRlpFields(peer, rlp, packet, fields)
-    var proType = packet.to(PROTYPE)
-    resolveResponseFuture(peer,
-      perPeerMsgId, addr(proType), reqId)
 
 template registerMsg*(protocol: ProtocolInfo,
                      msgId: static[uint64],

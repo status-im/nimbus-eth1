@@ -13,10 +13,11 @@
 ##
 ## * Unprocessed account leaf ranges
 ##   + key33: <col>
-##   + value: <number, ranges>
+##   + value: <number, cycle, ranges>
 ##   where
 ##   + col:       `cMissingIntv`
 ##   + number:    `BlockNumber`, of header containing state root
+##   * cycle:     `uint`, n-th download cycle
 ##   * ranges:    `ItemKeyRangeSet`
 ##
 ## * Unprocessed storage leaf ranges
@@ -108,9 +109,10 @@ proc getAccMissingIntv*(db: CacheDbRef): OptAccMissingIntvResult =
 proc putAccMissingIntv*(
     db: CacheDbRef;
     number: BlockNumber;
+    cycle: uint;
     ranges: ItemKeyRangeSet;
       ): PutResult =
-  db.put1(cMissingIntv, encodeAccMissingIntvData(number, ranges))
+  db.put1(cMissingIntv, encodeAccMissingIntvData(number, cycle, ranges))
 
 proc updAccMissingIntv*(
     db: CacheDbRef;
@@ -122,7 +124,7 @@ proc updAccMissingIntv*(
     return err("missing record cannot be updated")
   let res = data.decodeAccMissingIntvData().valueOr:
     return err(error)
-  db.put1(cMissingIntv, encodeAccMissingIntvData(number, res.ranges))
+  db.put1(cMissingIntv, encodeAccMissingIntvData(number, res.cycle, res.ranges))
 
 proc delAccMissingIntv*(
     db: CacheDbRef,

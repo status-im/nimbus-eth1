@@ -73,10 +73,11 @@ proc getAccMissingIntv*(
 proc putAccMissingIntv*(
     db: CacheDbRef;
     number: BlockNumber;
+    cycle: uint;
     ranges: ItemKeyRangeSet;
     info: static[string];
       ): Opt[void] =
-  db.putAccMissingIntv(number, ranges).isOkOr:
+  db.putAccMissingIntv(number, cycle, ranges).isOkOr:
     error info.failedRangeUpd AccMissingIntvInfo, `error`=error
     return err()
   ok()
@@ -86,7 +87,7 @@ proc putAccMissingIntv*(
     data: CacheAccMissingIntvData;
     info: static[string];
       ): Opt[void] =
-  db.putAccMissingIntv(data.number, data.ranges).isOkOr:
+  db.putAccMissingIntv(data.number, data.cycle, data.ranges).isOkOr:
     error info.failedRangeUpd AccMissingIntvInfo, `error`=error
     return err()
   ok()
