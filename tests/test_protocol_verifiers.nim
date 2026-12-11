@@ -11,20 +11,6 @@ import
   eth/common/[addresses, base, hashes, keys],
   ../execution_chain/evm/protocol_verifiers
 
-const
-  SECP256R1_N = UInt256.fromHex(
-    "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
-
-  # hash || r || s || qx || qy, a valid low-s P-256 signature from
-  # wycheproof/ecdsa_secp256r1_sha256_p1363_test.json #1
-  # (tests/fixtures/PrecompileTests/P256Verify.json).
-  p256Vector = hexToSeqByte(
-    "bb5a52f42f9c9261ed4361f59422a1e30036e7c32b270c8807a419feca605023" &
-    "2ba3a8be6b94d5ec80a6d9d1190a436effe50d85a1eee859b8cc6af9bd5c2e18" &
-    "4cd60b855d442f5b3c7b11eb6c4e0ae7525fe710fab9aa7c77a67f79e6fadd76" &
-    "2927b10512bae3eddcfe467828128bad2903269919f7086069c8c4df6c732838" &
-    "c7787964eaac00e5921fb1498a60f4606766b3d9685001558d1a974e7341513e")
-
 proc verify(verifier: Address, data: openArray[byte]): bool =
   getProtocolVerifier(verifier).expect("protocol verifier").verify(data)
 
@@ -35,10 +21,9 @@ func secp256k1Input(key: Address, msg: Hash32, sig: openArray[byte]): seq[byte] 
   # key || msg || v || r || s, with `sig` in `r || s || v` form
   addressKey(key) & @(msg.data) & @[sig[64]] & @(sig.toOpenArray(0, 63))
 
-func p256Input(msg, r, s, qx, qy: openArray[byte]): seq[byte] =
-  # key || msg || r || s || qx || qy
-  let key = addressKey(Address.copyFrom(keccak256(@qx & @qy).data, 12))
-  key & @msg & @r & @s & @qx & @qy
+func leanSphincsInput(key: Bytes32, pk: openArray[byte], sigLen = 5646): seq[byte] =
+  # key || msg || pk || signature
+  @(key.data) & newSeq[byte](32) & @pk & newSeq[byte](sigLen)
 
 suite "EIP-8141 protocol verifiers":
   let
@@ -69,36 +54,19 @@ suite "EIP-8141 protocol verifiers":
     for i in 97 .. 128: zeroS[i] = 0
     check not verify(SECP256K1_VERIFIER_ADDRESS, zeroS)
 
-  let
-    p256Msg = p256Vector[0 ..< 32]
-    p256R = p256Vector[32 ..< 64]
-    p256S = p256Vector[64 ..< 96]
-    p256Qx = p256Vector[96 ..< 128]
-    p256Qy = p256Vector[128 ..< 160]
+  let pk = newSeq[byte](36)
 
-  test "P256 claim holds for a valid low-s signature":
-    check verify(P256_VERIFIER_ADDRESS,
-      p256Input(p256Msg, p256R, p256S, p256Qx, p256Qy))
+  test "leanSPHINCS claim fails when the key is not the hash of the public key":
+    var key = Bytes32(keccak256(pk))
+    key.data[31] = key.data[31] xor 1
+    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(key, pk))
 
-  test "P256 claim fails for another message":
-    var otherMsg = p256Msg
-    otherMsg[31] = otherMsg[31] xor 1
-    check not verify(P256_VERIFIER_ADDRESS,
-      p256Input(otherMsg, p256R, p256S, p256Qx, p256Qy))
+  test "leanSPHINCS rejects proofs of another length":
+    let key = Bytes32(keccak256(pk))
+    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(key, pk, 5645))
+    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(key, pk, 5647))
 
-  test "P256 claim fails when the key is not the address of qx || qy":
-    var input = p256Input(p256Msg, p256R, p256S, p256Qx, p256Qy)
-    input[31] = input[31] xor 1
-    check not verify(P256_VERIFIER_ADDRESS, input)
-
-  test "P256 rejects the high-s form of a valid signature":
-    let highS = (SECP256R1_N - UInt256.fromBytesBE(p256S)).toBytesBE()
-    check not verify(P256_VERIFIER_ADDRESS,
-      p256Input(p256Msg, p256R, highS, p256Qx, p256Qy))
-
-  test "P256 rejects zero r and zero s":
-    let zero = newSeq[byte](32)
-    check not verify(P256_VERIFIER_ADDRESS,
-      p256Input(p256Msg, zero, p256S, p256Qx, p256Qy))
-    check not verify(P256_VERIFIER_ADDRESS,
-      p256Input(p256Msg, p256R, zero, p256Qx, p256Qy))
+  test "0x81a2 is not a protocol verifier":
+    const address81a2 = address"0x00000000000000000000000000000000000081a2"
+    check getProtocolVerifier(address81a2).isNone
+    check address81a2 notin PROTOCOL_VERIFIERS
