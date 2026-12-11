@@ -108,7 +108,7 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
       tokens += proofLength * 4
     else:
       tokens += countTokensInData(frame.data)
-    contentBytes += rlp.encode(frame.data).len
+    contentBytes += getEncodedLength(frame)
     if frame.value.isZero.not and
        frame.target.isSome and
        frame.target.value != tx.sender:
