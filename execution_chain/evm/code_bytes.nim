@@ -165,15 +165,16 @@ template isExact7702Delegation*(code: CodeBytesRef): bool =
   isExact7702Delegation(code.bytes())
 
 func isDelegation*(code: openArray[byte], fork: EVMFork): bool =
-  ## Returns true if `code` is a well-formed EIP-7702 delegation designator: the
-  ## EIP7702_DELEGATION_PREFIX (0xef0100) followed by a 20-byte address, for
-  ## EIP7702_DELEGATION_SIZE (23) bytes total.
+  ## Returns true if `code` is a well-formed delegation designator: a 3-byte
+  ## prefix followed by a 20-byte address, EIP7702_DELEGATION_SIZE (23) bytes
+  ## total. The prefix is 0xef0100 (EIP-7702) and, from Bogota, also 0xef0101
+  ## (EIP-7851).
   if fork >= FkBogota:
     code.len == EIP7702_DELEGATION_SIZE and
       code[0] == EIP7702_DELEGATION_PREFIX[0] and
       code[1] == EIP7702_DELEGATION_PREFIX[1] and
-      code[2] == EIP7702_DELEGATION_PREFIX[2] or
-      code[2] == EIP7851_DELEGATION_PREFIX[2]
+      (code[2] == EIP7702_DELEGATION_PREFIX[2] or
+       code[2] == EIP7851_DELEGATION_PREFIX[2])
   else:
     isExact7702Delegation(code)
 
@@ -193,8 +194,8 @@ func isCommonDelegation(code: openArray[byte]): bool =
   code.len == EIP7702_DELEGATION_SIZE and
     code[0] == EIP7702_DELEGATION_PREFIX[0] and
     code[1] == EIP7702_DELEGATION_PREFIX[1] and
-    code[2] == EIP7702_DELEGATION_PREFIX[2] or
-    code[2] == EIP7851_DELEGATION_PREFIX[2]
+    (code[2] == EIP7702_DELEGATION_PREFIX[2] or
+     code[2] == EIP7851_DELEGATION_PREFIX[2])
 
 template isCommonDelegation(code: CodeBytesRef): bool =
   isCommonDelegation(code.bytes())

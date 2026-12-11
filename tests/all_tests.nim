@@ -13,6 +13,7 @@ import
     test_concurrency,
     test_configuration,
     test_coredb,
+    test_delegation_indicator,
     test_difficulty,
     test_engine_api,
     test_evm_support,
