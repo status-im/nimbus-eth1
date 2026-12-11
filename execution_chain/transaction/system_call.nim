@@ -61,6 +61,8 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       return ok(code)
 
     msg.flags.incl MsgFlags.Delegated
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackAddressAccess(msg.delegateTo)
     code = vmState.ledger.getCode(msg.delegateTo)
 
   ok(code)
