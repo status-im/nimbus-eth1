@@ -92,7 +92,7 @@ proc putVtx*(
     var vtxBuf: VertexBuf
     vtx.blobifyTo(key, vtxBuf)
 
-    dsc.put(rvid.blobify().data(), vtxBuf.data(), rdb.vtxCol.handle()).isOkOr:
+    dsc.put(rdb.vtxKey(rvid).data(), vtxBuf.data(), rdb.vtxCol.handle()).isOkOr:
       # Caller must `rollback()` which will clear the `rdVtxLru` cache
       const errSym = RdbBeDriverPutVtxError
       when extraTraceMessages:
@@ -127,7 +127,7 @@ proc putVtx*(
     else:
       rdb.rdKeyLru.del rvid
   else:
-    dsc.delete(rvid.blobify().data(), rdb.vtxCol.handle()).isOkOr:
+    dsc.delete(rdb.vtxKey(rvid).data(), rdb.vtxCol.handle()).isOkOr:
       # Caller must `rollback()` which will clear the `rdVtxLru` cache
       const errSym = RdbBeDriverDelVtxError
       when extraTraceMessages:
@@ -147,7 +147,7 @@ proc putVtxBlob*(
       ): Result[void,(VertexID,AristoError,string)] =
   let dsc = session.batch
 
-  dsc.put(rvid.blobify().data(), vtx, rdb.vtxCol.handle()).isOkOr:
+  dsc.put(rdb.vtxKey(rvid).data(), vtx, rdb.vtxCol.handle()).isOkOr:
     # Caller must `rollback()` which will clear the `rdVtxLru` cache
     const errSym = RdbBeDriverPutVtxError
     when extraTraceMessages:

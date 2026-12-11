@@ -157,7 +157,7 @@ proc getKey*(
     vtxBuf {.noinit.}: VertexBuf
     dataLen: int
 
-  let gotData = rdb.vtxCol.get(rvid.blobify().data(), vtxBuf.buf, dataLen).valueOr:
+  let gotData = rdb.vtxCol.get(rdb.vtxKey(rvid).data(), vtxBuf.buf, dataLen).valueOr:
     const errSym = RdbBeDriverGetKeyError
     when extraTraceMessages:
       trace logTxt "getKey", rvid, error = errSym, info = error
@@ -244,7 +244,7 @@ proc getKeys*(
     valueSlices {.noinit.}: array[MAX_KEYS_FETCH, RocksDbMutSlice]
 
   for j in 0 ..< nFetch:
-    keyBufs[j] = rvids[int fetchIdxs[j]].blobify()
+    keyBufs[j] = rdb.vtxKey(rvids[int fetchIdxs[j]])
 
   # Keys must be in comparator order because multiGet is called with sortedInput = true.
   # Insertion sort keeps this allocation free, unlike `algorithm.sort`.
@@ -337,7 +337,7 @@ proc getVtx*(
     vtxBuf {.noinit.}: VertexBuf
     dataLen: int
 
-  let gotData = rdb.vtxCol.get(rvid.blobify().data(), vtxBuf.buf, dataLen).valueOr:
+  let gotData = rdb.vtxCol.get(rdb.vtxKey(rvid).data(), vtxBuf.buf, dataLen).valueOr:
     const errSym = RdbBeDriverGetVtxError
     when extraTraceMessages:
       trace logTxt "getVtx", vid, error = errSym, info = error

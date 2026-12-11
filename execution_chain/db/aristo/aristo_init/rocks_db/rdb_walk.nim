@@ -55,7 +55,7 @@ iterator walkKey*(rdb: RdbInst): tuple[rvid: RootedVertexID, data: HashKey] =
     var valid: bool
 
     proc readKey(data: openArray[byte]) =
-      key = deblobify(data, RootedVertexID).valueOr:
+      key = deblobifyVtxKey(data).valueOr:
         valid = false
         default(RootedVertexID)
 
@@ -94,7 +94,7 @@ iterator walkVtx*(
     var valid: bool
 
     proc readKey(data: openArray[byte]) =
-      key = deblobify(data, RootedVertexID).valueOr:
+      key = deblobifyVtxKey(data).valueOr:
         valid = false
         default(RootedVertexID)
 

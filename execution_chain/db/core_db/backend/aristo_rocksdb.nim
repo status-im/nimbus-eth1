@@ -75,6 +75,9 @@ proc toCfOpts*(opts: DbOptions, cache: CacheRef, bulk: bool): ColFamilyOptionsRe
   if cache != nil:
     tableOpts.blockCache = cache
 
+  if bulk:
+    tableOpts.blockSize = 4 * 1024
+
   # Single-level indices might cause long stalls due to their large size -
   # two-level indexing allows the first level to be kept in memory at all times
   # while the second level is partitioned resulting in smoother loading
