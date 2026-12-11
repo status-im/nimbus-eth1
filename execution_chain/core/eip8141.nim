@@ -16,6 +16,7 @@ import
   eth/common/hashes,
   eth/common/transactions_rlp,
   ../evm/[evm_errors, state],
+  ../common/hardforks,
   ../constants,
   ../compile_info,
   ../transaction/call_types,
@@ -76,7 +77,8 @@ func validateProofFrame(tx: Transaction, frame: TransactionFrame, index: int): R
     return err("proof frame key cannot be zero")
   ok()
 
-func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, string] =
+func validateTxEip8141*(
+    tx: Transaction, fork: HardFork, sender: Address): Result[IntrinsicGas, string] =
   if tx.versionedHashes.len > MAX_BLOBS_PER_TX.int:
     return err("invalid tx: exceeds MAX_BLOBS_PER_TX, got: " &
       $tx.versionedHashes.len)
@@ -157,6 +159,7 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
 
   # Intrinsic and execution gas must fit the EIP-7825 transaction cap.
   let
+    intrinsic = tx.intrinsicGas(fork, sender)
     executionGasCapUsage = max(
       intrinsic.execution + totalFrameExecutionGas,
       intrinsic.floorDataGas)
@@ -164,7 +167,7 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
   if executionGasCapUsage > TX_MAX_GAS_LIMIT:
     return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
 
-  ok()
+  ok(intrinsic)
 
 func exceedsVerifyGas*(tx: Transaction): bool =
   var used = 0.GasInt

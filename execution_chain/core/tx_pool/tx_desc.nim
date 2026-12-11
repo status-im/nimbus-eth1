@@ -422,12 +422,11 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   let
     sender = ptx.tx.recoverSenderCached().valueOr:
       return err(txErrorInvalidSignature)
-    intrinsic = ptx.tx.intrinsicGas(xp.hardFork, sender)
 
   validateTxBasic(
     xp.com,
     ptx.tx,
-    intrinsic,
+    sender,
     xp.hardFork,
     validateFork = true).isOkOr:
     debug "Invalid transaction: Basic validation failed",

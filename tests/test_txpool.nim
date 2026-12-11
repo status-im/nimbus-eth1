@@ -24,6 +24,7 @@ import
   ../execution_chain/core/chain,
   ../execution_chain/core/[eip4844, eip7702, eip8141, pooled_txs_rlp],
   ../execution_chain/core/validate,
+  ../execution_chain/core/executor/process_transaction,
   ../execution_chain/[conf, transaction, constants],
   ../execution_chain/core/tx_pool,
   ../execution_chain/core/tx_pool/tx_desc {.all.},
@@ -731,8 +732,7 @@ suite "TxPool test suite":
         sender: sender,
       )
 
-    check validateTxBasic(
-      env.com, tx, tx.intrinsicGas(Amsterdam, sender), Amsterdam).isErr
+    check validateTxBasic(env.com, tx, sender, Amsterdam).isErr
 
   test "good tx followed by oog tx, receipt status=[true, false]":
     let
@@ -1844,6 +1844,19 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(payer),
         gasLimit: senderGas)
 
+  test "a proof frame shorter than its claim is rejected before its intrinsic gas is computed":
+    let shortProof = TransactionFrame(
+      mode: PROOF_MODE,
+      target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
+      gasLimit: 3_000,
+      data: newSeqWith(10, 5'u8))
+    var tx = frameTx(50_000)
+    tx.frames.insert(shortProof, 0)
+
+    check validateTxBasic(env.com, tx, tx.sender, Bogota).isErr
+    xp.checkAddTx(tx, txErrorBasicValidation)
+    check xp.vmState.processTransaction(tx, tx.sender).isErr
+
   test "validation prefix at MAX_VERIFY_GAS is admitted, one gas over is rejected":
     let
       atCap = frameTx(MAX_VERIFY_GAS)
@@ -1908,10 +1921,7 @@ suite "TxPool EIP-8141 nonce":
     check xp.vmState.validateTransaction(frameTx(0), payer, skipNonceCheck = true).isOk
 
   test "nonce 2^64-1 is invalid":
-    let
-      tx = frameTx(high(AccountNonce))
-      intrinsic = tx.intrinsicGas(Bogota, payer)
-    check validateTxBasic(env.com, tx, intrinsic, Bogota).isErr
+    check validateTxBasic(env.com, frameTx(high(AccountNonce)), payer, Bogota).isErr
 
   test "the pool rejects a frame transaction whose nonce is already used":
     xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)

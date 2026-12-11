@@ -19,7 +19,8 @@ import
   ./call_common,
   ./call_evm,
   web3/eth_api_types,
-  ../common/common
+  ../common/common,
+  ../core/eip8141
 
 export call_common
 
@@ -49,6 +50,13 @@ func checkGasLimit(tx: Transaction, intrinsic: IntrinsicGas): Result[void, strin
       $tx.gasLimit & ", want " & $intrinsic.minGasLimit)
   ok()
 
+func callIntrinsicGas(
+    tx: Transaction, fork: HardFork, sender: Address): Result[IntrinsicGas, string] =
+  if tx.txType == TxEip8141:
+    validateTxEip8141(tx, fork, sender)
+  else:
+    ok(tx.intrinsicGas(fork, sender))
+
 proc rpcCallEvm*(
     args: TransactionArgs,
     header: Header,
@@ -68,7 +76,7 @@ proc rpcCallEvm*(
 
   let
     tx = ? toTransaction(vmState, args, globalGasCap)
-    intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
+    intrinsic = ? tx.callIntrinsicGas(vmState.hardFork, args.sender)
   ? tx.checkGasLimit(intrinsic)
   let params = tx.callParams(args.sender, vmState, intrinsic)
 
@@ -80,7 +88,7 @@ proc rpcCallEvm*(
   # TODO: globalGasCap should configurable by user
   let
     tx = ? toTransaction(vmState, args, globalGasCap)
-    intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
+    intrinsic = ? tx.callIntrinsicGas(vmState.hardFork, args.sender)
   ? tx.checkGasLimit(intrinsic)
   let params = tx.callParams(args.sender, vmState, intrinsic)
   ok(runComputation(params, CallResult))
@@ -93,7 +101,8 @@ proc rpcEstimateGas*(
     fork = vmState.fork
     tx = toTransaction(vmState, args, gasCap).valueOr:
       return err(OutputResult(error: error))
-    intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
+    intrinsic = tx.callIntrinsicGas(vmState.hardFork, args.sender).valueOr:
+      return err(OutputResult(error: error))
     params = tx.callParams(args.sender, vmState, intrinsic)
     txBaseCost = if fork >= FkAmsterdam: TX_BASE_COST_2780.GasInt
                  else: TX_BASE_COST.GasInt

@@ -81,11 +81,10 @@ proc runTest(unit: TransactionUnitEnv): Result[void, string] =
 
     if unit.result.intrinsicGas.isSome:
       let
-        intrinsic = tx.intrinsicGas(fork, sender)
+        intrinsic = ? com.validateTxBasic(tx, sender, fork)
         want = GasInt unit.result.intrinsicGas.value
       if intrinsic.execution != want:
         return err("Transaction intrinsic gas mismatch, want: " & $want & ", get: " & $intrinsic.execution)
-      ? com.validateTxBasic(tx, intrinsic, fork)
 
   ok()
 

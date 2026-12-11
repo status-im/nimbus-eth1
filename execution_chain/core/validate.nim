@@ -291,10 +291,9 @@ func gasCost*(tx: Transaction): Opt[UInt256] =
 func validateTxBasic*(
     com:      CommonRef,
     tx:       Transaction;     ## tx to validate
-    intrinsic:IntrinsicGas;
+    sender:   Address;         ## tx.recoverSender
     fork:     HardFork,
-    validateFork: bool = true): Result[void, string] =
-
+    validateFork: bool = true): Result[IntrinsicGas, string] =
   let (validChainId, derivedChainId) = tx.validateChainId(com.chainId)
   if not validChainId:
     return err("invalid tx: chain id mismatch, got: " &
@@ -328,7 +327,7 @@ func validateTxBasic*(
       return err("invalid tx: nonce keys must be empty")
     if tx.nonce == high(uint64):
       return err("invalid tx: nonce at maximum")
-    return validateTxEip8141(tx, intrinsic)
+    return validateTxEip8141(tx, fork, sender)
 
   # The total must be the larger of the two
   if tx.maxFeePerGasNorm < tx.maxPriorityFeePerGasNorm:
@@ -340,6 +339,7 @@ func validateTxBasic*(
     return err("invalid tx: nonce at maximum")
 
   let
+    intrinsic = tx.intrinsicGas(fork, sender)
     minGasLimit = intrinsic.minGasLimit
 
   if minGasLimit > tx.gasLimit:
@@ -414,7 +414,7 @@ func validateTxBasic*(
     if tx.authorizationList.len == 0:
       return err("invalid tx: authorization list must not empty")
 
-  ok()
+  ok(intrinsic)
 
 proc validateTransaction*(
     vmState: BaseVMState;
