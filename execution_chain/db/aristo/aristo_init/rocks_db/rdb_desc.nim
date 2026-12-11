@@ -103,6 +103,15 @@ template inc*(v: var RdbLruCounter, hit: bool) =
 template get*(v: RdbLruCounter, hit: bool): uint64 =
   v[hit].load(moRelaxed)
 
+template vtxKey*(rdb: RdbInst, rvid: RootedVertexID): RVidBuf =
+  if rdb.baseDb.legacyVtxKeys: rvid.blobify() else: rvid.vtxKey()
+
+proc hasVtxKeys*(cf: ColFamilyReadWrite, legacy: bool): bool =
+  let iter = cf.openIterator().expect("vertex iterator")
+  defer: iter.close()
+  iter.seekToKey([if legacy: 1'u8 else: VtxKeyFlag])
+  iter.isValid() and (iter.key(asOpenArray = true)[0] < VtxKeyFlag) == legacy
+
 # ------------------------------------------------------------------------------
 # End
 # ------------------------------------------------------------------------------

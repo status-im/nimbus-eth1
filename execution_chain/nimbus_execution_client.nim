@@ -23,6 +23,7 @@ import
   ./db/aristo/aristo_compute,
   ./db/core_db/persistent,
   ./db/legacy_code_migration,
+  ./db/vertex_key_migration,
   ./sync/wire_protocol,
   ./common/genesis,
   ./portal/portal,
@@ -402,10 +403,18 @@ proc setupCommonRef*(
 
   preventLoadingDataDirForTheWrongNetwork(coreDB, config, params)
 
-  if config.migrateCode:
-    proc running(): bool =
-      not ProcessState.stopIt(notice("Shutting down", reason = it))
+  proc running(): bool =
+    not ProcessState.stopIt(notice("Shutting down", reason = it))
 
+  let migrated = coreDB.migrateVertexKeys(config.migrateVertexKeys, running).valueOr:
+    fatal "Vertex key migration failed", error
+    coreDB.close()
+    quit(QuitFailure)
+  if not migrated:
+    coreDB.close()
+    quit(QuitSuccess)
+
+  if config.migrateCode:
     coreDB.migrateLegacyCode(running).isOkOr:
       warn "Contract code migration failed, legacy code records remain in use", error
 

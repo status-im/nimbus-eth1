@@ -382,6 +382,13 @@ type
         "include the jump destination bitmap"
       name: "debug-migrate-code".}: bool
 
+    migrateVertexKeys* {.
+      hidden
+      defaultValue: false
+      desc: "Rewrite the Aristo vertex keys at startup so that sibling " &
+        "vertices are stored next to each other"
+      name: "debug-migrate-vertex-keys".}: bool
+
     aristoDbMaxSnapshots* {.
       hidden
       defaultValue: defaultMaxSnapshots
