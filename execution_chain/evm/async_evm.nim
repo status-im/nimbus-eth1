@@ -133,6 +133,7 @@ proc callFetchingState(
     header: Header,
     tx: TransactionArgs,
     optimisticStateFetch: bool,
+    skipExecutionGasCap: bool,
 ): Future[Result[CallResult, string]] {.async: (raises: [CancelledError]).} =
   doAssert(tx.to.isSome())
   if tx.gas.isSome():
@@ -175,7 +176,7 @@ proc callFetchingState(
     vmState.ledger.clearBlockHashesCache()
 
     let savePoint = vmState.ledger.beginSavePoint()
-    evmResult = rpcCallEvm(tx, header, vmState, EVM_CALL_GAS_CAP)
+    evmResult = rpcCallEvm(tx, header, vmState, EVM_CALL_GAS_CAP, skipExecutionGasCap)
     inc evmCallCount
     vmState.ledger.rollback(savePoint) # all state changes from the call are reverted
 
@@ -309,7 +310,7 @@ proc call(
   vmState.ledger.clearWitnessKeys()
   let
     savePoint = vmState.ledger.beginSavePoint()
-    evmResult = rpcCallEvm(tx, header, vmState, EVM_CALL_GAS_CAP)
+    evmResult = rpcCallEvm(tx, header, vmState, EVM_CALL_GAS_CAP, skipExecutionGasCap = false)
   vmState.ledger.rollback(savePoint) # all state changes from the call are reverted
 
   evmResult
@@ -359,7 +360,11 @@ proc call*(
     vmState.dispose()
 
   let callResult =
-    ?(await evm.callFetchingState(vmState, header, tx, optimisticStateFetch))
+    ?(
+      await evm.callFetchingState(
+        vmState, header, tx, optimisticStateFetch, skipExecutionGasCap = true
+      )
+    )
 
   ok(callResult)
 
@@ -380,7 +385,11 @@ proc createAccessList*(
 
   let
     _ =
-      ?(await evm.callFetchingState(vmState, header, tx, optimisticStateFetch))
+      ?(
+        await evm.callFetchingState(
+          vmState, header, tx, optimisticStateFetch, skipExecutionGasCap = false
+        )
+      )
     witnessKeys = vmState.ledger.getWitnessKeys()
     fromAdr = tx.`from`.get(default(Address))
 
@@ -443,7 +452,11 @@ proc estimateGas*(
     vmState.dispose()
 
   let callResult =
-    ?(await evm.callFetchingState(vmState, header, tx, optimisticStateFetch))
+    ?(
+      await evm.callFetchingState(
+        vmState, header, tx, optimisticStateFetch, skipExecutionGasCap = false
+      )
+    )
   # we only invoke callFetchingState in order to collect the state in the BaseVMState
   discard callResult
 

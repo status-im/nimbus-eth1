@@ -117,7 +117,8 @@ proc setupEVM(params: CallParams, keepStack: bool): Computation =
     executionRefund = 0'i64
 
   if fork >= Amsterdam:
-    executionGas = min(executionGasBudget, evmGas)
+    if not params.skipExecutionGasCap:
+      executionGas = min(executionGasBudget, evmGas)
     stateGasReservoir = evmGas - executionGas
   else:
     executionRefund = setDelegation(params)

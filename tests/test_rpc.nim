@@ -87,6 +87,19 @@ const
     Push1 "0x00"
     Return
   gasLeftAddress = address"0x00000000000000000000000000000000000000b3"
+  # reverts unless more than TX_MAX_GAS_LIMIT gas is left
+  capCheckerCode = evmByteCode:
+    Push4 "0x01000000"
+    Gas
+    Gt
+    Push1 "0x0f"
+    JumpI
+    Push1 "0x00"
+    Push1 "0x00"
+    Revert
+    JumpDest
+    Stop
+  capCheckerAddress = address"0x00000000000000000000000000000000000000b4"
   revertCode = evmByteCode:
     Push4 "0xDEADBEEF"
     Push1 "0x00"
@@ -242,7 +255,7 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       commitments: @[pooled_txs.KzgCommitment(commitment.bytes)],
       proofs: @[pooled_txs.KzgProof(proof.bytes)]))
 
-proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
+proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): TestEnv =
   doAssert(envFork >= MergeFork)
 
   let
@@ -253,6 +266,7 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
   params.genesis.alloc[blockNumberAddress] = GenesisAccount(code: blockNumberCode)
   params.genesis.alloc[baseFeeAddress] = GenesisAccount(code: baseFeeCode)
   params.genesis.alloc[gasLeftAddress] = GenesisAccount(code: gasLeftCode)
+  params.genesis.alloc[capCheckerAddress] = GenesisAccount(code: capCheckerCode)
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
@@ -304,7 +318,7 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
     server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
       echo "Failed to create rpc server: ", error
       quit(QuitFailure)
-    serverApi = newServerAPI(txPool)
+    serverApi = newServerAPI(txPool, gasCap)
     client = setupClient(server.localAddress[0].port)
     rng    = newRng()
     am     = new AccountsManager
@@ -1506,6 +1520,38 @@ proc rpcMain*() =
     waitFor fixtureClient.close()
     waitFor fixtureServer.closeWait()
 
+  suite "Remote Procedure Calls - RPC gas cap":
+    const gasCap = 100_000_000.GasInt
+    var env = setupEnv(Prague, gasCap)
+    env.generateBlock()
+    let client = env.client
+
+    test "eth_call gas is capped at the configured RPC gas cap":
+      const capped = (gasCap - 21_000 - 2).u256
+      var ec = TransactionArgs(to: Opt.some(gasLeftAddress))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) == capped
+
+      ec.gas = Opt.some(w3Qty(2 * gasCap))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) == capped
+
+    env.close()
+
+  suite "Remote Procedure Calls - no RPC gas cap":
+    var env = setupEnv(Prague, 0.GasInt)
+    env.generateBlock()
+    let client = env.client
+
+    test "eth_call gas is not capped when the RPC gas cap is 0":
+      var ec = TransactionArgs(to: Opt.some(gasLeftAddress))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) ==
+        (high(uint64) div 2 - 21_000 - 2).u256
+
+      ec.gas = Opt.some(w3Qty(2_000_000_000'u64))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) ==
+        (2_000_000_000'u64 - 21_000 - 2).u256
+
+    env.close()
+
   suite "Remote Procedure Calls - Cancun":
     var env = setupEnv(Cancun)
     env.generateBlock()
@@ -1576,6 +1622,30 @@ proc rpcMain*() =
     let
       client = env.client
       com = env.com
+
+    test "eth_call gets its whole gas limit as execution gas":
+      # EIP-8037 caps the execution gas of a transaction at TX_MAX_GAS_LIMIT;
+      # eth_call is not a transaction and has no such cap.
+      var ec = TransactionArgs(
+        to: Opt.some(gasLeftAddress),
+        gas: Opt.some(w3Qty(1_000_000'u64)))
+      let small = UInt256.fromBytesBE(await client.eth_call(ec, "latest"))
+      ec.gas = Opt.some(w3Qty(40_000_000'u64))
+      let large = UInt256.fromBytesBE(await client.eth_call(ec, "latest"))
+      check large - small == 39_000_000.u256
+      check large > TX_MAX_GAS_LIMIT.u256
+
+    test "eth_estimateGas and eth_createAccessList keep the execution gas cap":
+      let args = %*{"to": capCheckerAddress.to0xHex, "gas": "0x2625a00"}
+      discard await client.call("eth_call", %[args, %"latest"], EthJson)
+      try:
+        discard await client.call("eth_estimateGas", %[args, %"latest"], EthJson)
+        check false
+      except RpcResponseError:
+        discard
+      let accessList =
+        await client.call("eth_createAccessList", %[args, %"latest"], EthJson)
+      check parseJson(accessList.string).hasKey("error")
 
     test "debug_getRawBlockAccessList - happy path":
       let r = await client.call("debug_getRawBlockAccessList",
