@@ -227,7 +227,7 @@ func wipe*[T](x: var T) =
 # - Lanes are little-endian: byte k of the state is byte k of the block.
 #
 # Independent hashes go in groups of up to four, through `keccakFx4`:
-# - x86-64 with AVX2: all four at once
+# - x86-64 with AVX-512 or AVX2: all four at once
 # - ARM64 with SHA3: two pairs, each at once
 #
 # A permuted state still holds its input: the permutation can be undone.

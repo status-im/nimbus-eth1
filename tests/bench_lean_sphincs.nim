@@ -33,13 +33,23 @@ const
   NumMessages = 64
     # Signing time varies with the message, through the randomizer's and
     # the counters' searches: every row signs the same messages.
-  Avx2 = keccakAvx2 and defined(amd64) and (defined(gcc) or defined(clang))
+  X86Simd = defined(amd64) and (defined(gcc) or defined(clang))
+  Avx512 = keccakAvx512 and X86Simd
+  Avx2 = keccakAvx2 and X86Simd
+
+when Avx512:
+  import
+    eth/keccak/keccak_x86_avx512
 
 when Avx2:
-  import eth/keccak/keccak_x86_avx2
+  import
+    eth/keccak/keccak_x86_avx2
 
 proc keccakBackend(): string =
   ## How `keccakFx4` permutes its four states, on this machine
+  when Avx512:
+    if hasAvx512():
+      return "four at once, with AVX-512"
   when Avx2:
     if hasAvx2():
       return "four at once, with AVX2"
