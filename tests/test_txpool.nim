@@ -1035,6 +1035,42 @@ suite "TxPool test suite":
     check xp.len == MAX_POOL_SIZE
     xp.checkAddTx(unsignedTx(GasInt(10 ^ 9)), txErrorPoolIsFull)
 
+  test "a full pool removes expired transactions to make room":
+    privateAccess(TxItemRef)
+    let
+      env = initEnv(Osaka)
+      xp = env.xp
+      mx = env.sender
+    var
+      filler = Transaction(
+        txType: TxEip1559,
+        chainId: mx.chainId,
+        maxPriorityFeePerGas: 1.u256,
+        maxFeePerGas: (10 ^ 9).u256,
+        gasLimit: 21000,
+        to: Opt.some(recipient))
+      last: Hash32
+    for k in 1 .. 5:
+      let key = mx.getAccount(k).key
+      for n in 1 .. MAX_TXS_PER_ACCOUNT:
+        if xp.len >= MAX_POOL_SIZE:
+          break
+        filler.nonce = n.AccountNonce
+        let tx = signTransaction(filler, key)
+        check xp.addTx(tx).isOk
+        last = tx.computeRlpHash
+    check xp.len == MAX_POOL_SIZE
+
+    # Added longer ago than its lifetime
+    xp.getItem(last).expect("pooled").time =
+      utcNow() - TX_ITEM_LIFETIME - initDuration(minutes = 1)
+
+    filler.nonce = 0
+    check:
+      xp.addTx(signTransaction(filler, mx.getAccount(6).key)).isOk
+      xp.getItem(last).isErr
+      xp.len == MAX_POOL_SIZE
+
   test "EIP-7594 BlobsBundle transition from Prague to Osaka":
     privateAccess(CommonRef)
     let
