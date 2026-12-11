@@ -1870,3 +1870,48 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
 
   test "frames after the payment approval do not count":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
+
+suite "TxPool EIP-8141 nonce":
+  const payer = address"0x0000000000000000000000000000000000008142"
+  let
+    params = initParams()
+    sender = TxSender.new(params, 30)
+
+  initState(sender, params, Amsterdam)
+  params.config.bogotaTime = Opt.some(0.EthTime)
+  params.genesis.alloc[payer] = GenesisAccount(
+    balance: 1000000000000000000.u256, # 1 ether
+    nonce: 1,
+  )
+  let
+    env = initEnv(sender, params)
+    xp = env.xp
+
+  proc frameTx(nonce: AccountNonce): Transaction =
+    Transaction(
+      txType: TxEip8141,
+      chainId: env.com.chainId,
+      nonce: nonce,
+      maxFeePerGas: 10.gwei.u256,
+      maxPriorityFeePerGas: 1.gwei.u256,
+      sender: payer,
+      frames: @[TransactionFrame(
+        mode: VERIFY_MODE,
+        flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,
+        target: Opt.some(payer),
+        gasLimit: 50_000)])
+
+  test "a block frame transaction must carry the sender's account nonce":
+    check xp.vmState.validateTransaction(frameTx(1), payer).isOk
+    check xp.vmState.validateTransaction(frameTx(0), payer).isErr
+    check xp.vmState.validateTransaction(frameTx(2), payer).isErr
+    check xp.vmState.validateTransaction(frameTx(0), payer, skipNonceCheck = true).isOk
+
+  test "nonce 2^64-1 is invalid":
+    let
+      tx = frameTx(high(AccountNonce))
+      intrinsic = tx.intrinsicGas(Bogota, payer)
+    check validateTxBasic(env.com, tx, intrinsic, Bogota).isErr
+
+  test "the pool rejects a frame transaction whose nonce is already used":
+    xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)
