@@ -12,7 +12,7 @@
 import
   stint,
   results,
-  eth/common/transactions,
+  eth/common/transactions_rlp,
   eth/common/addresses,
   eth/common/receipts,
   ../common/hardforks,
@@ -79,6 +79,7 @@ const
   TX_FRAME_INTRINSIC = TX_BASE_COST_2780
   TX_PER_FRAME = 475
   TX_DATA_TOKEN_FLOOR = 16
+  TX_FRAME_FLOOR_PER_BYTE = 4 * TX_DATA_TOKEN_FLOOR
 
 func countTokensInData(data: openArray[byte]): int =
   # Count the data tokens in arbitrary input bytes.
@@ -98,7 +99,7 @@ func countTokensInData(data: openArray[byte]): int =
 func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
   var
     tokens = 0
-    dataLength = 0
+    contentBytes = 0
     valueTransferGas = 0.GasInt
 
   for frame in tx.frames:
@@ -108,22 +109,19 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
       tokens += proofLength * 4
     else:
       tokens += countTokensInData(frame.data)
-    dataLength += frame.data.len
+    contentBytes += getEncodedLength(frame)
     if frame.value.isZero.not and
        frame.target.isSome and
        frame.target.value != tx.sender:
       valueTransferGas += TX_VALUE_COST
 
-  # EIP-7976 floor tokens: all charged bytes count uniformly.
-  let
-    floorTokens = dataLength * TX_DATA_TOKEN_STANDARD
-    baseExecutionGas = TX_FRAME_INTRINSIC +
-      tx.frames.len.GasInt * TX_PER_FRAME +
-      valueTransferGas
-
   IntrinsicGas(
-    execution: baseExecutionGas + tokens.GasInt * TX_DATA_TOKEN_STANDARD,
-    floorDataGas: baseExecutionGas + floorTokens.GasInt * TX_DATA_TOKEN_FLOOR
+    execution: TX_FRAME_INTRINSIC +
+      tx.frames.len.GasInt * TX_PER_FRAME +
+      valueTransferGas +
+      tokens.GasInt * TX_DATA_TOKEN_STANDARD,
+    floorDataGas: GasInt(TX_FRAME_INTRINSIC +
+      contentBytes * TX_FRAME_FLOOR_PER_BYTE),
   )
 
 func intrinsicGas*(tx: Transaction, hardFork: HardFork, sender: Address): IntrinsicGas =
