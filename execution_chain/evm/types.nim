@@ -97,6 +97,9 @@ type
     finalStack*:            seq[UInt256]
     finalMemory*:           seq[byte]
     balTrackerEnabled*:     bool
+    # For the tracer: the gas meter of the top frame after the charges made
+    # before it runs.
+    entryGasMeter*:         GasMeter
 
   StatusCode* {.pure.} = enum
     None

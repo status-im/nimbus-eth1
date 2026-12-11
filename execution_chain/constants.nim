@@ -88,7 +88,7 @@ const
     ## standard secp256k1 curve.
     65
 
-  DEFAULT_RPC_GAS_CAP* =                    50_000_000.GasInt
+  DEFAULT_RPC_GAS_CAP* =                    200_000_000.GasInt
 
   # EIP-4844 constants
   MAX_CALLDATA_SIZE* = 1 shl 24 # 2^24

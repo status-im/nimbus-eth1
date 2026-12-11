@@ -117,7 +117,8 @@ proc setupEVM(params: CallParams, keepStack: bool): Computation =
     executionRefund = 0'i64
 
   if fork >= Amsterdam:
-    executionGas = min(executionGasBudget, evmGas)
+    if not params.skipExecutionGasCap:
+      executionGas = min(executionGasBudget, evmGas)
     stateGasReservoir = evmGas - executionGas
   else:
     executionRefund = setDelegation(params)
@@ -202,6 +203,18 @@ proc calculateAndPossiblyRefundGas(c: Computation, params: CallParams): GasUsed 
       blockStateGasUsed = GasInt(max(0, stateGasUsed))
       blockExecutionGasUsed = max(gasUsedBeforeRefund - blockStateGasUsed, params.intrinsic.floorDataGas)
 
+  # Execution gas used by the top frame, before refunds and without the floor.
+  # A failed frame refilled the state gas spilled before it ran.
+  let
+    entryGas = c.entryGasMeter.executionGasLeft
+    frameGasLeft =
+      if c.isError:
+        c.gasMeter.executionGasLeft -
+          min(c.gasMeter.executionGasLeft, c.entryGasMeter.stateGasSpilled)
+      else:
+        c.gasMeter.executionGasLeft
+    evmGasUsed = entryGas - min(entryGas, frameGasLeft)
+
   # Refund for unused gas.
   let txGasLeft = tx.gasLimit - txGasUsed
   if txGasLeft > 0:
@@ -212,7 +225,7 @@ proc calculateAndPossiblyRefundGas(c: Computation, params: CallParams): GasUsed 
       ledger.addBalance(params.sender, gasRefundAmount, fork.checkEmptyAccount())
 
   GasUsed(
-    evmGasUsed: c.msg.gas - txGasLeft,
+    evmGasUsed: evmGasUsed,
     txGasUsed: txGasUsed,
     blockExecutionGasUsed: blockExecutionGasUsed,
     blockStateGasUsed: blockStateGasUsed,
@@ -293,6 +306,7 @@ proc authAndDelegation(params: CallParams, c: Computation): EvmResultVoid =
   c.vmState.authStateGasUsed = c.frameStateGasUsed()
   c.msg.stateGasReservoir = c.gasMeter.stateGasLeft
   c.gasMeter.stateGasSpilled = 0
+  c.entryGasMeter = c.gasMeter
   params.prepareDispatch(c)
 
 proc topFrameAuthAndDelegation(params: CallParams, c: Computation): bool =
@@ -308,6 +322,7 @@ proc topFrameAuthAndDelegation(params: CallParams, c: Computation): bool =
     c.setError($error.code, true)
     return false
 
+  c.entryGasMeter = c.gasMeter
   c.commit()
   true
 

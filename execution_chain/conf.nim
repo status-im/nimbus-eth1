@@ -501,6 +501,11 @@ type
         defaultValueDesc: $RpcFlag.Eth
         name: "rpc-api" .}: seq[string]
 
+      rpcGasCap* {.
+        desc: "Gas cap for eth_call, eth_estimateGas, eth_createAccessList, trace_call and trace_callMany (0 = no cap)"
+        defaultValue: DEFAULT_RPC_GAS_CAP
+        name: "rpc-gas-cap" .}: GasInt
+
       wsEnabled* {.
         desc: "Enable the Websocket JSON-RPC server"
         defaultValue: false

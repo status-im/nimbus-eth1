@@ -34,11 +34,9 @@ export EVMFork, Op, oph_defs, gas_meter
 template handleStopDirective(cpt: VmCpt, tracingEnabled: bool) =
   #trace "op: Stop"
   when tracingEnabled:
-    if not cpt.code.atEnd():
-      # we only trace `REAL STOP` and ignore `FAKE STOP`
-      cpt.opIndex = cpt.traceOpCodeStarted(Stop)
-      ?cpt.opcodeGasCost(Stop, 0, tracingEnabled, reason = $Stop)
-      cpt.traceOpCodeEnded(Stop, cpt.opIndex)
+    cpt.opIndex = cpt.traceOpCodeStarted(Stop)
+    ?cpt.opcodeGasCost(Stop, 0, tracingEnabled, reason = $Stop)
+    cpt.traceOpCodeEnded(Stop, cpt.opIndex)
 
 template runOp(fork: static EVMFork, op: static Op, cpt: VmCpt): EvmResultVoid =
   when op notin inlinedOps[fork]: vmOpHandlers[fork][op].run(cpt)

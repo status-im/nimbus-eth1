@@ -107,6 +107,10 @@ proc setDelegation*(params: CallParams, c: Computation): EvmResultVoid =
     let authority = auth.validateAuthorization(vmState).valueOr:
       continue
 
+    # The tracer reports the top frame from this point if the charges of this
+    # authorization fail: go-ethereum charges them as one.
+    c.entryGasMeter = c.gasMeter
+
     if not ledger.accountExists(authority):
       ? c.chargeStateGas(CREATE_ACCOUNT_STATE_GAS, "setDelegation new account")
 

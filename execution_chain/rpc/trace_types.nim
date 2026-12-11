@@ -28,12 +28,14 @@ type
     `from`*:   Address
     to*:       Address
     gas*:      Quantity
+    stateGasReservoir*: Opt[Quantity]
     input*:    seq[byte]
     value*:    UInt256
 
   TraceCreateAction* = object
     `from`*:         Address
     gas*:            Quantity
+    stateGasReservoir*: Opt[Quantity]
     init*:           seq[byte]
     value*:          UInt256
     creationMethod*: string
@@ -60,10 +62,12 @@ type
 
   TraceCallResult* = object
     gasUsed*: Quantity
+    stateGasUsed*: Opt[int64]
     output*:  seq[byte]
 
   TraceCreateResult* = object
     gasUsed*: Quantity
+    stateGasUsed*: Opt[int64]
     code*:    seq[byte]
     address*: Opt[Address]
 
@@ -120,10 +124,12 @@ type
     push*:  seq[UInt256]
     store*: Opt[tuple[key: UInt256, val: UInt256]]
     used*:  GasInt
+    stateUsed*: GasInt
 
   VmTraceOp* = object
     pc*:   int
     cost*: GasInt
+    stateGasCost*: int64
     op*:   string
     ex*:   Opt[VmTraceOpEx]
     sub*:  Opt[VmTrace]

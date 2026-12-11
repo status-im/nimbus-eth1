@@ -31,7 +31,8 @@ import
   ../core/tx_pool,
   ../core/chain/forked_chain,
   ../core/executor,
-  ../core/eip7702
+  ../core/eip7702,
+  ../constants
 
 func blockRewardWei(fork: EVMFork): UInt256 =
   func eth(n: int): UInt256 {.compileTime.} =
@@ -116,12 +117,16 @@ proc actionToJson(action: TraceAction): JsonNode =
     result["from"]     = newJString(a.`from`.to0xHex)
     result["to"]       = newJString(a.to.to0xHex)
     result["gas"]      = newJString($a.gas)
+    if a.stateGasReservoir.isSome:
+      result["stateGasReservoir"] = newJString($a.stateGasReservoir.get)
     result["input"]    = newJString(a.input.to0xHex)
     result["value"]    = newJString("0x" & a.value.toHex)
   of takCreate:
     let a = action.createAction
     result["from"]  = newJString(a.`from`.to0xHex)
     result["gas"]   = newJString($a.gas)
+    if a.stateGasReservoir.isSome:
+      result["stateGasReservoir"] = newJString($a.stateGasReservoir.get)
     result["init"]  = newJString(a.init.to0xHex)
     result["value"] = newJString("0x" & a.value.toHex)
     if a.creationMethod.len > 0:
@@ -137,14 +142,22 @@ proc actionToJson(action: TraceAction): JsonNode =
     result["rewardType"] = newJString(a.rewardType)
     result["value"]      = newJString("0x" & a.value.toHex)
 
+func signedHex(v: int64): string =
+  if v < 0: "-0x" & uint64(-v).u256.toHex
+  else: "0x" & uint64(v).u256.toHex
+
 proc resultToJson(r: TraceResult): JsonNode =
   result = newJObject()
   case r.kind
   of trkCall:
     result["gasUsed"] = newJString($r.callResult.gasUsed)
+    if r.callResult.stateGasUsed.isSome:
+      result["stateGasUsed"] = newJString(signedHex(r.callResult.stateGasUsed.get))
     result["output"]  = newJString(r.callResult.output.to0xHex)
   of trkCreate:
     result["gasUsed"] = newJString($r.createResult.gasUsed)
+    if r.createResult.stateGasUsed.isSome:
+      result["stateGasUsed"] = newJString(signedHex(r.createResult.stateGasUsed.get))
     result["code"]    = newJString(r.createResult.code.to0xHex)
     if r.createResult.address.isSome:
       result["address"] = newJString(r.createResult.address.get.to0xHex)
@@ -191,6 +204,8 @@ proc vmTraceOpToJson(op: VmTraceOp): JsonNode {.gcsafe.} =
   result = newJObject()
   result["pc"]   = newJInt(op.pc)
   result["cost"] = newJInt(op.cost.BiggestInt)
+  if op.stateGasCost != 0:
+    result["stateGasCost"] = newJInt(op.stateGasCost)
   if op.op.len > 0:
     result["op"] = newJString(op.op)
   if op.ex.isSome:
@@ -217,6 +232,8 @@ proc vmTraceOpToJson(op: VmTraceOp): JsonNode {.gcsafe.} =
     else:
       exJ["store"] = newJNull()
     exJ["used"]  = newJInt(ex.used.BiggestInt)
+    if ex.stateUsed != 0:
+      exJ["stateUsed"] = newJInt(ex.stateUsed.BiggestInt)
     result["ex"] = exJ
   else:
     result["ex"] = newJNull()
@@ -375,7 +392,9 @@ proc buildRewardTraces(com: CommonRef, header: Header, blk: Block,
     result.add rewardTraceObject(uncle.coinbase, uncleReward,
                                  "uncle", blockHash, header.number)
 
-proc setupTraceRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
+proc setupTraceRpc*(
+    com: CommonRef, txPool: TxPoolRef, server: RpcServer,
+    gasCap = DEFAULT_RPC_GAS_CAP) =
   let chain = txPool.chain
 
   server.rpc(EthJson):
@@ -400,7 +419,7 @@ proc setupTraceRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
         tracerInst.preSnap(vmState.ledger, header.coinbase)
         if args.to.isSome:
           tracerInst.preSnap(vmState.ledger, args.to.get)
-      let callRes = rpcCallEvm(args, header, vmState).valueOr:
+      let callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = true).valueOr:
         raise invalidParams(error)
       settleCallFees(vmState, args, header, callRes.gasUsed)
       vmState.ledger.persist(clearEmptyAccounts = false)
@@ -454,15 +473,15 @@ proc setupTraceRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
           tracerInst.preSnap(vmState.ledger, header.coinbase)
           if args.to.isSome:
             tracerInst.preSnap(vmState.ledger, args.to.get)
-        let callRes = rpcCallEvm(args, header, vmState)
-        if callRes.isOk:
-          settleCallFees(vmState, args, header, callRes.get.gasUsed)
+        let callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = true).valueOr:
+          vmState.dispose()
+          raise invalidParams(error)
+        settleCallFees(vmState, args, header, callRes.gasUsed)
         vmState.ledger.persist(clearEmptyAccounts = false)
         tracerInst.finalizeStateDiff(vmState.ledger)
         vmState.dispose()
         let entry = newJObject()
-        entry["output"] = newJString(
-          if callRes.isOk: tracerInst.output.to0xHex else: "0x")
+        entry["output"] = newJString(tracerInst.output.to0xHex)
         entry["stateDiff"] =
           if ttStateDiff in flags: stateDiffToJson(tracerInst.stateDiff)
           else: newJNull()

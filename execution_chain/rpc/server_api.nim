@@ -39,6 +39,7 @@ logScope:
 type ServerAPIRef* = ref object
   txPool: TxPoolRef
   oracle: Oracle
+  gasCap: GasInt
 
 const defaultTag = blockId("latest")
 
@@ -48,10 +49,11 @@ template com(api: ServerAPIRef): CommonRef =
 template chain(api: ServerAPIRef): ForkedChainRef =
   api.txPool.chain
 
-func newServerAPI*(txPool: TxPoolRef): ServerAPIRef =
+func newServerAPI*(txPool: TxPoolRef, gasCap = DEFAULT_RPC_GAS_CAP): ServerAPIRef =
   ServerAPIRef(
     txPool: txPool,
     oracle: Oracle.new(txPool.chain),
+    gasCap: gasCap,
   )
 
 proc getTotalDifficulty*(api: ServerAPIRef, blockHash: Hash32, header: Header): Opt[UInt256] =
@@ -413,7 +415,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           raise newGenericException("Block not found")
         headerHash = header.computeBlockHash
         txFrame = api.chain.txFrame(headerHash)
-        res = rpcCallEvm(args, header, api.com, txFrame, DEFAULT_RPC_GAS_CAP).valueOr:
+        res = rpcCallEvm(args, header, api.com, txFrame, api.gasCap).valueOr:
           raise newGenericException("rpcCallEvm error: " & error)
       if res.isError:
         if res.status == StatusCode.Revert and res.output.len > 0:
@@ -467,7 +469,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           raise newGenericException("Block not found")
         txFrame = api.frameFromHeader(header).valueOr:
           raise newGenericException("Historical data not available")
-        gasUsed = rpcEstimateGas(args, header, api.com, txFrame, DEFAULT_RPC_GAS_CAP).valueOr:
+        gasUsed = rpcEstimateGas(args, header, api.com, txFrame, api.gasCap).valueOr:
           if error.output.len == 0:
             raise newGenericException(error.error)
           else:
@@ -780,7 +782,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Generates an access list for a transaction.
       let header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
         raise newGenericException("Block not found")
-      result = createAccessList(header, api.com, api.chain, args).valueOr:
+      result = createAccessList(header, api.com, api.chain, args, api.gasCap).valueOr:
         raise newGenericException(error)
 
     proc eth_baseFee(): UInt256 {.raises: [ValueError].} =
