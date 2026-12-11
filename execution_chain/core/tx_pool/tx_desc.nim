@@ -66,6 +66,9 @@ type
     rmHash   : Hash32
     pos      : PosPayloadAttr
     blobTab  : BlobLookupTab
+    oldestTxTime: Time
+      ## When the oldest tx was added, or earlier: no tx expires before
+      ## `TX_ITEM_LIFETIME` after it. Lets a full pool skip the expiry pass.
     onAddedTx*: TxAddedObserver
 
 const
@@ -371,13 +374,19 @@ proc removeTx*(xp: TxPoolRef, id: Hash32) =
 proc removeExpiredTxs*(xp: TxPoolRef, lifeTime: Duration = TX_ITEM_LIFETIME) =
   var expired = newSeqOfCap[Hash32](xp.idTab.len div 4)
   let now = utcNow()
+  var oldest = now
 
   for txHash, item in xp.idTab:
     if now - item.time > lifeTime:
       expired.add txHash
+    elif item.time < oldest:
+      oldest = item.time
 
   for txHash in expired:
     xp.removeTx(txHash)
+
+  # Txs added later are newer, removed ones only make the oldest newer
+  xp.oldestTxTime = oldest
 
 proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   if xp.chain.latestHash != xp.vmState.blockCtx.parentHash:
@@ -416,7 +425,9 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   if not xp.classifyValid(ptx.tx):
     return err(txErrorTxInvalid)
 
-  if xp.idTab.len >= MAX_POOL_SIZE:
+  # The expiry pass walks the whole pool: only when a tx can have expired
+  if xp.idTab.len >= MAX_POOL_SIZE and
+      utcNow() - xp.oldestTxTime > TX_ITEM_LIFETIME:
     xp.removeExpiredTxs()
 
   if xp.idTab.len >= MAX_POOL_SIZE:
