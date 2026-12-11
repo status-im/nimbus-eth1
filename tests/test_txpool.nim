@@ -1881,6 +1881,11 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     check not withProof(MAX_VERIFY_GAS - 3_000).exceedsVerifyGas()
     check withProof(MAX_VERIFY_GAS - 3_000 + 1).exceedsVerifyGas()
 
+  test "frame execution gas summing to 2^64-1 exceeds TX_MAX_GAS_LIMIT":
+    # With the intrinsic gas added, the sum wraps uint64 to a small number
+    let tx = frameTx(20_000, senderGas = GasInt.high - 20_000)
+    xp.checkAddTx(tx, txErrorBasicValidation)
+
   test "frames after the payment approval do not count":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
 

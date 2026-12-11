@@ -157,6 +157,10 @@ func validateTxEip8141*(
       if frame.data.len != EXPIRY_DATA_LENGTH:
         return err("invalid tx: expiry verifier frame data must be an expiry timestamp")
 
+  # The sum below must not wrap
+  if high(GasInt) - intrinsic.execution < totalFrameExecutionGas:
+    return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
+
   # Intrinsic and execution gas must fit the EIP-7825 transaction cap.
   let
     intrinsic = tx.intrinsicGas(fork, sender)
