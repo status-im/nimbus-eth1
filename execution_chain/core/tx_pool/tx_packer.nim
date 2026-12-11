@@ -210,7 +210,7 @@ template packItem(pst: var TxPacker; item: TxItemRef; skip, stop: untyped) =
   if vmState.blockCtx.gasLimit - vmState.blockGasUsed < vmState.fork.minTxGas:
     stop("block gas limit reached")
 
-  # Same check `processTransaction` starts with. The pool then skips the
+  # Same block gas check `processTransaction` makes. The pool then skips the
   # sender's later txs, as they can't fit without this one.
   let intrinsic = item.tx.intrinsicGas(vmState.hardFork, item.sender)
   checkBlockGasCapacity(vmState, item.tx, intrinsic, skip)
@@ -245,8 +245,7 @@ template packItem(pst: var TxPacker; item: TxItemRef; skip, stop: untyped) =
     vmState.balTracker.setBlockAccessIndex(pst.packedTxs.len() + 1)
 
   # Find out what to do next: accepting this tx or trying the next account
-  var rc = processTransaction(vmState, item.tx, item.sender,
-            intrinsic = Opt.some(intrinsic))
+  var rc = processTransaction(vmState, item.tx, item.sender)
   if rc.isErr:
     if vmState.classifyPackedNext():
       skip(rc.error)

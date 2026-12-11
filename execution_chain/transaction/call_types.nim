@@ -50,6 +50,7 @@ type
     blockExecutionGasUsed*: GasInt
     blockStateGasUsed*: GasInt
     txFee*: UInt256
+    intrinsic*: IntrinsicGas
 
   OutputResult* = object
     error*:   string

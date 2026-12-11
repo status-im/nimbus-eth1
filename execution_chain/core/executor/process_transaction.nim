@@ -184,8 +184,7 @@ template validateForInclusion(
     tx: Transaction;
     sender: Address;
     skipNonceCheck: bool;
-    buildError: static bool;
-    intrinsic: IntrinsicGas) =
+    buildError: static bool): IntrinsicGas =
 
   template fail(msg: untyped): untyped =
     when buildError:
@@ -193,12 +192,15 @@ template validateForInclusion(
     else:
       return
 
+  let intrinsic = validateTxBasic(vmState.com, tx, sender, vmState.hardFork).valueOr:
+    fail(error)
+
   checkBlockGasCapacity(vmState, tx, intrinsic, fail)
 
-  validateTxBasic(vmState.com, tx, intrinsic, vmState.hardFork).isOkOr:
-    fail(error)
   vmState.validateTransaction(tx, sender, skipNonceCheck).isOkOr:
     fail(error)
+
+  intrinsic
 
 # ------------------------------------------------------------------------------
 # Public functions
@@ -208,19 +210,12 @@ proc processTransaction*(
     vmState: BaseVMState; ## Parent accounts environment for transaction
     tx:      Transaction; ## Transaction to validate
     sender:  Address;     ## tx.recoverSender
-    intrinsic = Opt.none(IntrinsicGas); ## Precalculated intrinsic or use internal intrinsic
     persist = true;
       ): Result[TxResult, string] =
   ## Modelled after `https://eips.ethereum.org/EIPS/eip-1559#specification`_
   ## which provides a backward compatible framework for EIP1559.
 
-  let
-    intrinsic = if intrinsic.isNone:
-                  tx.intrinsicGas(vmState.hardFork, sender)
-                else:
-                  intrinsic.value
-
-  validateForInclusion(vmState, tx, sender, false, true, intrinsic)
+  let intrinsic = validateForInclusion(vmState, tx, sender, false, true)
 
   # Execute the transaction.
   vmState.captureTxStart(tx.gasLimit)
@@ -230,6 +225,7 @@ proc processTransaction*(
   let savePoint = vmState.ledger.beginSavePoint()
 
   var txResult = tx.txCallEvm(sender, vmState, intrinsic)
+  txResult.intrinsic = intrinsic
   vmState.captureTxEnd(tx.gasLimit - txResult.gasUsed)
 
   let
@@ -264,9 +260,7 @@ proc prefetchTransaction*(
     tx:      Transaction; ## Transaction to speculatively execute
     sender:  Address;     ## Pre-recovered sender
       ) =
-  let
-    intrinsic = tx.intrinsicGas(vmState.hardFork, sender)
-  validateForInclusion(vmState, tx, sender, true, false, intrinsic)
+  let intrinsic = validateForInclusion(vmState, tx, sender, true, false)
 
   let savePoint = vmState.ledger.beginSavePoint()
   tx.txCallEvm(sender, vmState, intrinsic, void)
