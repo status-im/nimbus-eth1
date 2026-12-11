@@ -134,6 +134,8 @@ proc systemCall*(params: SysCallParams, T: type): T =
 
   if c.isSuccess:
     c.execCallOrCreate()
+    if c.isSuccess and c.fork >= FkBogota:
+      vmState.commitPendingDelegations()
     vmState.ledger.persist(c.fork.clearEmptyAccounts(), hold = true)
   else:
     # execCallOrCreate normally disposes the computation, dispose here too

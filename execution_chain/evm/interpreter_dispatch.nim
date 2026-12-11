@@ -276,7 +276,7 @@ proc postExecComputation*(c: Computation) =
       # EIP-3529: Reduction in refunds
       c.refundSelfDestruct()
     if c.fork >= FkBogota:
-      c.vmState.ledger.commitAllPendingDelegations()
+      c.vmState.commitPendingDelegations()
   c.vmState.status = c.isSuccess
 
 # ------------------------------------------------------------------------------

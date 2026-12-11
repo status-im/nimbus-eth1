@@ -257,7 +257,7 @@ proc executeFrame(vmState: BaseVMState,
         return
 
     if status == FRAME_STATUS_SUCCESS:
-      ledger.commitAllPendingDelegations()
+      vmState.commitPendingDelegations()
     else:
       ledger.restoreAccessList(accessListSnapshot)
 
@@ -294,7 +294,7 @@ proc executeFrame(vmState: BaseVMState,
   evm.vmState.captureEnd(evm, evm.output, executionGasUsed, evm.errorOpt)
 
   if evm.isSuccess:
-    ledger.commitAllPendingDelegations()
+    vmState.commitPendingDelegations()
     vmState.frameOutcomeSuccess(executionGasUsed, stateGasUsed, evm.logEntries)
     let refundCounter = evm.gasMeter.refundCounter
     evm.dispose()
