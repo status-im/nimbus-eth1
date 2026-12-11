@@ -36,24 +36,31 @@ proc storeValidatedCodes(
     qStart: int;                                    # first queue item
     data: ByteCodesPacket;
     info: static[string];
-      ): Result[void,ErrorType] =
+      ): Result[int,ErrorType] =
   ## Process a contract codes reply message data from the fetch utility.
+  ##
+  ## The reply is in request order but skips codes the peer does not have.
+  ## The function returns the queue index following the last stored code.
   ##
   let adb = buddy.ctx.pool.cacheDB
 
-  doAssert data.codes.len <= cdeQ.len - qStart
+  var inx = qStart
   for n in 0 ..< data.codes.len:
     let
       code = data.codes[n].distinctBase
       hash = code.keccak256
-    template cdeItem: untyped =
-      cdeQ[qStart + n]
 
-    if hash != cdeItem.codeHash:
-      error info & ": Code hash mismatch", peer=buddy.peer,
-        codeHash=cdeItem.codeHash.toStr, fromResp=hash.toStr
+    while inx < cdeQ.len and hash != cdeQ[inx].codeHash:
+      inx.inc                                       # skipped by peer
+
+    if cdeQ.len <= inx:
+      error info & ": Code not requested", peer=buddy.peer,
+        fromResp=hash.toStr
       buddy.ctrl.zombie = true                      # peer not useful
       return err(EValidationError)
+
+    template cdeItem: untyped =
+      cdeQ[inx]
 
     # Store contract code
     if 0 < code.len:
@@ -70,9 +77,10 @@ proc storeValidatedCodes(
         return err(ECacheError)                     # cannot do much, here
 
     cdeItem.processed = true
+    inx.inc
     # End `for..`
 
-  ok()
+  ok(inx)
 
 # ------------------------------------------------------------------------------
 # Private helpers for `queueAndDownload()`
@@ -173,12 +181,10 @@ template downloadImpl(
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # error => return
 
-      # Store and validate data
-      buddy.storeValidatedCodes(cdeQ, start, data, info).isOkOr:
+      # Store and validate data, continue after the last stored code
+      start = buddy.storeValidatedCodes(cdeQ, start, data, info).valueOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # exit => error
-
-      start += data.codes.len                       # next round?
       # End `while..`
 
     bodyRc = typeof(bodyRc).ok()
