@@ -16,6 +16,7 @@ import
     test_delegation_indicator,
     test_difficulty,
     test_engine_api,
+    test_eip8483_system_call,
     test_evm_support,
     test_evm_errors,
     test_async_evm,
