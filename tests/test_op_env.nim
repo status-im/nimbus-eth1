@@ -12,7 +12,8 @@ import
   macro_assembler, unittest2,
   stew/byteutils, ../execution_chain/common/common,
   ../execution_chain/[evm/state, constants],
-  ../execution_chain/db/ledger
+  ../execution_chain/db/ledger,
+  ../execution_chain/evm/interpreter/op_handlers/oph_eip8141 {.all.}
 
 proc opEnvMain*() =
   suite "Environmental Information Opcodes":
@@ -465,5 +466,67 @@ proc opEnvMain*() =
         "0x0000000000000000000000000000000000000000000000000000000000000001"
       gasused: 2
       fork: Cancun
+
+  suite "EIP-8141 frame data and claim opcodes":
+    # The assembler runs its code in a blob transaction, not a frame
+    # transaction, so these instructions must halt.
+    assembler:
+      title: "FRAMEDATALOAD halts outside a frame transaction"
+      code:
+        Push1 "0x00" # frameIndex
+        Push1 "0x00" # offset
+        FrameDataLoad
+      fork: Bogota
+      success: false
+      stack: "0x00"
+
+    assembler:
+      title: "FRAMEDATACOPY halts outside a frame transaction"
+      code:
+        Push1 "0x00" # frameIndex
+        Push1 "0x00" # length
+        Push1 "0x00" # dataOffset
+        Push1 "0x00" # memOffset
+        FrameDataCopy
+      fork: Bogota
+      success: false
+
+    assembler:
+      title: "HASCLAIM halts outside a frame transaction"
+      code:
+        Push1 "0x00" # msg
+        Push1 "0x00" # key
+        Push1 "0x00" # verifier
+        HasClaim
+      fork: Bogota
+      success: false
+      stack:
+        "0x00"
+        "0x00"
+
+    test "frame data is readable from a non-proof frame, but not a proof frame's":
+      var tx = Transaction(
+        txType: TxEip8141,
+        frames: @[
+          TransactionFrame(mode: PROOF_MODE, data: @[1'u8, 2, 3]),
+          TransactionFrame(mode: SENDER_MODE, data: @[4'u8, 5, 6]),
+        ])
+      let vmState = initVMEnv("Bogota")
+      defer: vmState.dispose()
+      vmState.txCtx.tx = tx.addr
+      vmState.enableFrame()
+
+      # Executing the SENDER frame
+      vmState.frameCtx.snapshot.currentFrameIndex = 1
+      let frame = vmState.readableFrameData(1)
+      check frame.isOk
+      if frame.isOk:
+        check frame.value.data == @[4'u8, 5, 6]
+      check vmState.readableFrameData(0).isErr # a proof frame's data
+      check vmState.readableFrameData(2).isErr # out of range
+
+      # Executing the PROOF frame
+      vmState.frameCtx.snapshot.currentFrameIndex = 0
+      check vmState.readableFrameData(1).isErr
 
 opEnvMain()

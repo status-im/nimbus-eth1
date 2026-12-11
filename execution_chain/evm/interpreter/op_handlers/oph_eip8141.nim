@@ -127,8 +127,12 @@ func txParamOp(cpt: VmCpt): EvmResultVoid =
   ok()
 
 func readableFrameData(vmState: BaseVMState, frameIndex: int): EvmResult[ptr TransactionFrame] =
+  # Defined only in a frame transaction, and never inside a proof frame.
+  if not vmState.frameEnabled:
+    return err(opErr(EvmInvalidParam))
+
   let currentFrame = vmState.getCurrentFrame()
-  if currentFrame.mode != PROOF_MODE:
+  if currentFrame.mode == PROOF_MODE:
     return err(opErr(EvmInvalidParam))
 
   if frameIndex >= vmState.getFramesLen:
@@ -261,6 +265,10 @@ func hasClaimOp(cpt: VmCpt): EvmResultVoid =
     msg = cpt.stack.lsPeekBytes32(^3)
     vmState = cpt.vmState
   cpt.stack.lsShrink(1)
+
+  # Defined only in a frame transaction.
+  if not vmState.frameEnabled:
+    return err(opErr(EvmInvalidParam))
 
   let proven = provesClaim(
     vmState.getTransaction()[],
