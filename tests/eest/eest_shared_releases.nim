@@ -12,5 +12,5 @@
 const
   eestReleases* = [
     "eest_mainnet",
-    # "eest_devnet",
+    "eest_devnet",
   ]
