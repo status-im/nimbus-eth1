@@ -1,0 +1,91 @@
+# nimbus-execution-client
+# Copyright (c) 2026 Status Research & Development GmbH
+# Licensed under either of
+#  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
+#  * MIT license ([LICENSE-MIT](LICENSE-MIT))
+# at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms
+
+## EIP-8141 signature hash and transaction hash.
+
+{.push raises: [].}
+
+import
+  eth/common/[hashes, transactions_rlp],
+  eth/rlp/[hash_writer, length_writer, writer],
+  ../constants
+
+export hashes
+
+proc appendFrame(w: var RlpWriter, frame: TransactionFrame) =
+  w.startList(6)
+  w.append(frame.mode)
+  w.append(frame.flags)
+  w.append(frame.target)
+  block:
+    w.startList(2)
+    w.append(frame.gasLimit)
+    w.append(frame.stateGasLimit)
+  w.append(frame.value)
+  if frame.mode == PROOF_MODE:
+    # [data[0:64], len(data[64:])], sliced as in the EIP: the transaction
+    # is hashed before it is validated, so its proof frames may be shorter
+    # than a claim.
+    let claimLength = min(frame.data.len, PROOF_CLAIM_LENGTH)
+    w.startList(2)
+    w.append(frame.data.toOpenArray(0, claimLength-1))
+    w.append(uint64(frame.data.len - claimLength))
+  else:
+    w.append(frame.data)
+
+proc appendFrames(w: var RlpWriter, frames: openArray[TransactionFrame]) =
+  w.startList(frames.len)
+  for frame in frames:
+    w.appendFrame(frame)
+
+proc encodeFrameTransaction(w: var RlpWriter, tx: Transaction) =
+  w.appendDetached(uint8(TxEip8141))
+  w.startList(7)
+  w.append(tx.chainId)
+  w.append(tx.nonceKeys)
+  w.append(tx.nonceSeq)
+  w.append(tx.sender)
+  w.appendFrames(tx.frames)
+  block:
+    w.startList(2)
+    w.append(tx.maxFeePerGas)
+    w.append(tx.maxPriorityFeePerGas)
+  w.append(tx.versionedHashes)
+
+proc computeFrameSignatureHash*(tx: Transaction): Hash32 =
+  var tracker: DynamicRlpLengthTracker
+  tracker.initLengthTracker()
+  tracker.encodeFrameTransaction(tx)
+  var writer = initHashWriter(tracker)
+  writer.encodeFrameTransaction(tx)
+  writer.finish
+
+type
+  HashHolder = object
+    signatureHash: Hash32
+    witnessHash: Hash32
+
+proc append(w: var RlpWriter, h: HashHolder) =
+  w.appendDetached(uint8(TxEip8141))
+  w.startList(2)
+  w.append(h.signatureHash)
+  w.append(h.witnessHash)
+
+proc computeFrameTransactionHash*(tx: Transaction): Hash32 =
+  ## keccak(0x06 || rlp([compute_sig_hash(tx), witness_hash])), where the
+  ## witness hash binds the proofs that the signature hash elides.
+  let witnessHash = withKeccak256:
+    for frame in tx.frames:
+      if frame.mode == PROOF_MODE:
+        let proofStart = min(frame.data.len, PROOF_CLAIM_LENGTH)
+        h.update(keccak256(frame.data.toOpenArray(proofStart, frame.data.len-1)).data)
+  computeRlpHash(HashHolder(
+    signatureHash: computeFrameSignatureHash(tx),
+    witnessHash: witnessHash,
+  ))

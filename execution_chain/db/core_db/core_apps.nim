@@ -20,6 +20,7 @@ import
   stew/[assign2, byteutils, endians2],
   results,
   "../.."/[constants],
+  "../.."/core/eip8141_hash,
   "../.."/stateless/witness_types,
   ".."/[aristo, storage_types],
   "../kvt"/[kvt_desc, kvt_utils],
@@ -273,7 +274,9 @@ proc persistTransactions*(
   for idx, tx in transactions:
     let
       encodedTx = rlp.encode(tx)
-      txHash = keccak256(encodedTx)
+      txHash =
+        if tx.txType == TxEip8141: computeFrameTransactionHash(tx)
+        else: keccak256(encodedTx)
       key = hashIndexKey(txRoot, idx.uint16)
 
     txHashes.add txHash

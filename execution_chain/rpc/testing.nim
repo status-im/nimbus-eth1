@@ -15,7 +15,7 @@ import
   ../../execution_api/[conversions, execution_types],
   ../beacon/[beacon_engine, web3_eth_conv],
   ../common/common,
-  ../core/[eip4844, eip7594, pooled_txs],
+  ../core/[eip4844, eip7594, pooled_txs, tx_hash],
   ../core/tx_pool/tx_item,
   ../transaction
 
@@ -53,7 +53,7 @@ proc setupTestingRpc*(ben: BeaconEngineRef, server: RpcServer) =
                 ptx = decodePooledTx(distinctBase(raw))
                 sender = ptx.tx.recoverSenderCached().valueOr:
                   raise newException(ValueError, "invalid transaction signature")
-                (size, id) = getEncodedLengthAndHash(ptx.tx)
+                (size, id) = getEncodedLengthAndTxHash(ptx.tx)
               if ptx.tx.txType == TxEip4844:
                 ptx.validateBlobWrapper(com, ethTime attrs.timestamp).isOkOr:
                   raise newException(ValueError, error)

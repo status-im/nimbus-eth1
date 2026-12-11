@@ -20,7 +20,8 @@ import
   ../../../db/fcu_db,
   ../../../db/storage_types,
   ../../../db/tx_frame_db,
-  ../../../utils/utils
+  ../../../utils/utils,
+  ../../tx_hash
 
 logScope:
   topics = "forked chain"
@@ -279,7 +280,9 @@ proc deserialize*(fc: ForkedChainRef): Result[void, string] =
     if b == restored.base:
       continue
     for encodedTx in b.txFrame.getBlockTransactionData(b.header.txRoot):
-      b.txHashes.add keccak256(encodedTx)
+      let txHash = computeTxHash(encodedTx).valueOr:
+        return err("corrupted FC: " & error)
+      b.txHashes.add txHash
     if b.txHashes.len == 0 and b.header.txRoot != EMPTY_ROOT_HASH:
       return err("corrupted FC: block transactions not found")
 
