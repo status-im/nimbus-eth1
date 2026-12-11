@@ -21,7 +21,7 @@ import
   ../evm/computation,
   ../evm/interpreter_dispatch,
   ../evm/protocol_verifiers,
-  ../core/[eip8141, eip7851],
+  ../core/eip8141,
    ./call_types
 
 from ../core/eip4844 import getBlobBaseFee, getTotalBlobGas
@@ -139,54 +139,37 @@ proc createEVMFromFrame(vmState: BaseVMState,
   ok(evm)
 
 const
-  SET_DELEGATE_DATA_LENGTH = 36
+  SET_DELEGATE_DATA_LENGTH = 24
   SET_DELEGATE_SELECTOR = [0xca.byte, 0x5e, 0xb5, 0xe1]
 
 proc executeDefaultSetDelegateCode(
      vmState: BaseVMState,
      frame: TransactionFrame,
      gasMeter: var GasMeter): EvmResult[uint] =
-
-  func notZero(data: openArray[byte]): bool =
-    for x in data:
-      if x != 0: return true
-    false
-
-  if frame.data.len != SET_DELEGATE_DATA_LENGTH or
-      notZero(frame.data.toOpenArray(4, 15)):
-    return ok(FRAME_STATUS_FAILURE)
-
-  if (frame.flags and ATOMIC_BATCH_FLAG) == 0:
-    return ok(FRAME_STATUS_FAILURE)
-
-  let nextIndex = vmState.getCurrentFrameIndex() + 1
-  if nextIndex >= vmState.getFramesLen():
+  ## The set-delegate operation of the default code: `frame.data` is
+  ## `SET_DELEGATE_SELECTOR || delegate`.
+  if frame.data.len != SET_DELEGATE_DATA_LENGTH:
     return ok(FRAME_STATUS_FAILURE)
 
   let
-    nextFrame = vmState.getFrame(nextIndex)
+    delegateAddress = Address.copyFrom(frame.data, 4)
     tx = vmState.getTransaction()
 
-  if nextFrame.mode != SENDER_MODE or
-     resolveFrameTarget(tx[], nextFrame[]) != tx.sender:
+  if delegateAddress == zeroAddress:
     return ok(FRAME_STATUS_FAILURE)
 
   if not vmState.provesSecp256k1Signature(tx.sender):
     return ok(FRAME_STATUS_FAILURE)
 
-  let
-    delegateAddress = Address.copyFrom(frame.data, 16)
-    accessGas = vmState.ledger.gasAccountCheck(delegateAddress)
-
-  ? gasMeter.consumeGas(accessGas, "executeDefaultSetDelegateCode")
-  ? vmState.checkEcdsaDisabledDelegate(delegateAddress)
-  ? vmState.chargeFrameStateGas(AUTH_BASE_STATE_GAS,
-      "executeDefaultSetDelegateCode 1")
-
   if vmState.ledger.isAccountEmpty(tx.sender):
     ? vmState.chargeFrameStateGas(CREATE_ACCOUNT_STATE_GAS,
-        "executeDefaultSetDelegateCode 2")
+        "executeDefaultSetDelegateCode new account")
 
+  ? gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS, "executeDefaultSetDelegateCode")
+  ? vmState.chargeFrameStateGas(AUTH_BASE_STATE_GAS,
+      "executeDefaultSetDelegateCode auth base")
+
+  # Written when the frame ends
   vmState.ledger.setPendingDelegation(tx.sender,
     addressToDisabledDelegation(delegateAddress))
 
@@ -256,13 +239,14 @@ proc executeFrame(vmState: BaseVMState,
       vmState.frameOutcomeFailure(executionBudget - gasMeter.executionGasLeft)
       return
 
-  func compareFour(a: openArray[byte], b: openArray[byte]): bool =
-    a[0] == b[0] and a[1] == b[1] and a[2] == b[2] and a[3] == b[3]
+  func hasSetDelegateSelector(data: openArray[byte]): bool =
+    data.len >= SET_DELEGATE_SELECTOR.len and
+      data.toOpenArray(0, SET_DELEGATE_SELECTOR.len - 1) == SET_DELEGATE_SELECTOR
 
   if frame.mode == SENDER_MODE and
       resolvedTarget == tx.sender and
       targetCodeHash == EMPTY_CODE_HASH and
-      compareFour(frame.data, SET_DELEGATE_SELECTOR):
+      hasSetDelegateSelector(frame.data):
     var
       accessListSnapshot = ledger.copyAccessList()
     let
