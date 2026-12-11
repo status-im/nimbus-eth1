@@ -97,6 +97,11 @@ type
     finalStack*:            seq[UInt256]
     finalMemory*:           seq[byte]
     balTrackerEnabled*:     bool
+    # For the tracer: the execution gas the frame starts with, after the
+    # charges made before the top frame runs, and the state gas those charges
+    # spilled into execution gas, which a failed frame refills.
+    entryGas*:              GasInt
+    entryStateGasSpilled*:  GasInt
 
   StatusCode* {.pure.} = enum
     None

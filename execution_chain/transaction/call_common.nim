@@ -202,6 +202,17 @@ proc calculateAndPossiblyRefundGas(c: Computation, params: CallParams): GasUsed 
       blockStateGasUsed = GasInt(max(0, stateGasUsed))
       blockExecutionGasUsed = max(gasUsedBeforeRefund - blockStateGasUsed, params.intrinsic.floorDataGas)
 
+  # Execution gas used by the top frame, before refunds and without the floor.
+  # A failed frame refilled the state gas spilled before it ran.
+  let
+    frameGasLeft =
+      if c.isError:
+        c.gasMeter.executionGasLeft -
+          min(c.gasMeter.executionGasLeft, c.entryStateGasSpilled)
+      else:
+        c.gasMeter.executionGasLeft
+    evmGasUsed = c.entryGas - min(c.entryGas, frameGasLeft)
+
   # Refund for unused gas.
   let txGasLeft = tx.gasLimit - txGasUsed
   if txGasLeft > 0:
@@ -212,7 +223,7 @@ proc calculateAndPossiblyRefundGas(c: Computation, params: CallParams): GasUsed 
       ledger.addBalance(params.sender, gasRefundAmount, fork.checkEmptyAccount())
 
   GasUsed(
-    evmGasUsed: c.msg.gas - txGasLeft,
+    evmGasUsed: evmGasUsed,
     txGasUsed: txGasUsed,
     blockExecutionGasUsed: blockExecutionGasUsed,
     blockStateGasUsed: blockStateGasUsed,
@@ -290,6 +301,7 @@ proc prepareDispatch(params: CallParams, c: Computation): EvmResultVoid =
 
 proc authAndDelegation(params: CallParams, c: Computation): EvmResultVoid =
   ? params.setDelegation(c)
+  c.entryGas = c.gasMeter.executionGasLeft
   c.vmState.authStateGasUsed = c.frameStateGasUsed()
   c.msg.stateGasReservoir = c.gasMeter.stateGasLeft
   c.gasMeter.stateGasSpilled = 0
@@ -308,6 +320,8 @@ proc topFrameAuthAndDelegation(params: CallParams, c: Computation): bool =
     c.setError($error.code, true)
     return false
 
+  c.entryGas = c.gasMeter.executionGasLeft
+  c.entryStateGasSpilled = c.gasMeter.stateGasSpilled
   c.commit()
   true
 

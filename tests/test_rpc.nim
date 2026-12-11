@@ -13,9 +13,16 @@ import
   stew/byteutils,
   json_rpc/[rpcserver, rpcclient],
   eth/rlp,
-  eth/common/[transaction_utils, addresses],
+  eth/common/[transaction_utils, addresses, keys, transactions_rlp],
   ../execution_api/engine_client,
   ../execution_chain/[constants, transaction, conf, version_info],
+  ../execution_chain/evm/[state, types],
+  ../execution_chain/transaction/call_evm_rpc,
+  ../execution_chain/rpc/params,
+  ../execution_chain/core/eip8037,
+  ../execution_chain/evm/interpreter/gas_costs,
+  ../execution_chain/evm/tracer/parity_tracer,
+  ../execution_chain/rpc/trace_types,
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/db/[ledger, storage_types],
   ../execution_chain/sync/wire_protocol,
@@ -36,6 +43,9 @@ import
    ./proof_helpers
 
 type
+  GasUsedTracer = ref object of TracerRef
+    gasUsed: GasInt
+
   TestEnv = object
     conf     : ExecutionClientConf
     com      : CommonRef
@@ -87,6 +97,16 @@ const
     Push1 "0x00"
     Return
   gasLeftAddress = address"0x00000000000000000000000000000000000000b3"
+  # clears storage slot 0, which holds 1
+  clearSlotCode = evmByteCode:
+    Push1 "0x00"
+    Push1 "0x00"
+    Sstore
+    Stop
+  clearSlotAddress = address"0x00000000000000000000000000000000000000b5"
+  delegatedToGasLeft = address"0x00000000000000000000000000000000000000b6"
+  delegatedToRevert = address"0x00000000000000000000000000000000000000b7"
+  freshAddress = address"0x00000000000000000000000000000000000000b8"
   revertCode = evmByteCode:
     Push4 "0xDEADBEEF"
     Push1 "0x00"
@@ -242,6 +262,10 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       commitments: @[pooled_txs.KzgCommitment(commitment.bytes)],
       proofs: @[pooled_txs.KzgProof(proof.bytes)]))
 
+method captureEnd(ctx: GasUsedTracer, comp: Computation, output: openArray[byte],
+                  gasUsed: GasInt, error: Opt[string]) {.gcsafe.} =
+  ctx.gasUsed = gasUsed
+
 proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
   doAssert(envFork >= MergeFork)
 
@@ -253,6 +277,12 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
   params.genesis.alloc[blockNumberAddress] = GenesisAccount(code: blockNumberCode)
   params.genesis.alloc[baseFeeAddress] = GenesisAccount(code: baseFeeCode)
   params.genesis.alloc[gasLeftAddress] = GenesisAccount(code: gasLeftCode)
+  params.genesis.alloc[clearSlotAddress] = GenesisAccount(
+    code: clearSlotCode, storage: {0.u256: 1.u256}.toTable)
+  params.genesis.alloc[delegatedToGasLeft] =
+    GenesisAccount(code: @[0xef'u8, 0x01, 0x00] & @(gasLeftAddress.data))
+  params.genesis.alloc[delegatedToRevert] =
+    GenesisAccount(code: @[0xef'u8, 0x01, 0x00] & @(revertAddress.data))
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
@@ -339,6 +369,49 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
     node   : node,
     chainId: params.config.chainId,
   )
+
+proc traceGasUsed(env: TestEnv, args: TransactionArgs): (GasInt, string) =
+  ## The EVM gas used that a call reports to a tracer, and the call error.
+  let
+    header = env.chain.latestHeader
+    txFrame = env.chain.txFrame(header).txFrameBegin()
+    tracer = GasUsedTracer(gasUsed: high(GasInt))
+    vmState = BaseVMState.new(
+      Header(number: header.number - 1), header, env.com, txFrame, tracer)
+  defer:
+    vmState.dispose()
+    txFrame.dispose()
+  vmState.blockCtx.baseFeePerGas = 0
+  let res = rpcCallEvm(args, header, vmState).expect("call runs")
+  (tracer.gasUsed, res.error)
+
+proc parityTrace(env: TestEnv, args: TransactionArgs): TraceObject =
+  ## The top-level parity trace of a call.
+  let
+    header = env.chain.latestHeader
+    txFrame = env.chain.txFrame(header).txFrameBegin()
+    tracer = newParityTracer()
+    vmState = BaseVMState.new(
+      Header(number: header.number - 1), header, env.com, txFrame, tracer)
+  defer:
+    vmState.dispose()
+    txFrame.dispose()
+  vmState.blockCtx.baseFeePerGas = 0
+  discard rpcCallEvm(args, header, vmState).expect("call runs")
+  tracer.results[0]
+
+proc evmGas(env: TestEnv, args: TransactionArgs): GasInt =
+  ## The gas limit of args minus its intrinsic execution gas.
+  let
+    header = env.chain.latestHeader
+    txFrame = env.chain.txFrame(header).txFrameBegin()
+    vmState = BaseVMState.new(
+      Header(number: header.number - 1), header, env.com, txFrame)
+  defer:
+    vmState.dispose()
+    txFrame.dispose()
+  let tx = toTransaction(vmState, args, 0).expect("valid args")
+  tx.gasLimit - tx.intrinsicGas(vmState.hardFork, args.sender).execution
 
 proc generateBlock(env: var TestEnv) =
   let
@@ -1533,6 +1606,16 @@ proc rpcMain*() =
     env.generateBlock()
     let client = env.client
 
+    test "EVM gas used is counted before the refund":
+      # PUSH1 PUSH1 and a warm SSTORE that clears the slot cost 2906. The
+      # refund of 4800 is larger.
+      check env.traceGasUsed(TransactionArgs(
+        to: Opt.some(clearSlotAddress),
+        gas: Opt.some(w3Qty(1_000_000'u64)),
+        accessList: Opt.some(@[AccessPair(
+          address: clearSlotAddress, storageKeys: @[default(Bytes32)])]))) ==
+        (2906.GasInt, "")
+
     test "eth_estimateGas is capped at the EIP-7825 gas limit":
       var ec = TransactionArgs(
         `from`: Opt.some(signer),
@@ -1592,6 +1675,116 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(amsterdamSystemContracts)
+
+    test "EVM gas used excludes the state gas reservoir":
+      # GAS PUSH1 MSTORE PUSH1 PUSH1 RETURN costs 17. Above TX_MAX_GAS_LIMIT
+      # the rest of the gas limit goes to the state gas reservoir.
+      check env.traceGasUsed(TransactionArgs(
+        to: Opt.some(gasLeftAddress),
+        gas: Opt.some(w3Qty(40_000_000'u64)))) == (17.GasInt, "")
+
+    test "EVM gas used excludes the charges made before the frame runs":
+      # With 300000 gas there is no state gas reservoir, so the new-account
+      # and delegated-account charges come from execution gas before the
+      # frame runs. The frame itself costs 0 (no code), 17 (gasLeftCode),
+      # 18 (revertCode), 6 (PUSH1 PUSH1 REVERT) or 0 (STOP).
+      let gas = Opt.some(w3Qty(300_000'u64))
+      check env.traceGasUsed(TransactionArgs(
+        `from`: Opt.some(signer), to: Opt.some(freshAddress),
+        value: Opt.some(1.u256), gas: gas)) == (0.GasInt, "")
+      check env.traceGasUsed(TransactionArgs(
+        to: Opt.some(delegatedToGasLeft), gas: gas)) == (17.GasInt, "")
+      let reverted = env.traceGasUsed(TransactionArgs(
+        to: Opt.some(delegatedToRevert), gas: gas))
+      check reverted[0] == 18 and reverted[1].len > 0
+      let createReverted = env.traceGasUsed(TransactionArgs(
+        `from`: Opt.some(signer), gas: gas,
+        input: Opt.some(hexToSeqByte("60006000fd"))))
+      check createReverted[0] == 6 and createReverted[1].len > 0
+      check env.traceGasUsed(TransactionArgs(
+        `from`: Opt.some(signer), gas: gas,
+        input: Opt.some(hexToSeqByte("00")))) == (0.GasInt, "")
+
+    test "EVM gas used when the frame or the charges before it fail":
+      # A halt burns the whole frame, which starts after the new-account
+      # charge.
+      let halt = TransactionArgs(
+        `from`: Opt.some(signer), gas: Opt.some(w3Qty(300_000'u64)),
+        input: Opt.some(hexToSeqByte("fe")))
+      let halted = env.traceGasUsed(halt)
+      check halted[0] == env.evmGas(halt) - CREATE_ACCOUNT_STATE_GAS
+      check halted[1].len > 0
+
+      # The new-account charge does not fit, so the frame never starts.
+      let noRoom = TransactionArgs(
+        `from`: Opt.some(signer), to: Opt.some(freshAddress),
+        value: Opt.some(1.u256), gas: Opt.some(w3Qty(60_000'u64)))
+      check env.evmGas(noRoom) < CREATE_ACCOUNT_STATE_GAS
+      let noRoomRes = env.traceGasUsed(noRoom)
+      check noRoomRes[0] == env.evmGas(noRoom)
+      check noRoomRes[1].len > 0
+
+      # Two new authorities: the first is charged in full, then the account
+      # write of the second fails after its new-account charge. go-ethereum
+      # charges an authorization as one, so the frame gas is the gas left
+      # before the second authorization.
+      proc signedAuth(keyHex: string): Authorization =
+        let key = PrivateKey.fromHex(keyHex).expect("valid key")
+        result = Authorization(
+          chainId: com.chainId, address: gasLeftAddress, nonce: 0.AccountNonce)
+        let raw = sign(key, SkMessage(result.rlpHashForSigning().data)).toRaw()
+        result.r = UInt256.fromBytesBE(raw.toOpenArray(0, 31))
+        result.s = UInt256.fromBytesBE(raw.toOpenArray(32, 63))
+        result.yParity = raw[64].uint8
+      var withAuth = TransactionArgs(
+        `from`: Opt.some(signer), to: Opt.some(gasLeftAddress),
+        gas: Opt.some(w3Qty(1_000_000'u64)),
+        authorizationList: Opt.some(@[
+          signedAuth("45a915e4d060149eb4365960e6a7a45f334393093061116b197e3240065ff2d8"),
+          signedAuth("6c2ecbf25a7bd2b2b1e3a4ccbdd3d6a2b07b48d5e30bf2d0e0bff2fb09ffd0a1")]))
+      let
+        intrinsic = 1_000_000'u64 - env.evmGas(withAuth)
+        firstAuth = GasInt(
+          CREATE_ACCOUNT_STATE_GAS + ACCOUNT_WRITE_8038 + AUTH_BASE_STATE_GAS)
+        secondAuthGas = GasInt(CREATE_ACCOUNT_STATE_GAS + 5000)
+      withAuth.gas = Opt.some(w3Qty(intrinsic + firstAuth + secondAuthGas))
+      let authRes = env.traceGasUsed(withAuth)
+      check authRes[0] == secondAuthGas
+      check authRes[1].len > 0
+
+      # The recipient new-account charge fails after one authorization.
+      var authThenFresh = TransactionArgs(
+        `from`: Opt.some(signer), to: Opt.some(freshAddress),
+        value: Opt.some(1.u256), gas: Opt.some(w3Qty(1_000_000'u64)),
+        authorizationList: Opt.some(@[
+          signedAuth("45a915e4d060149eb4365960e6a7a45f334393093061116b197e3240065ff2d8")]))
+      let freshIntrinsic = 1_000_000'u64 - env.evmGas(authThenFresh)
+      authThenFresh.gas = Opt.some(w3Qty(freshIntrinsic + firstAuth + 1000))
+      check env.traceGasUsed(authThenFresh)[0] == 1000
+
+      # The delegated-account access does not fit.
+      var delegated = TransactionArgs(
+        to: Opt.some(delegatedToGasLeft), gas: Opt.some(w3Qty(1_000_000'u64)))
+      let delegatedIntrinsic = 1_000_000'u64 - env.evmGas(delegated)
+      delegated.gas = Opt.some(w3Qty(delegatedIntrinsic + 100))
+      check env.traceGasUsed(delegated)[0] == 100
+
+    test "parity top-level trace starts after the charges made before it":
+      let create = TransactionArgs(
+        `from`: Opt.some(signer), gas: Opt.some(w3Qty(300_000'u64)),
+        input: Opt.some(hexToSeqByte("00")))
+      let created = env.parityTrace(create)
+      check created.action.createAction.gas.uint64 ==
+        env.evmGas(create) - CREATE_ACCOUNT_STATE_GAS
+      check created.result.get.createResult.gasUsed.uint64 == 0
+
+      let noRoom = TransactionArgs(
+        `from`: Opt.some(signer), to: Opt.some(freshAddress),
+        value: Opt.some(1.u256), gas: Opt.some(w3Qty(60_000'u64)))
+      let halted = env.parityTrace(noRoom)
+      check halted.action.callAction.gas.uint64 == env.evmGas(noRoom)
+      check halted.result.isNone
+      check halted.error.isSome
 
     env.close()
 
