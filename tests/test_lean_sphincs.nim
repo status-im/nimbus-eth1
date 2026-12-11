@@ -26,7 +26,7 @@ privateAccess(LeanSphincsSigningKey)
 # Known answers
 # ------------------------------------------------------------
 #
-# From the specification, https://github.com/ethereum/lean-sphincs at 164608f:
+# From the specification, https://github.com/ethereum/lean-sphincs at 28e21de:
 # - formal/Tests/Derivations.lean: every hash, on P = 00 01 .. 11, S = 80 81 .. 9f
 # - formal/Tests/Spec.lean: the key of seed 80 81 .. 9f, the message a0 a1 .. c3
 # - the vectors file: whole keys and signatures, with their origin
@@ -119,6 +119,37 @@ proc cases(handler: string): seq[Case] =
   let found = vectors.getOrDefault(handler)
   doAssert found.len > 0, "no case for " & handler
   found
+
+proc known(handler, name: string): Case =
+  ## The case of that name
+  for c in cases(handler):
+    if c.name == name:
+      return c
+  doAssert false, "no case " & name & " for " & handler
+
+func sameKey(a, b: LeanSphincsSigningKey): bool =
+  ## Every field equal: what a fresh `init` would give.
+  ## `kept`'s last slot is unused, never written: 2^(b+1) - 1 nodes in 2^(b+1).
+  a.sk == b.sk and a.keptHeight == b.keptHeight and a.kept.len == b.kept.len and
+    a.kept.toOpenArray(0, a.kept.len - 2) == b.kept.toOpenArray(0, b.kept.len - 2) and
+    a.surrogates == b.surrogates and a.root == b.root
+
+# Threads signing with one key
+# ------------------------------------------------------------
+
+type SignJob = object
+  ## One thread's share: sign `messages[first ..< first + count]`
+  signingKey: ptr LeanSphincsSigningKey
+  messages: ptr UncheckedArray[Message]
+  signatures: ptr UncheckedArray[LeanSphincsSignature]
+  first, count: int
+  signed: bool
+
+proc signJob(job: ptr SignJob) {.thread.} =
+  job.signed = true
+  for k in job.first ..< job.first + job.count:
+    job.signed =
+      job.signatures[k].sign(job.signingKey[], job.messages[k]) and job.signed
 
 # Tests
 # ------------------------------------------------------------
@@ -397,6 +428,30 @@ suite "leanSPHINCS keys and signatures":
       )
       check sig.raw.to0xHex() == c.output
 
+  test "Signing writes every byte: over 0xFF, the known answers, serial and parallel":
+    # The other tests sign over zeros: a byte left unwritten could hide there
+    var tp = Taskpool.new(numThreads = 2)
+    for c in cases("sign"):
+      checkpoint c.name
+      var
+        signingKey: LeanSphincsSigningKey
+        serial, parallel: LeanSphincsSignature
+      signingKey.init(
+        LeanSphincsSecretKey(seed: toArray(LeanSphincsSecretKeySize, c.input["seed"]))
+      )
+      for b in serial.raw.mitems:
+        b = 0xFF
+      parallel = serial
+
+      let message = toArray(LeanSphincsMessageSize, c.input["message"])
+      check:
+        serial.sign(signingKey, message)
+        tp.signParallel(parallel, signingKey, message)
+        serial.raw.to0xHex() == c.output
+        parallel.raw.to0xHex() == c.output
+      signingKey.clear()
+    tp.shutdown()
+
   test "Known answers: verify, on raw bytes and on the typed values":
     for c in cases("verify"):
       checkpoint c.name
@@ -541,6 +596,47 @@ suite "leanSPHINCS keys and signatures":
       checkpoint "public key byte " & $i & " flipped"
       check not verify(flipped, SpecMessage, sig)
 
+  test "Random input is refused, and verify stays in its bounds":
+    # verify runs with checks off: every index it uses must come from its masks.
+    # Run under AddressSanitizer too: an out-of-bounds read may not crash.
+    let sk = specSecretKey()
+    var
+      pk: LeanSphincsPublicKey
+      sig: LeanSphincsSignature
+      rng = initRand(0x6c65616e)
+    pk.keyGen(sk)
+    check sig.sign(sk, SpecMessage)
+
+    # All random: it stops at the first layer's digit sum, mostly
+    for _ in 0 ..< 300:
+      var
+        randomPk: LeanSphincsPublicKey
+        message: Message
+        randomSig: LeanSphincsSignature
+      for b in randomPk.raw.mitems:
+        b = byte(rng.rand(255))
+      for b in message.mitems:
+        b = byte(rng.rand(255))
+      for b in randomSig.raw.mitems:
+        b = byte(rng.rand(255))
+      check not verify(randomPk, message, randomSig)
+
+    # The valid signature with one part random: the parts before it pass,
+    # so each check meets garbage. The chains and paths walk it to the end.
+    var parts = @[("R", 0, ForsStart), ("FORS", ForsStart, ForsEnd)]
+    for layer in 0 ..< Layers:
+      let name = "layer " & $layer
+      parts.add (name & " counter", layerOffset(layer), chainsOffset(layer))
+      parts.add (name & " chains", chainsOffset(layer), pathOffset(layer))
+      parts.add (name & " path", pathOffset(layer), layerOffset(layer + 1))
+    for (name, first, last) in parts:
+      checkpoint name & " random"
+      for _ in 0 ..< 30:
+        var changed = sig
+        for p in first ..< last:
+          changed.raw[p] = byte(rng.rand(255))
+        check not verify(pk, SpecMessage, changed)
+
   test "A cleared or never prepared signing key signs nothing":
     var
       tp = Taskpool.new(numThreads = 2)
@@ -605,17 +701,113 @@ suite "leanSPHINCS on a taskpool":
       signingKey.clear()
     tp.shutdown()
 
-  test "The automated profile: its key on a taskpool, its signatures":
+  test "A taskpool of one thread: the same keys and signatures, all run by its caller":
+    # No worker: every task waits for `sync` to run it
+    var
+      tp = Taskpool.new(numThreads = 1)
+      signingKey, fromParallel: LeanSphincsSigningKey
+      pk, pkParallel: LeanSphincsPublicKey
+      serial, withKey, fromSecretKey: LeanSphincsSignature
+    let sk = specSecretKey()
+    signingKey.init(sk)
+    pk.publicKey(signingKey)
+    tp.keyGenParallel(pkParallel, sk)
+    tp.initParallel(fromParallel, sk)
+    check:
+      pkParallel.raw == pk.raw
+      sameKey(fromParallel, signingKey)
+      serial.sign(signingKey, SpecMessage)
+      tp.signParallel(withKey, signingKey, SpecMessage)
+      tp.signParallel(fromSecretKey, sk, SpecMessage)
+      withKey.raw == serial.raw
+      fromSecretKey.raw == serial.raw
+    signingKey.clear()
+    fromParallel.clear()
+    tp.shutdown()
+
+  test "Threads sign with one signing key at once: sign and signParallel":
+    # The facade's promise: a prepared key is read-only while it signs
+    const
+      NumThreads = 4
+      PerThread = 2
+      Count = NumThreads * PerThread + 2 # the last two: signParallel, meanwhile
+    var
+      tp = Taskpool.new(numThreads = 2)
+      signingKey: LeanSphincsSigningKey
+      messages = newSeq[Message](Count)
+      serial = newSeq[LeanSphincsSignature](Count)
+      concurrent = newSeq[LeanSphincsSignature](Count)
+      jobs: array[NumThreads, SignJob]
+      threads: array[NumThreads, Thread[ptr SignJob]]
+    signingKey.init(specSecretKey())
+    for k in 0 ..< Count:
+      messages[k] = SpecMessage
+      messages[k][3] = byte(k)
+      check serial[k].sign(signingKey, messages[k])
+
+    for t in 0 ..< NumThreads:
+      jobs[t] = SignJob(
+        signingKey: signingKey.addr,
+        messages: cast[ptr UncheckedArray[Message]](messages[0].addr),
+        signatures: cast[ptr UncheckedArray[LeanSphincsSignature]](concurrent[0].addr),
+        first: t * PerThread,
+        count: PerThread,
+      )
+      createThread(threads[t], signJob, jobs[t].addr)
+    for k in NumThreads * PerThread ..< Count:
+      check tp.signParallel(concurrent[k], signingKey, messages[k])
+    joinThreads(threads)
+
+    for t in 0 ..< NumThreads:
+      check jobs[t].signed
+    for k in 0 ..< Count:
+      checkpoint "message " & $k
+      check concurrent[k].raw == serial[k].raw
+    signingKey.clear()
+    tp.shutdown()
+
+  test "Preparing a prepared key: the same as a fresh one":
+    # Another seed, by init then initParallel: nothing of the old key is left
+    var
+      tp = Taskpool.new(numThreads = 2)
+      signingKey, fresh: LeanSphincsSigningKey
+      sk = specSecretKey()
+    signingKey.init(sk)
+    sk.seed[0] = sk.seed[0] xor 1
+    fresh.init(sk)
+    signingKey.init(sk)
+    check sameKey(signingKey, fresh)
+
+    sk.seed[0] = sk.seed[0] xor 2
+    fresh.init(sk)
+    tp.initParallel(signingKey, sk)
+    check sameKey(signingKey, fresh)
+    signingKey.clear()
+    fresh.clear()
+    tp.shutdown()
+
+  test "The automated profile: its known answer, its signatures, and the standard one":
     # Its key is ~145 million permutations: a few seconds on 4 threads
+    let kat = known("automated", "nimbus_automated")
     var
       tp = Taskpool.new(numThreads = 4)
-      signingKey: LeanSphincsSigningKey
-      pk: LeanSphincsPublicKey
+      signingKey, standardKey: LeanSphincsSigningKey
+      pk, standardPk: LeanSphincsPublicKey
+      signature: LeanSphincsSignature
+    standardKey.init(specSecretKey())
+    standardPk.publicKey(standardKey)
+
+    # Prepared for the standard profile first: initParallel replaces all of it
+    signingKey.init(specSecretKey())
     tp.initParallel(signingKey, specSecretKey(automated))
     pk.publicKey(signingKey)
     check:
-      pk.raw[0 ..< N] == @(specSecretKey(automated).expanded().pkSeed)
+      kat.input["seed"] == @(specSecretKey().seed)
+      pk.raw.to0xHex() == kat.input["public_key"].to0xHex()
       signingKey.kept.len == 2 shl TopHeight
+      signingKey.surrogates == default(typeof(signingKey.surrogates)) # it has none
+      signature.sign(signingKey, toArray(LeanSphincsMessageSize, kat.input["message"]))
+      signature.raw.to0xHex() == kat.output
 
     for m in 0 ..< 3:
       var
@@ -627,6 +819,7 @@ suite "leanSPHINCS on a taskpool":
         tp.signParallel(parallel, signingKey, message)
         parallel.raw == serial.raw
         verify(pk, message, serial)
+        not verify(standardPk, message, serial) # another profile, another key
 
       # The top path: all kept nodes, its first and its last byte changed
       for p in [pathOffset(Layers - 1), LeanSphincsSignatureSize - 1]:
@@ -634,5 +827,15 @@ suite "leanSPHINCS on a taskpool":
         changed.raw[p] = changed.raw[p] xor 1
         checkpoint "top path byte " & $p & " changed"
         check not verify(pk, message, changed)
+
+    # Back to the standard profile: the same as a fresh key, its signatures
+    # refused by the automated key
+    signingKey.init(specSecretKey())
+    check:
+      sameKey(signingKey, standardKey)
+      signature.sign(signingKey, SpecMessage)
+      verify(standardPk, SpecMessage, signature)
+      not verify(pk, SpecMessage, signature)
     signingKey.clear()
+    standardKey.clear()
     tp.shutdown()

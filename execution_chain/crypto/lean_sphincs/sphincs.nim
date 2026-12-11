@@ -590,26 +590,30 @@ func writeTopPath(
 # Public API
 # ------------------------------------------------------------
 
-func startInit(signingKey: var LeanSphincsSigningKey, secretKey: LeanSphincsSecretKey) =
-  ## `init`'s first step, and `initParallel`'s: the expanded key,
-  ## and room for the kept part
-  let b = secretKey.profile.keptHeight
-  signingKey.sk.expand(secretKey)
-  signingKey.keptHeight = b
-  signingKey.kept = newSeqUninit[Digest](2 shl b)
-
-func init*(signingKey: var LeanSphincsSigningKey, secretKey: LeanSphincsSecretKey) =
-  ## Prepare a secret key for signing: as costly as `keyGen`.
-  signingKey.startInit(secretKey)
-  signingKey.kept.buildTree(signingKey.sk, Layers - 1, 0, signingKey.keptHeight)
-  signingKey.finishTop()
-
 func clear*(signingKey: var LeanSphincsSigningKey) =
   ## Zero the signing key's secrets, S, SK.prf and P, and free its nodes.
   ## It signs nothing more until prepared again.
   ## Only while no thread signs with it: they would read freed memory.
   signingKey.sk.wipe()
   signingKey.reset()
+
+func startInit(signingKey: var LeanSphincsSigningKey, secretKey: LeanSphincsSecretKey) =
+  ## `init`'s first step, and `initParallel`'s: a clean key, the expanded key,
+  ## and room for the kept part.
+  ## Clearing first: a key prepared before keeps nothing of its old one,
+  ## e.g. an automated key, the surrogates of a standard one.
+  let b = secretKey.profile.keptHeight
+  signingKey.clear()
+  signingKey.sk.expand(secretKey)
+  signingKey.keptHeight = b
+  signingKey.kept = newSeqUninit[Digest](2 shl b)
+
+func init*(signingKey: var LeanSphincsSigningKey, secretKey: LeanSphincsSecretKey) =
+  ## Prepare a secret key for signing: as costly as `keyGen`.
+  ## A key prepared before is cleared first.
+  signingKey.startInit(secretKey)
+  signingKey.kept.buildTree(signingKey.sk, Layers - 1, 0, signingKey.keptHeight)
+  signingKey.finishTop()
 
 func publicKey*(
     publicKey: var LeanSphincsPublicKey, signingKey: LeanSphincsSigningKey
