@@ -500,9 +500,7 @@ proc opEnvMain*() =
         HasClaim
       fork: Bogota
       success: false
-      stack:
-        "0x00"
-        "0x00"
+      stack: "0x00"
 
     test "frame data is readable from a non-proof frame, but not a proof frame's":
       var tx = Transaction(

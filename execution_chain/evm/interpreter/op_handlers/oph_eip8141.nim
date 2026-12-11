@@ -264,7 +264,7 @@ func hasClaimOp(cpt: VmCpt): EvmResultVoid =
     key = cpt.stack.lsPeekBytes32(^2)
     msg = cpt.stack.lsPeekBytes32(^3)
     vmState = cpt.vmState
-  cpt.stack.lsShrink(1)
+  cpt.stack.lsShrink(2)
 
   # Defined only in a frame transaction.
   if not vmState.frameEnabled:
