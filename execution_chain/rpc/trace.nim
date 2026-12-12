@@ -620,6 +620,10 @@ proc setupTraceRpc*(
       if filterReq.mode.isSome and
          filterReq.mode.get notin ["intersection", "union"]:
         raise invalidParams("unknown filter mode")
+      if filterReq.after.get(0) < 0:
+        raise invalidParams("after must not be negative")
+      if filterReq.count.get(0) < 0:
+        raise invalidParams("count must not be negative")
       var traces: seq[TraceObject]
 
       template collectBlock(header: Header, blockHash: Hash32, blk: Block) =
@@ -659,7 +663,9 @@ proc setupTraceRpc*(
         count    = filterReq.count.get(traces.len)
         sliced   =
           if afterIdx < traces.len:
-            traces[afterIdx ..< min(afterIdx + count, traces.len)]
+            # compare against the remaining length so that a huge `count`
+            # cannot overflow `afterIdx + count`
+            traces[afterIdx ..< afterIdx + min(count, traces.len - afterIdx)]
           else:
             @[]
       tracesToJson(sliced)
