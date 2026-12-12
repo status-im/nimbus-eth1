@@ -377,6 +377,7 @@ proc generateBlock(env: var TestEnv) =
   env.txHash = tx1.computeRlpHash
   env.contractTxHash = tx3.computeRlpHash
   env.blockHash = blk.header.computeBlockHash
+  chain.forkChoice(env.blockHash, zeroHash, zeroHash).expect("ok")
 
 func contractsInConfig(c: ConfigObject, contracts: openArray[addresses.Address]): bool =
   for z in contracts:
