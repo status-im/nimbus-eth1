@@ -28,6 +28,7 @@ import
     test_aristo_subtries_json,
     test_jwt_auth,
     test_kvt,
+    test_lean_sphincs,
     test_ledger,
     test_stateroot_mismatch,
     test_op_arith,
