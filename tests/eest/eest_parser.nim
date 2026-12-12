@@ -56,6 +56,7 @@ type
   BlockDesc* = object
     blk*: EthBlock
     badBlock*: bool
+    expectException*: string
     bal*: Opt[BlockAccessListRef]
     witness*: Opt[ExecutionWitness]
     statelessInputBytes*: Opt[seq[byte]]

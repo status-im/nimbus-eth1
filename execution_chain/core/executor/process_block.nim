@@ -144,7 +144,7 @@ func executionRequests*(reqs: BlockRequests, fork: EVMFork): seq[seq[byte]] =
       append(VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, reqs.validatorPQRegistration)
       append(BUILDER_PQ_REGISTRATION_REQUEST_TYPE, reqs.builderPQRegistration)
 
-proc processTransactions(
+proc processTransactions*(
     vmState: BaseVMState,
     header: Header,
     transactions: seq[Transaction],
@@ -200,7 +200,7 @@ proc processTransactions(
 
   ok()
 
-proc procBlkPreamble(vmState: BaseVMState, blk: Block): Result[void, string] =
+proc procBlkPreamble*(vmState: BaseVMState, blk: Block): Result[void, string] =
   template header(): Header =
     blk.header
 
