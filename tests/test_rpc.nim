@@ -52,7 +52,6 @@ type
     chainId  : ChainId
 
 const
-  zeroHash = hash32"0x0000000000000000000000000000000000000000000000000000000000000000"
   emptyCodeHash = hash32"0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
   emptyStorageHash = hash32"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
   genesisFile = "tests/customgenesis/cancun123.json"
@@ -377,7 +376,7 @@ proc generateBlock(env: var TestEnv) =
   env.txHash = tx1.computeRlpHash
   env.contractTxHash = tx3.computeRlpHash
   env.blockHash = blk.header.computeBlockHash
-  chain.forkChoice(env.blockHash, zeroHash, zeroHash).expect("ok")
+  chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
 
 func contractsInConfig(c: ConfigObject, contracts: openArray[addresses.Address]): bool =
   for z in contracts:
@@ -1300,9 +1299,9 @@ proc rpcMain*() =
           proofResponse.address == address
           verifyAccountLeafMissing(blockData.stateRoot, proofResponse)
           proofResponse.balance == 0.u256
-          proofResponse.codeHash == zeroHash
+          proofResponse.codeHash == zeroHash32
           proofResponse.nonce == w3Qty(0.uint64)
-          proofResponse.storageHash == zeroHash
+          proofResponse.storageHash == zeroHash32
           storageProof.len() == 0
 
       block:
