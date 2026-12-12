@@ -14,7 +14,9 @@ import
   std/sequtils,
   pkg/[eth/common, eth/trie/nibbles, stew/byteutils, unittest2],
   ../../execution_chain/db/aristo,
-  ../../execution_chain/sync/snap/worker/[mpt_build, worker_desc]
+  ../../execution_chain/networking/[p2p_types, rlpx],
+  ../../execution_chain/sync/snap/worker/[mpt_build, worker_desc],
+  ../../execution_chain/sync/snap/worker/download/code/code_download {.all.}
 
 ## Check for some pathological cases
 func x(s: string): seq[byte] =
@@ -102,3 +104,40 @@ suite "Snap Proof Node Edge Cases":
     check NodeTrieRef.init(
       nodeRoot, low(ItemKey), @[ProofNode(node)], high(ItemKey).to(Hash32)
         ).isNil
+
+suite "Snap ByteCodes Reply Processing":
+  ## Replies keep the request order but skip unavailable codes. Empty codes
+  ## (with hash `EMPTY_CODE_HASH`) are used so nothing is written to the
+  ## cache DB.
+
+  proc newBuddy(): SnapPeerRef =
+    SnapPeerRef(ctx: SnapCtxRef(), peer: Peer())
+
+  test "Reply skipping an unavailable code is accepted":
+    let buddy = newBuddy()
+    var cdeQ: seq[AccCodeItem] = @[
+      (default(Hash32), keccak256 @[1u8], false),   # not available at peer
+      (default(Hash32), EMPTY_CODE_HASH, false)]
+    let data = ByteCodesPacket(codes: @[CodeItem(@[])])
+
+    check buddy.storeValidatedCodes(cdeQ, 0, data, "test").get(-1) == 2
+    check cdeQ.mapIt(it.processed) == @[false, true]
+    check not buddy.ctrl.zombie
+
+  test "Reply with a code that was not requested is rejected":
+    let buddy = newBuddy()
+    var cdeQ: seq[AccCodeItem] = @[(default(Hash32), EMPTY_CODE_HASH, false)]
+    let data = ByteCodesPacket(codes: @[CodeItem(@[1u8])])
+
+    check buddy.storeValidatedCodes(cdeQ, 0, data, "test").isErr
+    check buddy.ctrl.zombie
+
+  test "Reply with all requested codes is accepted":
+    let buddy = newBuddy()
+    var cdeQ: seq[AccCodeItem] = @[
+      (default(Hash32), EMPTY_CODE_HASH, false),
+      (default(Hash32), EMPTY_CODE_HASH, false)]
+    let data = ByteCodesPacket(codes: @[CodeItem(@[]), CodeItem(@[])])
+
+    check buddy.storeValidatedCodes(cdeQ, 0, data, "test").get(-1) == 2
+    check cdeQ.mapIt(it.processed) == @[true, true]
