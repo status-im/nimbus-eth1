@@ -61,6 +61,8 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       return ok(code)
 
     msg.flags.incl MsgFlags.Delegated
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackAddressAccess(msg.delegateTo)
     code = vmState.ledger.getCode(msg.delegateTo)
 
   ok(code)
@@ -134,6 +136,8 @@ proc systemCall*(params: SysCallParams, T: type): T =
 
   if c.isSuccess:
     c.execCallOrCreate()
+    if c.isSuccess and c.fork >= FkBogota:
+      vmState.commitPendingDelegations()
     vmState.ledger.persist(c.fork.clearEmptyAccounts(), hold = true)
   else:
     # execCallOrCreate normally disposes the computation, dispose here too

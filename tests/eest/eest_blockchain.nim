@@ -23,6 +23,8 @@ import
   ../../execution_api/execution_types,
   ../../execution_chain/db/ledger,
   ../../execution_chain/core/chain/forked_chain,
+  ../../execution_chain/core/executor/process_block,
+  ../../execution_chain/evm/[state, types],
   ../../execution_chain/common/common,
   ../../execution_chain/stateless/stateless_execution,
   ../../execution_chain/stateless/stateless_guest,
@@ -81,6 +83,7 @@ proc parseBlocks*(node: openArray[BlockDescNode], parallelEnabled: bool): seq[Bl
         blk: blk,
         bal: parseBAL(x, parallelEnabled),
         badBlock: x.expectException.len > 0,
+        expectException: x.expectException,
         witness: parseWitness(x),
         statelessInputBytes: x.statelessInputBytes,
         statelessOutputBytes: x.statelessOutputBytes,
@@ -159,6 +162,29 @@ proc compare(
 
   ok()
 
+func isTransactionException(expectException: string): bool =
+  ## Whether every exception the fixture accepts is a transaction exception.
+  for exception in expectException.split('|'):
+    if not exception.strip().startsWith("TransactionException."):
+      return false
+  expectException.len > 0
+
+proc rejectsTransaction(env: TestEnv, blk: Block): Result[void, string] =
+  ## A block that expects a transaction exception must fail in one of its
+  ## transactions, not only in the checks of its header after execution.
+  let
+    parent = ?env.chain.headerByHash(blk.header.parentHash)
+    txFrame = env.chain.txFrame(blk.header.parentHash).txFrameBegin()
+    vmState = BaseVMState.new(parent, blk.header, env.chain.com, txFrame)
+  defer:
+    vmState.dispose()
+    txFrame.dispose()
+
+  ?vmState.procBlkPreamble(blk)
+  if vmState.processTransactions(blk.header, blk.transactions, flags = {}).isOk:
+    return err("Bad block's transactions all executed without error")
+  ok()
+
 proc runTest(
     env: TestEnv,
     unit: BlockchainUnitEnv,
@@ -180,6 +206,8 @@ proc runTest(
     else:
       if not blk.badBlock:
         return err("Good block was rejected at import: " & res.error.msg)
+      if blk.expectException.isTransactionException:
+        ?env.rejectsTransaction(blk.blk)
 
     if not statelessEnabled:
       continue

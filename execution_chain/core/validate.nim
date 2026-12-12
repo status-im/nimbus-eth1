@@ -208,9 +208,6 @@ proc validateBlock(
   template header(): Header =
     blk.header
 
-  if header.gasUsed == 0 and 0 < blk.transactions.len:
-    return err("zero gasUsed but transactions present")
-
   if blk.transactions.calcTxRoot != header.txRoot:
     return err("Mismatched txRoot")
 
