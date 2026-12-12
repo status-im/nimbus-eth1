@@ -44,7 +44,7 @@ template loopItImpl(condition: untyped, init: BlockRef) =
   while it.condition:
     let next = it.parent
     yield it
-    it = next 
+    it = next
 
 template stateRoot*(b: BlockRef): Hash32 =
   b.header.stateRoot
