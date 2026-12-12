@@ -258,7 +258,7 @@ proc updateFinalized(c: ForkedChainRef, finalized: BlockRef, fcuHead: BlockRef) 
   # 'B', 'D', and A5 onward will stay
   # 'C' will be removed
 
-  c.latestFinalized = FcuHashAndNumber(hash: finalized.hash, number: finalized.number)
+  c.fcuFinalized = FcuHashAndNumber(hash: finalized.hash, number: finalized.number)
 
   let txFrame = finalized.txFrame
 
@@ -1086,7 +1086,7 @@ proc headerByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Header, str
   err("Block not found, number = " & $number)
 
 func finalizedHeader*(c: ForkedChainRef): Header =
-  c.hashToBlock.withValue(c.latestFinalized.hash, loc):
+  c.hashToBlock.withValue(c.fcuFinalized.hash, loc):
     return loc[].header
 
   c.base.header
@@ -1098,7 +1098,7 @@ func safeHeader*(c: ForkedChainRef): Header =
   c.base.header
 
 proc finalizedBlock*(c: ForkedChainRef): Result[Block, string] =
-  c.hashToBlock.withValue(c.latestFinalized.hash, loc):
+  c.hashToBlock.withValue(c.fcuFinalized.hash, loc):
     return loc[].txFrame.getEthBlock(loc[].hash)
 
   c.baseTxFrame.getEthBlock(c.base.hash)
@@ -1364,7 +1364,7 @@ func knownFinalizedBlock(c: ForkedChainRef, finalizedBlockHash: Hash32): BlockRe
   let b = c.hashToBlock.getOrDefault(finalizedBlockHash)
   if b.isNil.not:
     return b
-  c.hashToBlock.getOrDefault(c.latestFinalized.hash)
+  c.hashToBlock.getOrDefault(c.fcuFinalized.hash)
 
 proc isCanonicalAndFinalizedAncestor*(c: ForkedChainRef,
                     blockNumber: BlockNumber,

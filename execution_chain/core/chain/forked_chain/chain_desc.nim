@@ -119,6 +119,7 @@ type
 
     fcuHead*: FcuHashAndNumber
     fcuSafe*: FcuHashAndNumber
+    fcuFinalized*: FcuHashAndNumber
       # Tracking current head and safe block of FC serialization.
 
     importLock*: AsyncLock
