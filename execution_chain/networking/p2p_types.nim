@@ -11,6 +11,7 @@
 
 import
   chronos,
+  minilru,
   eth/common/[base, keys],
   eth/enode/enode,
   ./rlpx/rlpxtransport,
@@ -61,6 +62,9 @@ type
       ## Dials in flight, outgoing and incoming alike, so that the dialer and
       ## `rlpxAccept` cannot both set up a connection to the same node.
     seenTable*: Table[NodeId, SeenNode]
+    inboundThrottle*: LruCache[IpAddress, Moment]
+      ## Until when each remote IP of a recent incoming connection may not
+      ## connect again, see `throttleInbound`
     forkId*: ForkIdProc
     lastForkId*: ForkId
 
