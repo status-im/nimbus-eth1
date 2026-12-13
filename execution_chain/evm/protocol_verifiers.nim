@@ -14,7 +14,7 @@ import
   eth/common/[base, addresses, keys],
   ../constants,
   ../core/pubkey_recovery,
-  ../crypto/lean_sphincs
+  ../crypto/lean_sphincs/[primitives, sphincs]
 
 const
   SECP256K1_VERIFIER_ADDRESS*   = address"0x00000000000000000000000000000000000081a1"
