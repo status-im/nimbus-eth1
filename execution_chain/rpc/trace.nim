@@ -31,7 +31,8 @@ import
   ../core/tx_pool,
   ../core/chain/forked_chain,
   ../core/executor,
-  ../core/eip7702
+  ../core/eip7702,
+  ../constants
 
 func blockRewardWei(fork: EVMFork): UInt256 =
   func eth(n: int): UInt256 {.compileTime.} =
@@ -375,7 +376,9 @@ proc buildRewardTraces(com: CommonRef, header: Header, blk: Block,
     result.add rewardTraceObject(uncle.coinbase, uncleReward,
                                  "uncle", blockHash, header.number)
 
-proc setupTraceRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
+proc setupTraceRpc*(
+    com: CommonRef, txPool: TxPoolRef, server: RpcServer,
+    gasCap = DEFAULT_RPC_GAS_CAP) =
   let chain = txPool.chain
 
   server.rpc(EthJson):
@@ -400,7 +403,7 @@ proc setupTraceRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
         tracerInst.preSnap(vmState.ledger, header.coinbase)
         if args.to.isSome:
           tracerInst.preSnap(vmState.ledger, args.to.get)
-      let callRes = rpcCallEvm(args, header, vmState).valueOr:
+      let callRes = rpcCallEvm(args, header, vmState, gasCap).valueOr:
         raise invalidParams(error)
       settleCallFees(vmState, args, header, callRes.gasUsed)
       vmState.ledger.persist(clearEmptyAccounts = false)
@@ -454,7 +457,7 @@ proc setupTraceRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
           tracerInst.preSnap(vmState.ledger, header.coinbase)
           if args.to.isSome:
             tracerInst.preSnap(vmState.ledger, args.to.get)
-        let callRes = rpcCallEvm(args, header, vmState)
+        let callRes = rpcCallEvm(args, header, vmState, gasCap)
         if callRes.isOk:
           settleCallFees(vmState, args, header, callRes.get.gasUsed)
         vmState.ledger.persist(clearEmptyAccounts = false)

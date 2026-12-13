@@ -58,7 +58,7 @@ func installRPC(server: RpcServer,
     setupTestingRpc(nimbus.beaconEngine, server)
 
   if RpcFlag.Trace in flags:
-    setupTraceRpc(com, nimbus.txPool, server)
+    setupTraceRpc(com, nimbus.txPool, server, config.rpcGasCap)
 
 proc newRpcWebsocketHandler(): RpcWebSocketHandler =
   let rng = bearSslRng(HmacDrbgContext.new())
@@ -225,7 +225,7 @@ proc setupRpc*(nimbus: NimbusNode, config: ExecutionClientConf,
     allowedOrigins = config.getAllowedOrigins()
     jwtAuthHook = httpJwtAuth(jwtKey)
     corsHook = httpCors(allowedOrigins)
-    serverApi = newServerAPI(nimbus.txPool)
+    serverApi = newServerAPI(nimbus.txPool, config.rpcGasCap)
 
   if config.combinedServer:
     let hooks: seq[RpcAuthHook] = @[jwtAuthHook, corsHook]

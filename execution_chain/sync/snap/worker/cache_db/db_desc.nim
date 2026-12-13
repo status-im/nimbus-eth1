@@ -63,6 +63,7 @@ type
 
   CacheAccMissingIntvData* = tuple
     number: BlockNumber
+    cycle: uint
     ranges: ItemKeyRangeSet
 
   CacheStoMissingIntvData* = tuple

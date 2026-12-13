@@ -67,6 +67,9 @@ type
     rmHash   : Hash32
     pos      : PosPayloadAttr
     blobTab  : BlobLookupTab
+    oldestTxTime: Time
+      ## When the oldest tx was added, or earlier: no tx expires before
+      ## `TX_ITEM_LIFETIME` after it. Lets a full pool skip the expiry pass.
     onAddedTx*: TxAddedObserver
 
 const
@@ -216,7 +219,7 @@ proc getPendingNonce*(xp: TxPoolRef; account: Address): AccountNonce =
     inc nonce
   nonce
 
-proc classifyValid(xp: TxPoolRef; tx: Transaction, sender: Address): bool =
+proc classifyValid(xp: TxPoolRef; tx: Transaction): bool =
   if tx.txType == TxEip4844:
     let
       excessBlobGas = xp.excessBlobGas
@@ -372,13 +375,19 @@ proc removeTx*(xp: TxPoolRef, id: Hash32) =
 proc removeExpiredTxs*(xp: TxPoolRef, lifeTime: Duration = TX_ITEM_LIFETIME) =
   var expired = newSeqOfCap[Hash32](xp.idTab.len div 4)
   let now = utcNow()
+  var oldest = now
 
   for txHash, item in xp.idTab:
     if now - item.time > lifeTime:
       expired.add txHash
+    elif item.time < oldest:
+      oldest = item.time
 
   for txHash in expired:
     xp.removeTx(txHash)
+
+  # Txs added later are newer, removed ones only make the oldest newer
+  xp.oldestTxTime = oldest
 
 proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   if xp.chain.latestHash != xp.vmState.blockCtx.parentHash:
@@ -413,6 +422,19 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     debug "Transaction already known", txHash = id
     return err(txErrorAlreadyKnown)
 
+  # Cheap rejections first: they need neither the sender nor any state
+  if not xp.classifyValid(ptx.tx):
+    return err(txErrorTxInvalid)
+
+  # The expiry pass walks the whole pool: only when a tx can have expired
+  if xp.idTab.len >= MAX_POOL_SIZE and
+      utcNow() - xp.oldestTxTime > TX_ITEM_LIFETIME:
+    xp.removeExpiredTxs()
+
+  if xp.idTab.len >= MAX_POOL_SIZE:
+    debug "Transaction rejected: txpool is full"
+    return err(txErrorPoolIsFull)
+
   if ptx.tx.txType == TxEip8141 and ptx.tx.exceedsVerifyGas():
     debug "Transaction rejected: Validation prefix exceeds MAX_VERIFY_GAS",
       txHash = id
@@ -443,9 +465,6 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       sender = sender
     return err(txErrorNonceTooSmall)
 
-  if not xp.classifyValid(ptx.tx, sender):
-    return err(txErrorTxInvalid)
-
   # A max gas fee of 2^256 or more cannot be covered by any balance
   let cost = ptx.tx.gasCost().valueOr:
     debug "Invalid transaction: max gas fee exceeds 256 bits",
@@ -458,13 +477,6 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     debug "Invalid transaction: sender cannot pay for it",
       txHash = id, sender, balance
     return err(txErrorTxInvalid)
-
-  if xp.idTab.len >= MAX_POOL_SIZE:
-    xp.removeExpiredTxs()
-
-  if xp.idTab.len >= MAX_POOL_SIZE:
-    debug "Transaction rejected: txpool is full"
-    return err(txErrorPoolIsFull)
 
   let item = TxItemRef.new(ptx, id, sender, size.uint64)
   ?xp.checkSenderTab(item)

@@ -7,13 +7,6 @@
   {
     "os": "linux",
     "cpu": "amd64",
-    "branch": "upstream/version-2-2",
-    "branch-short": "version-2-2",
-    "builder": "ubuntu-22.04"
-  },
-  {
-    "os": "linux",
-    "cpu": "amd64",
     "branch": "upstream/version-2-4",
     "branch-short": "version-2-4",
     "builder": "ubuntu-22.04"
@@ -31,6 +24,6 @@
   {
     "os": "macos",
     "cpu": "arm64",
-    "builder": "macos-15"
+    "builder": "macos-latest"
   }
 ]

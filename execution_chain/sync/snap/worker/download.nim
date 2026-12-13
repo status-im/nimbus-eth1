@@ -130,7 +130,7 @@ proc downloadInit*(
       ctx.accUnproc.synced = true
       info info & ": Continue downloading pivot state data",
         pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
-        nAccRefetch=ctx.accRefresh.len
+        cycle=(1+accState.cycle), nAccRefetch=ctx.accRefresh.len
     else:                                           # no account state yet
       let firstPivot = ctx.getFirstPivotFromFinNumber(info)
       ?ctx.verifyAmsterdamOrLater(info)
@@ -139,13 +139,14 @@ proc downloadInit*(
                    else: ?adb.lastHeaderNumber(info)  # => err() unless headers
       if number == 0:
         return err()
-      let accRng = ItemKeyRangeSet.init ItemKeyRangeMax
-      ?adb.putAccMissingIntv(number, accRng, info)  # new state
+      var accRng = ItemKeyRangeSet.init ItemKeyRangeMax
+      ?adb.putAccMissingIntv(number, 0u, accRng, info)  # new state
+      accRng = ItemKeyRangeSet(nil)                 # clear memory
       ctx.accUnproc.init ItemKeyRangeMax
       ctx.accUnproc.synced = true
       ctx.pool.pivotNum = number                    # set pivot
       info info & ": Start downloading pivot state data",
-        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum
+        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum, cycle=1
 
   elif ctx.pool.pivotNum == 0:                      # should not happen
     ctx.accUnproc.clear()
@@ -352,6 +353,18 @@ template downloadResume*(
     for _ in adb.walkCodeLock:
       break body                                    # failed immediately
 
+    # Reset unless there is at least one completed download cycle.
+    let
+      maybe = adb.getAccMissingIntv().valueOr:
+        error info & ": Error accessing missing account ranges", `error`=error
+        break body
+      accState = maybe.valueOr:
+        break body
+    if accState.cycle == 0:
+      chronicles.info info & ": Rejecting previous session",
+        fullCycles=accState.cycle
+      break body
+
     # Clean up as best as possible
     var
       accPaths: seq[Hash32]
@@ -360,7 +373,8 @@ template downloadResume*(
     # Collect paths for partial storage sub-MPTs and contract codes
     for w in adb.walkStoMissingIntv:
       if 0 < w.error.len:
-        error info & ": Error walking missing storage list", `error`=w.error
+        error info & ": Error walking missing storage list",
+          fullCycles=accState.cycle, `error`=w.error
         break body                                  # failed
       accPaths.add w.accPath
       timer.yieldThread()

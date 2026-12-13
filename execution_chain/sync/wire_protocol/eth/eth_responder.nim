@@ -274,7 +274,7 @@ proc receiptsThunk[PROTO](peer: Peer; data: Rlp) {.
     PROTO.rlpxWithFutureHandler(StoredReceipts70Packet,
       ReceiptsMsg, peer, data, [lastBlockIncomplete, receipts])
   else:
-    PROTO.rlpxWithFutureHandler(StoredReceiptsPacket, ReceiptsPacket,
+    PROTO.rlpxWithFutureHandler(StoredReceiptsPacket,
       ReceiptsMsg, peer, data, [receipts])
 
 proc blockRangeUpdateUserHandler[PROTO](peer: Peer; packet: BlockRangeUpdatePacket) {.
@@ -420,7 +420,7 @@ proc eth69Registration() =
               status69OrLaterThunk[eth69], Status69Packet)
   registerCommonThunk(protocol, eth69)
   registerMsg(protocol, ReceiptsMsg, "receipts",
-              receiptsThunk[eth69], ReceiptsPacket)
+              receiptsThunk[eth69], StoredReceiptsPacket)
   registerMsg(protocol, GetReceiptsMsg, "getReceipts",
               getReceiptsThunk[eth69], ReceiptsRequest)
   registerMsg(protocol, BlockRangeUpdateMsg, "blockRangeUpdate",

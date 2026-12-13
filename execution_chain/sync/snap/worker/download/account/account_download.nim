@@ -60,6 +60,7 @@ proc accountDownloadCommit*(
   # be written back to the cache DB. The `ctx.accUnproc` object will not be
   # changed.
   accState.ranges = ctx.accUnproc.unprocessed
+  accState.cycle.inc
   adb.putAccMissingIntv(accState, info).isOkOr:
     return err(ECacheError)
 

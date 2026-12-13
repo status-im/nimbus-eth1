@@ -62,10 +62,8 @@ proc rpcCallEvm*(
     header: Header,
     com: CommonRef,
     parentFrame: CoreDbTxRef,
-    globalGasCap = 0.GasInt,
+    globalGasCap: GasInt,
 ): Result[CallResult, string] =
-  # TODO: globalGasCap should configurable by user
-
   let txFrame = parentFrame.txFrameBegin()
   defer:
     txFrame.dispose() # always dispose state changes
@@ -83,9 +81,8 @@ proc rpcCallEvm*(
   ok(runComputation(params, CallResult))
 
 proc rpcCallEvm*(
-    args: TransactionArgs, header: Header, vmState: BaseVMState, globalGasCap = 0.GasInt
+    args: TransactionArgs, header: Header, vmState: BaseVMState, globalGasCap: GasInt
 ): Result[CallResult, string] =
-  # TODO: globalGasCap should configurable by user
   let
     tx = ? toTransaction(vmState, args, globalGasCap)
     intrinsic = ? tx.callIntrinsicGas(vmState.hardFork, args.sender)
@@ -202,7 +199,7 @@ proc rpcEstimateGas*(
 
   # Execute the binary search and hone in on an executable gas limit
   while lo + 1 < hi:
-    let mid = (hi + lo) div 2
+    let mid = lo + (hi - lo) div 2
     if executable(mid).isErr:
       lo = mid
     else:

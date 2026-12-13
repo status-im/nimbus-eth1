@@ -79,15 +79,15 @@ proc idleNext(ctx: SnapCtxRef; info: static[string]): SnapState =
 proc resumeNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   ## State transition handler
   if ctx.pool.resetReq:
-    info info & ": Previous is unusable"
-    return SnapIdle
-  if ctx.accUnproc.synced() and 0 < ctx.pool.pivotNum:
+    info info & ": Previous session is unusable"
+    return SnapClear
+  if ctx.accUnproc.synced():
     info info & ": Resuming previous session"
     ctx.allDownloaded(info).isErrOr:
       return SnapStop
     return SnapBalsFetch
   info info & ": No previous session available"
-  SnapIdle
+  SnapClear
 
 proc clearNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   ## State transition handler
@@ -230,19 +230,19 @@ proc updateSnapState*(ctx: SnapCtxRef; info: static[string]): SnapState =
   #
   # State machine
   # ::
-  #               .------------> idle ------------.
+  #                              idle ------------.
+  #                                |              |
+  #                                v              |
+  #               ,------------ resume -----------+
   #               |                |              |
-  #                \               v              |
-  #                 +---------- resume            |
-  #                /               |              |
-  #               |                v              v
-  #               |    .--+--> balsFetch -----> clear
+  #               |                v              |
+  #               |    .--+--> balsFetch ---------+
   #               |    |  |        |              |
   #               |    |  |        v              v
-  #               |    |  |  balsFetchFinish    ready
+  #               |    |  |  balsFetchFinish    clear
   #               |    |  |        |              |
-  #               |    |  |        v              |
-  #               |    |  `-- stateForward        |
+  #               |    |  |        v              v
+  #               |    |  `-- stateForward      ready
   #               |    |           |              |
   #               |    |           v              |
   #               |    |        download <--------'

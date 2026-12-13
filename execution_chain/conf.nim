@@ -501,6 +501,11 @@ type
         defaultValueDesc: $RpcFlag.Eth
         name: "rpc-api" .}: seq[string]
 
+      rpcGasCap* {.
+        desc: "Gas cap for eth_call, eth_estimateGas, eth_createAccessList, trace_call and trace_callMany (0 = no cap)"
+        defaultValue: DEFAULT_RPC_GAS_CAP
+        name: "rpc-gas-cap" .}: GasInt
+
       wsEnabled* {.
         desc: "Enable the Websocket JSON-RPC server"
         defaultValue: false
@@ -583,7 +588,7 @@ type
               # FIXME: The following text needs to be removed in time.
               " Currently, Amsterdam supporting networks are Sepolia, and" &
               " soon Hoodi and Mainnet. Some specialised Devnets may support" &
-              " it, too"
+              " it, too."
         defaultValue: false
         name: "snap-sync" .}: bool
 
@@ -597,9 +602,8 @@ type
 
       snapServerEnabled* {.
         hidden
-        desc: "Always start the snap peer service, even when snap sync is" &
-              " disabled. With snap sync enabled, the snap peer service is" &
-              " also available"
+        desc: "Start the snap peer service. This is of no effect if snap sync" &
+              " is enabled as this will also start the snap service."
         defaultValue: false
         name: "debug-snap-server" .}: bool
 
