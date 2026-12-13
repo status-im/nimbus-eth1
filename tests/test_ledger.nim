@@ -1020,6 +1020,9 @@ suite "Ledger pending EIP-7851 delegations":
         @[0xef'u8, 0x01, 0x01] & @(address"0x00000000000000000000000000000000000000bb".data)
     ledger.setCode(authority, oldIndicator)
 
+  template writePending(ledger: LedgerRef) =
+    for _ in ledger.writePendingDelegations: discard
+
   test "pending indicator is written at the end of the top-level frame, inside the transaction":
     let
       txSp = ledger.beginSavePoint()
@@ -1027,7 +1030,7 @@ suite "Ledger pending EIP-7851 delegations":
     ledger.setPendingDelegation(authority, newIndicator)
     check ledger.getCode(authority) == oldIndicator
     ledger.commit(frameSp)
-    ledger.commitAllPendingDelegations()
+    ledger.writePending()
     check ledger.getCode(authority) == newIndicator
     ledger.commit(txSp)
     check ledger.getCode(authority) == newIndicator
@@ -1038,7 +1041,7 @@ suite "Ledger pending EIP-7851 delegations":
       frameSp = ledger.beginSavePoint()
     ledger.setPendingDelegation(authority, newIndicator)
     ledger.commit(frameSp)
-    ledger.commitAllPendingDelegations()
+    ledger.writePending()
     ledger.rollback(txSp)
     check ledger.getCode(authority) == oldIndicator
 
@@ -1048,7 +1051,7 @@ suite "Ledger pending EIP-7851 delegations":
       frameSp = ledger.beginSavePoint()
     ledger.setPendingDelegation(authority, newIndicator)
     ledger.rollback(frameSp)
-    ledger.commitAllPendingDelegations()
+    ledger.writePending()
     ledger.commit(txSp)
     check ledger.getCode(authority) == oldIndicator
 

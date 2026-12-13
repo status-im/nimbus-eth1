@@ -1440,12 +1440,14 @@ func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] 
 func setPendingDelegation*(ledger: LedgerRef, address: Address, indicator: openArray[byte]) =
   ledger.savePoint.pendingDelegations[address] = @indicator
 
-proc commitAllPendingDelegations*(ledger: LedgerRef) =
+iterator writePendingDelegations*(ledger: LedgerRef): (Address, seq[byte]) =
   ## Write the pending EIP-7851 delegation indicators at the end of a
-  ## top-level frame. The frame's own savepoint is committed by then, so its
-  ## pending indicators sit in the current savepoint (the transaction's), and
-  ## the writes are journaled there: rolling that savepoint back undoes them.
+  ## top-level frame, yielding each one before it is written. The frame's own
+  ## savepoint is committed by then, so its pending indicators sit in the
+  ## current savepoint (the transaction's), and the writes are journaled
+  ## there: rolling that savepoint back undoes them.
   for address, indicator in ledger.savePoint.pendingDelegations:
+    yield (address, indicator)
     ledger.setCode(address, indicator)
   ledger.savePoint.pendingDelegations.clear()
 

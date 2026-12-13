@@ -257,7 +257,7 @@ proc executeFrame(vmState: BaseVMState,
         return
 
     if status == FRAME_STATUS_SUCCESS:
-      ledger.commitAllPendingDelegations()
+      vmState.commitPendingDelegations()
     else:
       ledger.restoreAccessList(accessListSnapshot)
 
@@ -294,7 +294,7 @@ proc executeFrame(vmState: BaseVMState,
   evm.vmState.captureEnd(evm, evm.output, executionGasUsed, evm.errorOpt)
 
   if evm.isSuccess:
-    ledger.commitAllPendingDelegations()
+    vmState.commitPendingDelegations()
     vmState.frameOutcomeSuccess(executionGasUsed, stateGasUsed, evm.logEntries)
     let refundCounter = evm.gasMeter.refundCounter
     evm.dispose()
@@ -324,8 +324,14 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
   for c in PROTOCOL_VERIFIERS:
     ledger.accessList(c)
 
-  let
-    accessGas = ledger.gasAccountCheck(verifier)
+  # The proof frame's own access sets hold only the active precompiles and the
+  # protocol verifiers, whatever else the transaction has warmed.
+  let accessGas: GasInt =
+    if verifier in PROTOCOL_VERIFIERS or isPrecompile(vmState.fork, verifier):
+      WARM_ACCESS
+    else:
+      ledger.accessList(verifier)
+      COLD_ACCOUNT_ACCESS_8038
 
   gasMeter.consumeGas(accessGas, "verifyClaim 1").isOkOr:
     return false

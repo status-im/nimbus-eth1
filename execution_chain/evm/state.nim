@@ -323,6 +323,13 @@ template blockAccessList*(vmState: BaseVMState): Opt[BlockAccessListRef] =
   else:
     Opt.none(BlockAccessListRef)
 
+proc commitPendingDelegations*(vmState: BaseVMState) =
+  ## Write the pending EIP-7851 delegation indicators, recording each write
+  ## in the block access list.
+  for address, indicator in vmState.ledger.writePendingDelegations:
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackCodeChange(address, indicator)
+
 template enableFrame*(vmState: BaseVMState) =
   vmState.frameCtx.snapshot = FrameSnapshotRef()
 

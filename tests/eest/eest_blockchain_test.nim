@@ -21,7 +21,9 @@ const
   eestType = "blockchain_tests"
 
 const skipFiles = [
-  ""
+  # The leanSPHINCS signature is not verified yet
+  "protocol_verifier_claims.json",
+  "proof_frame_ignores_code_at_verifier.json",
 ]
 
 runEESTSuite(

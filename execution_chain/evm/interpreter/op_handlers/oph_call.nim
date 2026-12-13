@@ -298,7 +298,12 @@ proc callOp(cpt: VmCpt): EvmResultVoid =
       # https://github.com/ethereum/execution-specs/pull/2526/changes#diff-28a1b575fd7c3d82832c0826cf58a881101643543d35c123c78ca65202152c23R456
       # And it also make EVM tracer produce two traces of call or weird result.
       # So we check it here before actually charging state gas and keep the tracer produce single trace of call.
-      ? cpt.gasMeter.checkGas(gasCost1, CREATE_ACCOUNT_STATE_GAS)
+      if cpt.vmState.frameEnabled:
+        # A frame transaction draws state gas from the frame's pool only,
+        # which `chargeStateGas` checks.
+        ? cpt.gasMeter.checkGas(gasCost1)
+      else:
+        ? cpt.gasMeter.checkGas(gasCost1, CREATE_ACCOUNT_STATE_GAS)
       ? cpt.chargeStateGas(CREATE_ACCOUNT_STATE_GAS,
         reason = "CALL: State gas new account")
 
