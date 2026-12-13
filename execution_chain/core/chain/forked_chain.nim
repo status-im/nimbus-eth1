@@ -690,6 +690,7 @@ proc init*(
       quarantine:       Quarantine.init(),
       fcuHead:          fcuHead,
       fcuSafe:          fcuSafe,
+      fcuFinalized:     fcuHead,
       baseQueue:        initDeque[BlockRef](),
       importLock:       newAsyncLock(),
       badBlocks:        LruCache[Hash32, (Block, Opt[BlockAccessListRef])].init(100),
