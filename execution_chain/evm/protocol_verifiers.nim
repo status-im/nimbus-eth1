@@ -13,7 +13,8 @@ import
   stew/assign2,
   eth/common/[base, addresses, keys],
   ../constants,
-  ../core/pubkey_recovery
+  ../core/pubkey_recovery,
+  ../crypto/lean_sphincs/[primitives, sphincs]
 
 const
   SECP256K1_VERIFIER_ADDRESS*   = address"0x00000000000000000000000000000000000081a1"
@@ -78,16 +79,7 @@ proc leansphincsVerifier(data: openArray[byte]): bool =
   # strongly unforgeable, so a valid signature cannot be altered without
   # the secret key.
 
-  const
-    # TODO: Import from leanSPHINC
-    LeanSphincsPublicKeySize = 36
-    LeanSphincsSignatureSize = 5646
-    pkEnd = 64 + LeanSphincsPublicKeySize
-
-  func lean_sphincs_verify(pk: openArray[byte],
-                           msg: openArray[byte],
-                           sig: openArray[byte]): bool =
-    true
+  const pkEnd = 64 + LeanSphincsPublicKeySize
 
   if len(data) != pkEnd + LeanSphincsSignatureSize:
     return false
@@ -96,9 +88,9 @@ proc leansphincsVerifier(data: openArray[byte]): bool =
   if Bytes32.copyFrom(data.toOpenArray(0, 31)) != Bytes32(keccak256(pk)):
     return false
 
-  var msg: array[36, byte]
+  var msg: array[LeanSphincsMessageSize, byte]
   assign(msg.toOpenArray(0, 31), data.toOpenArray(32, 63))
-  lean_sphincs_verify(pk, msg, data.toOpenArray(pkEnd, data.len-1))
+  verifyRaw(pk, msg, data.toOpenArray(pkEnd, data.len-1))
 
 const
   secp256k1_pv = Opt.some(ProtocolVerifier(
