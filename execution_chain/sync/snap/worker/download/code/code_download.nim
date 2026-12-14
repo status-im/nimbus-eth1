@@ -63,16 +63,10 @@ proc storeValidatedCodes(
 
     # Store contract code
     if 0 < code.len:
-      # Need to fetch account now for updating latest record
-      var accData = adb.getFlatAcc(cdeItem.accPath, info).valueOr:
-        return err(ECacheError)                     # cannot do much, here
-      adb.putFlatAcc(cdeItem.accPath, accData, info).isOkOr:
-        return err(ECacheError)                     # cannot do much, here
-
       # Save contract code and unlock
-      adb.delCodeLock(cdeItem.accPath,info).isOkOr: # sub-MPT not in-use anymore
-        return err(ECacheError)                     # cannot do much, here
       adb.putFlatCode(cdeItem.accPath,code, info).isOkOr:
+        return err(ECacheError)                     # cannot do much, here
+      adb.delCodeLock(cdeItem.accPath,info).isOkOr: # sub-MPT not in-use anymore
         return err(ECacheError)                     # cannot do much, here
 
     cdeItem.processed = true

@@ -435,7 +435,7 @@ template downloadBals*(
       peer {.inject,used.} = $buddy.peer            # logging only
 
     if not ctx.pool.balsLocked.isNil:               # already downloading?
-      bodyRc = typeof(bodyRc).err(ELockError)
+      bodyRc = typeof(bodyRc).err(EPeerLock)
       break body
 
     ctx.pool.balsLocked = buddy                     # unique access
@@ -477,6 +477,7 @@ template downloadResume*(
 
     # Reset unless there is at least one completed download cycle.
     let maybe = adb.getAccMissingIntv().valueOr:
+      # This is a DB error, so reported as error.
       error info & ": Error accessing missing account ranges", `error`=error
       break body                                    # reset required
     var accState = maybe.valueOr:

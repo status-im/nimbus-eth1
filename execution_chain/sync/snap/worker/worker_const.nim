@@ -39,10 +39,10 @@ type
     # The following symbols are not used in fetch functions (see below
     # the symbol set `EUnusedForFetch`.)
     ENoDataAvailable               ## Out of scope, unsuuported state
-    ELockError                     ## Locked by some other peer
-    EAccountLock                   ## Lock error
-    EStorageLock                   ## Lock error
-    ECodeLock                      ## Lock error
+    EPeerLock                      ## Locked by some other peer
+    EAccountLock                   ## Accounts processing busy
+    EStorageLock                   ## Storage sub-MPT processing busy
+    ECodeLock                      ## Contract code processing busy
     EDirtyData                     ## Some data must be cleaned up. first
     EMergeError                    ## MPT builder error
     EFinalisationError             ## MPT builder error

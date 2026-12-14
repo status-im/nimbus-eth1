@@ -155,11 +155,10 @@ template clr65*(db: CacheDbRef, col: MptAsmCol, key1: Hash32): untyped =
   if key1Item == high(ItemKey):                     # quite unusual
     db.adb.rClear(minKey, @[(col.ord + 1).byte])    # provided for completeness
   else:
-    var limKey: array[65,byte]
+    var limKey: array[33,byte]
     let key2 = (key1Item + 1).to(Hash32)
     limKey[0] = col.ord
     (addr limKey[1]).copyMem(addr (key2.distinctBase)[0], 32)
-    # followd by zeros
 
     db.adb.rClear(minKey, limKey)
 

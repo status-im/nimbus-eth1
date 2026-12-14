@@ -227,15 +227,6 @@ proc saveStoUpdates(
       nPartial.inc
       adb.putStoMissingIntv(w.accPath, w.data, info).isOkOr:
         nErrors.inc                                 # cannot do much, here
-    else:
-      # Save/update complete sub-MPT. There is no updated interval of
-      # missing slots record to save back. The records are omitted. Reset
-      # the corresounding accounts record flag `StoMissingIntv`.
-      var data = adb.getFlatAcc(w.accPath, info).valueOr:
-        nErrors.inc                                 # cannot do much, here
-        continue
-      adb.putFlatAcc(w.accPath, data, info).isOkOr: # save update acc record
-        nErrors.inc                                 # cannot do much, here
 
     adb.delStoLock(w.accPath, info).isOkOr:         # clear sub-MPT lock
       nErrors.inc                                   # cannot do much, here

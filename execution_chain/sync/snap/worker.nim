@@ -269,7 +269,7 @@ template runPeer*(
         bodyRc = peerWaitBalsSnap1Interval
         break body
       buddy.downloadBals(info).isOkOr:
-        if error == ELockError:
+        if error == EPeerLock:
           bodyRc = peerWaitBalsLockedInterval
           break body
 
