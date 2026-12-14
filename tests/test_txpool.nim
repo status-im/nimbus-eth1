@@ -1996,5 +1996,33 @@ suite "TxPool EIP-8141 nonce":
   test "nonce 2^64-1 is invalid":
     check validateTxBasic(env.com, frameTx(high(AccountNonce)), payer, Bogota).isErr
 
+  test "a frame transaction carries a valid sidecar exactly when it has blobs":
+    let
+      blobTx = makeTx(
+        MakeTxParams(chainId: env.com.chainId, key: sender.getAccount(0).key),
+        BlobTx7594(recipient: Opt.some(recipient), gasLimit: 100000.GasInt,
+          gasTip: 1.GasInt, gasFee: 1.GasInt, blobGasFee: 1.u256,
+          blobCount: 1, blobID: 2))
+      sidecar = blobTx.blobsBundle
+    var tx = frameTx(1)
+    tx.versionedHashes = blobTx.tx.versionedHashes
+    var badSidecar = BlobsBundle(
+      wrapperVersion: sidecar.wrapperVersion,
+      blobs: sidecar.blobs,
+      commitments: sidecar.commitments,
+      proofs: sidecar.proofs)
+    badSidecar.proofs[0].data[0] = badSidecar.proofs[0].data[0] xor 1
+
+    xp.checkAddTx(PooledTransaction(tx: tx), txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: tx,
+      blobsBundle: BlobsBundle(wrapperVersion: WrapperVersionEIP4844)),
+      txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: tx, blobsBundle: badSidecar),
+      txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: frameTx(1), blobsBundle: sidecar),
+      txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: tx, blobsBundle: sidecar))
+    xp.removeTx(tx.computeTxHash)
+
   test "the pool rejects a frame transaction whose nonce is already used":
     xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)

@@ -482,12 +482,16 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   ?xp.checkSenderTab(item)
 
   # Last: the KZG checks of a sidecar cost far more than all other checks
-  if ptx.tx.txType == TxEip4844:
+  if ptx.tx.isBlobCarrying:
     ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
       debug "Invalid transaction: Blob transaction wrapper validation failed",
         tx = ptx.tx,
         error = error
       return err(txErrorInvalidBlob)
+  elif ptx.blobsBundle != nil:
+    debug "Invalid transaction: Blob sidecar on a transaction without blobs",
+      tx = ptx.tx
+    return err(txErrorInvalidBlob)
 
   ?xp.insertToSenderTab(item)
   xp.idTab[item.id] = item
