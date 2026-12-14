@@ -32,6 +32,10 @@ func zeroMsg(msg: openArray[byte]): bool =
       return false
   true
 
+func mulCapped*(a, b, cap: UInt256): UInt256 =
+  ## `min(a * b, cap)`, without the product wrapping at 2^256.
+  if b.isZero or a <= cap div b: a * b else: cap
+
 type
   ResolvedClaim* = object
     key*: Bytes32
