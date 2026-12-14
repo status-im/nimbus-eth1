@@ -40,6 +40,7 @@ type
     latestFinalized: FcuHashAndNumber
     fcuHead: FcuHashAndNumber
     fcuSafe: FcuHashAndNumber
+    fcuFinalized: FcuHashAndNumber
 
 # ------------------------------------------------------------------------------
 # RLP serializer functions
@@ -55,6 +56,7 @@ func read(rlp: var Rlp, T: type FcState): T {.raises: [RlpError].} =
   rlp.read(result.latestFinalized)
   rlp.read(result.fcuHead)
   rlp.read(result.fcuSafe)
+  rlp.read(result.fcuFinalized)
 
 # ------------------------------------------------------------------------------
 # Private functions
@@ -150,7 +152,8 @@ proc serialize*(fc: ForkedChainRef, txFrame: CoreDbTxRef): Result[void, CoreDbEr
     pendingFCU: fc.pendingFCU,
     latestFinalized: fc.latestFinalized,
     fcuHead: fc.fcuHead,
-    fcuSafe: fc.fcuSafe)
+    fcuSafe: fc.fcuSafe,
+    fcuFinalized: fc.fcuFinalized)
   for h in fc.heads:
     state.heads.add slots.getOrDefault(h.hash)
 
@@ -258,8 +261,8 @@ proc deserialize*(fc: ForkedChainRef): Result[void, string] =
 
   # A marker outside the tree can be valid, the finalized block may be known
   # before it is imported. Inside the tree it must carry its block's number.
-  for (name, marker) in [("finalized", state.latestFinalized),
-                         ("head", state.fcuHead), ("safe", state.fcuSafe)]:
+  for (name, marker) in [("latestFinalized", state.latestFinalized),
+                         ("head", state.fcuHead), ("safe", state.fcuSafe), ("finalized", state.fcuFinalized)]:
     let b = restored.hashToBlock.getOrDefault(marker.hash)
     if b.isNil.not and b.number != marker.number:
       return err("corrupted FC: " & name & " number mismatch")
@@ -268,6 +271,7 @@ proc deserialize*(fc: ForkedChainRef): Result[void, string] =
   restored.latestFinalized = state.latestFinalized
   restored.fcuHead = state.fcuHead
   restored.fcuSafe = state.fcuSafe
+  restored.fcuFinalized = state.fcuFinalized
 
   ?restored.stubAllTxFrames()
   for b in blocks:
@@ -297,6 +301,7 @@ proc deserialize*(fc: ForkedChainRef): Result[void, string] =
   fc.latestFinalized = restored.latestFinalized
   fc.fcuHead = restored.fcuHead
   fc.fcuSafe = restored.fcuSafe
+  fc.fcuFinalized = restored.fcuFinalized
   loaded = true
 
   info "Loaded block DAG from database", base=fc.base.number,

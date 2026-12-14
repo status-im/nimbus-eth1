@@ -80,6 +80,7 @@ func decodeAccMissingIntvData*(
   try:
     rd.tryEnterList()
     res.number = rd.read(BlockNumber)
+    res.cycle = rd.read(uint)
     res.ranges = ItemKeyRangeSet.fromRlp rd.rawData()
   except RlpError as e:
     return err(info & ": " & $e.name & "(" & e.msg & ")")
@@ -155,10 +156,12 @@ template encodeBal*(
 
 template encodeAccMissingIntvData*(
     number: BlockNumber;
+    cycle: uint;
     rng: ItemKeyRangeSet;
       ): untyped =
-  var wrt = initRlpList 2
+  var wrt = initRlpList 3
   wrt.append number
+  wrt.append cycle
   wrt.appendRawBytes rng.toRlp()
   var res = wrt.finish()
   res

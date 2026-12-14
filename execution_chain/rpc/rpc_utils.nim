@@ -44,13 +44,13 @@ func median(prices: var openArray[GasInt]): GasInt =
 
   prices[middle]
 
-proc invalidParams*(msg: string): ref RpcResponseError =
+func invalidParams*(msg: string): ref RpcResponseError =
   (ref RpcResponseError)(
     code: -32602,
     msg: msg,
   )
 
-proc prunedHistory*(): ref RpcResponseError =
+func prunedHistory*(): ref RpcResponseError =
   (ref RpcResponseError)(
     code: 4444,
     msg: "Pruned history unavailable",
@@ -299,7 +299,8 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
 proc createAccessList*(header: Header,
                        com: CommonRef,
                        chain: ForkedChainRef,
-                       args: TransactionArgs): Result[AccessListResult, string] =
+                       args: TransactionArgs,
+                       gasCap: GasInt): Result[AccessListResult, string] =
 
   template handleError(msg: string) =
     return ok(AccessListResult(
@@ -307,10 +308,6 @@ proc createAccessList*(header: Header,
     ))
 
   var args = args
-
-  # If the gas amount is not set, default to RPC gas cap.
-  if args.gas.isNone:
-    args.gas = Opt.some(Quantity DEFAULT_RPC_GAS_CAP)
 
   let
     txFrame = chain.txFrame(header.computeBlockHash)
@@ -347,7 +344,7 @@ proc createAccessList*(header: Header,
       txFrame = txFrame.txFrameBegin()
       tracer  = AccessListTracer.new(accessList, sender, to, precompiles)
       vmState = BaseVMState.new(parent, header, com, txFrame, tracer)
-      callRes = rpcCallEvm(args, header, vmState, DEFAULT_RPC_GAS_CAP)
+      callRes = rpcCallEvm(args, header, vmState, gasCap)
 
     vmState.dispose()
     txFrame.dispose()
@@ -479,7 +476,7 @@ proc headerFromTag*(chain: ForkedChainRef, blockTag: BlockTag): Result[Header, s
     of "latest", "pending":
       # No pending block is assembled outside of payload building, so resolve
       # "pending" to the head like erigon does instead of rejecting it.
-      ok(chain.latestHeader)
+      ok(chain.headHeader)
     of "finalized":
       ok(chain.finalizedHeader)
     of "safe":
@@ -500,7 +497,7 @@ proc blockFromTag*(chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = fal
     let tag = blockTag.alias.toLowerAscii
     case tag
     of "latest", "pending":
-      chain.latestBlock
+      chain.headBlock
     of "finalized":
       chain.finalizedBlock
     of "safe":

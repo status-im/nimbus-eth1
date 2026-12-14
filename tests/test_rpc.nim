@@ -52,7 +52,6 @@ type
     chainId  : ChainId
 
 const
-  zeroHash = hash32"0x0000000000000000000000000000000000000000000000000000000000000000"
   emptyCodeHash = hash32"0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
   emptyStorageHash = hash32"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421"
   genesisFile = "tests/customgenesis/cancun123.json"
@@ -242,7 +241,7 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       commitments: @[pooled_txs.KzgCommitment(commitment.bytes)],
       proofs: @[pooled_txs.KzgProof(proof.bytes)]))
 
-proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
+proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): TestEnv =
   doAssert(envFork >= MergeFork)
 
   let
@@ -304,7 +303,7 @@ proc setupEnv(envFork: HardFork = MergeFork): TestEnv =
     server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
       echo "Failed to create rpc server: ", error
       quit(QuitFailure)
-    serverApi = newServerAPI(txPool)
+    serverApi = newServerAPI(txPool, gasCap)
     client = setupClient(server.localAddress[0].port)
     rng    = newRng()
     am     = new AccountsManager
@@ -377,6 +376,7 @@ proc generateBlock(env: var TestEnv) =
   env.txHash = tx1.computeRlpHash
   env.contractTxHash = tx3.computeRlpHash
   env.blockHash = blk.header.computeBlockHash
+  chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
 
 func contractsInConfig(c: ConfigObject, contracts: openArray[addresses.Address]): bool =
   for z in contracts:
@@ -1299,9 +1299,9 @@ proc rpcMain*() =
           proofResponse.address == address
           verifyAccountLeafMissing(blockData.stateRoot, proofResponse)
           proofResponse.balance == 0.u256
-          proofResponse.codeHash == zeroHash
+          proofResponse.codeHash == zeroHash32
           proofResponse.nonce == w3Qty(0.uint64)
-          proofResponse.storageHash == zeroHash
+          proofResponse.storageHash == zeroHash32
           storageProof.len() == 0
 
       block:
@@ -1505,6 +1505,38 @@ proc rpcMain*() =
     env.close()
     waitFor fixtureClient.close()
     waitFor fixtureServer.closeWait()
+
+  suite "Remote Procedure Calls - RPC gas cap":
+    const gasCap = 100_000_000.GasInt
+    var env = setupEnv(Prague, gasCap)
+    env.generateBlock()
+    let client = env.client
+
+    test "eth_call gas is capped at the configured RPC gas cap":
+      const capped = (gasCap - 21_000 - 2).u256
+      var ec = TransactionArgs(to: Opt.some(gasLeftAddress))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) == capped
+
+      ec.gas = Opt.some(w3Qty(2 * gasCap))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) == capped
+
+    env.close()
+
+  suite "Remote Procedure Calls - no RPC gas cap":
+    var env = setupEnv(Prague, 0.GasInt)
+    env.generateBlock()
+    let client = env.client
+
+    test "eth_call gas is not capped when the RPC gas cap is 0":
+      var ec = TransactionArgs(to: Opt.some(gasLeftAddress))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) ==
+        (high(uint64) div 2 - 21_000 - 2).u256
+
+      ec.gas = Opt.some(w3Qty(2_000_000_000'u64))
+      check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) ==
+        (2_000_000_000'u64 - 21_000 - 2).u256
+
+    env.close()
 
   suite "Remote Procedure Calls - Cancun":
     var env = setupEnv(Cancun)

@@ -293,7 +293,7 @@ proc configurationMain*() =
     test "debug-parallel not set":
       let config = makeConfig(@[])
       check:
-        config.parallelStateRootComputation == false
+        config.parallelStateRootComputation == true
         config.parallelSenderRecovery == true
         config.optimisticStatePrefetch == false
         config.balStatePrefetch == false

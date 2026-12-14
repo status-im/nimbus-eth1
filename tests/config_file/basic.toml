@@ -55,6 +55,7 @@ debug-sto-leaf-cache-size = 41
 debug-rdb-print-stats = true
 debug-rewrite-datadir-id = true
 debug-eager-state-root =  false
+debug-parallel-state-root = false
 
 stateless-provider = true
 stateless-witness-validation = true
