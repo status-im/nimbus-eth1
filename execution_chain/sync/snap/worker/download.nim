@@ -395,7 +395,7 @@ template downloadResume*(
     # cannot expect to resume state downloading for the same pivot. So the
     # partial state must be removed. Then a BAL forward can be applied to the
     # next usable state.
-    if (accState.cycle and 1u) == 0:
+    if (accState.cycle and 1u) == 0:                # even cycle number
       var timer = TimerDataRef(time: Moment.now())
       debug info & ": Cleaning up partial state download cycle",
         cycle=accState.cycle
@@ -414,6 +414,11 @@ template downloadResume*(
           break body                                  # failed
         accPaths.add w.accPath
         timer.yieldThread()
+      # Add lock paths from a hard crash
+      for w in adb.walkStoLock:
+        accPaths.add w
+      for w in adb.walkCodeLock:
+        accPaths.add w
 
       # Delete all accounts for partial sub-MPTs. They cannot be reliably
       # BAL forwarded as it is not clear whether they were introduced in a
@@ -431,11 +436,16 @@ template downloadResume*(
       adb.putAccMissingIntv(accState, info).isOkOr:
         break body
 
-    # Cannot have lock entries
-    for _ in adb.walkStoLock:
-      break body                                    # failed immediately
-    for _ in adb.walkCodeLock:
-      break body                                    # failed immediately
+    else:                                           # odd cycle number
+      # Cannot have lock entries
+      let
+        nStoLock {.inject.} = adb.nStoLock()
+        nCodeLock {.inject.} = adb.nCodeLock()
+      # Cannot have lock entries outside the last download state
+      if 0 < nStoLock or 0 < nCodeLock:
+        debug info & ": Rejecting session with stray lock records",
+          cycle=accState.cycle, nStoLock, nCodeLock
+        break body
 
     bodyRc = typeof(bodyRc).ok()
     # End `block body`

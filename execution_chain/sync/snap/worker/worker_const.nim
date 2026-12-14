@@ -40,6 +40,9 @@ type
     # the symbol set `EUnusedForFetch`.)
     ENoDataAvailable               ## Out of scope, unsuuported state
     ELockError                     ## Locked by some other peer
+    EAccountLock                   ## Lock error
+    EStorageLock                   ## Lock error
+    ECodeLock                      ## Lock error
     EDirtyData                     ## Some data must be cleaned up. first
     EMergeError                    ## MPT builder error
     EFinalisationError             ## MPT builder error

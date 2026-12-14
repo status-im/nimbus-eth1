@@ -14,7 +14,6 @@ import
   std/[sequtils, typetraits],
   pkg/[chronicles, chronos],
   ../../[helpers, cache_db, worker_desc],
-  ../delete_account,
   ./code_fetch
 
 logScope:
@@ -257,16 +256,22 @@ template codeDownloadCommit*(
   var bodyRc = Result[void,ErrorType].err(EGeneric)
   block body:
     if not ctx.accUnproc.synced():
-      error info & ": Cannot commit unsynced accounts ranges"
+      error info & ": Cannot commit while unsynced accounts ranges"
       bodyRc = typeof(bodyRc).err(ENoDataAvailable)
       break body
     if ctx.accUnproc.borrowed.chunks != 0:          # clean accounts registry?
-      error info & ": Cannot update dirty unprocessed ranges",
-        nBorrowedChunks=ctx.accUnproc.borrowed.chunks
-      bodyRc = typeof(bodyRc).err(ENoDataAvailable)
+      error info & ": Cannot update while processing account ranges",
+        nLockedAccountRanges=ctx.accUnproc.borrowed.chunks
+      bodyRc = typeof(bodyRc).err(EAccountLock)
       break body                                    # failed
 
-    let adb = ctx.pool.cacheDB
+    let
+      adb = ctx.pool.cacheDB
+      nCodeLock {.inject.} = adb.nCodeLock()
+    if 0 < nCodeLock:
+      error info & ": Cannot update while processing contract codes", nCodeLock
+      bodyRc = typeof(bodyRc).err(ECodeLock)
+      break body                                    # failed
 
     # Process missing contract codes.
     var nMissCode {.inject,used.} = 0
@@ -276,20 +281,8 @@ template codeDownloadCommit*(
       nMissCode.inc
       timer.yieldThread()
 
-    # Delete all accounts for contract code storage locks which should
-    # never happen in the first place.
-    let accPaths = adb.walkCodeLock.toSeq()
-    for accPath in accPaths:
-      ctx.deleteAccount(accPath, info).isOkOr:
-        bodyRc = typeof(bodyRc).err(ECacheError)
-        break body
-
-    if 0 < accPaths.len:
-      warn info & ": Cleared locked contract code accounts",
-        nMissCode, nCodeLock=accPaths.len
-    elif 0 < nMissCode:
-      debug info & ": Updated contract code accounts for re-fetch",
-        nMissCode, nCodeLock=accPaths.len
+    if 0 < nMissCode:
+      debug info & ": Updated contract code accounts for re-fetch", nMissCode
 
     bodyRc = typeof(bodyRc).ok()
     # End `block body`
