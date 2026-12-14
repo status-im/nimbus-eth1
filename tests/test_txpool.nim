@@ -649,8 +649,11 @@ suite "TxPool test suite":
 
       xp.checkImportBlock(txPerblock, 0)
 
-    let syncCurrent = lastNumber + numBlocks
+    # headerByNumber can only find the number if the
+    # fcu head is set ahead of the wanted number
+    chain.forkChoice(chain.latestHash, zeroHash32, zeroHash32).expect("ok")
     let
+      syncCurrent = lastNumber + numBlocks
       head = chain.headerByNumber(syncCurrent).expect("block header exists")
       sdb = LedgerRef.init(chain.latestTxFrame)
       expected = u256(txPerblock * numBlocks) * amount

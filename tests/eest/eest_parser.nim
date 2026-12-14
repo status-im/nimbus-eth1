@@ -15,7 +15,9 @@ import
   web3/eth_api_types,
   web3/engine_api_types,
   web3/primitives,
+  json_serialization/std/tables,
   ./chain_config_wrapper,
+  ./eest_reorg_steps,
   ../../execution_api/conversions,
   ../../execution_api/execution_types,
   ../../execution_chain/common/hardforks,
@@ -36,10 +38,10 @@ type
     receiptTrie: Hash32
     bloom: Bytes256
     difficulty: UInt256
-    number: Quantity
+    number*: Quantity
     gasLimit: Quantity
     gasUsed: Quantity
-    timestamp: Quantity
+    timestamp*: Quantity
     extraData: HistoricExtraData
     mixHash: Bytes32
     nonce: Bytes8
@@ -98,7 +100,6 @@ type
     network*: string
     genesisBlockHeader*: GenesisHeader
     pre*: GenesisAlloc
-    # postState*: JsonString # skip post-state, not used
     lastblockhash*: Hash32
     config*: EnvConfig
 
@@ -143,6 +144,35 @@ type
   TransactionFixture* = object
     units*: seq[TransactionUnitDesc]
 
+  ## Engine Reorg Test Types
+  EngineReorgBlock* = object
+    parent*: string
+    payload*: PayloadItem
+
+  RawBranch* = object
+    id*: string
+    steps*: seq[RawStep]
+
+  RawField* = object
+    name*: string
+    data*: JsonString
+
+  RawStep* = object
+    kind*: StepKind
+    fields*: seq[RawField]
+    branches*: seq[RawBranch]
+
+  EngineReorgUnitEnv* = object of UnitEnv
+    blocks*: Table[string, EngineReorgBlock]
+    steps*: seq[RawStep]
+
+  EngineReorgUnitDesc* = object
+    name*: string
+    unit*: EngineReorgUnitEnv
+
+  EngineReorgFixture* = object
+    units*: seq[EngineReorgUnitDesc]
+
 GenesisHeader.useDefaultReaderIn EthJson
 PayloadItem.useDefaultReaderIn EthJson
 EngineUnitEnv.useDefaultReaderIn EthJson
@@ -152,8 +182,10 @@ EnvConfig.useDefaultReaderIn EthJson
 BlobSchedule.useDefaultReaderIn EthJson
 RlpDecoded.useDefaultReaderIn EthJson
 TransactionUnitEnv.useDefaultReaderIn EthJson
+EngineReorgBlock.useDefaultReaderIn EthJson
+EngineReorgUnitEnv.useDefaultReaderIn EthJson
 
-template wrapValueError(body: untyped) =
+template wrapValueError*(body: untyped) =
   try:
     body
   except ValueError as exc:
@@ -260,6 +292,42 @@ proc readValue*(
     parseObject(r, key):
       val.units.add TransactionUnitDesc(name: key, unit: r.readValue(TransactionUnitEnv))
 
+proc readValue*(r: var JsonReader[EthJson], val: var RawStep)
+       {.gcsafe, raises: [IOError, SerializationError].} =
+  var parseKind = false
+  r.parseObject(key):
+    case key
+    of "type":
+      let rawKind = r.parseString()
+      val.kind = StepKind.fromString(rawKind).valueOr:
+        r.raiseUnexpectedValue("Unsupported step kind: " & rawKind)
+      parseKind = true
+    of "branches":
+      r.parseObject(branchId):
+        val.branches.add(
+          RawBranch(
+            id: branchId,
+            steps: r.readValue(seq[RawStep])
+          )
+        )
+    else:
+      let isString = r.tokKind == JsonValueKind.String
+      val.fields.add(
+        RawField(
+          name: key,
+          data: if isString: r.parseString().JsonString else: r.parseAsString(),
+        )
+      )
+  if not parseKind:
+    r.raiseUnexpectedValue("Step have no type")
+
+proc readValue*(
+    r: var JsonReader[EthJson], val: var EngineReorgFixture
+) {.gcsafe, raises: [IOError, SerializationError].} =
+  wrapValueError:
+    parseObject(r, key):
+      val.units.add EngineReorgUnitDesc(name: key, unit: r.readValue(EngineReorgUnitEnv))
+
 func to*(x: Opt[Quantity], _: type Opt[uint64]): Opt[uint64] =
   if x.isSome:
     Opt.some(x.value.uint64)
@@ -314,3 +382,6 @@ proc parseFixture*(fileName: string, _: type BlockchainFixture): BlockchainFixtu
 
 proc parseFixture*(fileName: string, _: type TransactionFixture): TransactionFixture =
   parseAnyFixture(fileName, TransactionFixture)
+
+proc parseFixture*(fileName: string, _: type EngineReorgFixture): EngineReorgFixture =
+  parseAnyFixture(fileName, EngineReorgFixture)
