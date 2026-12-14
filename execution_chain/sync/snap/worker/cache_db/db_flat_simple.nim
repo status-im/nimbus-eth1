@@ -92,16 +92,6 @@ proc putAccMissingIntv*(
     return err()
   ok()
 
-proc updAccMissingIntv*(
-    db: CacheDbRef;
-    number: BlockNumber;
-    info: static[string];
-      ): Opt[void] =
-  db.updAccMissingIntv(number).isOkOr:
-    error info.failedRangeUpd "state root for accounts", number, `error`=error
-    return err()
-  ok()
-
 # -------------
 
 const AccountInfo = "account"
@@ -159,6 +149,17 @@ proc delFlatAcc*(
       ): Opt[void] =
   db.delFlatAcc(accPath).isOkOr:
     error info.failedDeleting AccountInfo, accPath=accPath.toStr, `error`=error
+    return err()
+  ok()
+
+proc clearFlatAcc*(
+    db: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  db.clearFlatAcc(accRange).isOkOr:
+    error info.failedDeleting AccountInfo, accRange=accRange.flStr,
+      `error`=error
     return err()
   ok()
 
@@ -224,6 +225,17 @@ proc delStoMissingIntv*(
     return err()
   ok()
 
+proc clearStoMissingIntv*(
+    db: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  db.clearStoMissingIntv(accRange).isOkOr:
+    error info.failedDeleting StoMissingIntvInfo,
+      accRange=accRange.flStr, `error`=error
+    return err()
+  ok()
+
 # -------------
 
 const StoLockInfo = "locked storage sub-Mpt"
@@ -266,6 +278,17 @@ proc delStoLock*(
       ): Opt[void] =
   db.delStoLock(accPath).isOkOr:
     error info.failedDeleting StoLockInfo, accPath=accPath.toStr,
+      `error`=error
+    return err()
+  ok()
+
+proc clearStoLock*(
+    db: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  db.clearStoLock(accRange).isOkOr:
+    error info.failedDeleting StoLockInfo, accRange=accRange.flStr,
       `error`=error
     return err()
   ok()
@@ -365,6 +388,17 @@ proc clearFlatSlot*(
     return err()
   ok()
 
+proc clearFlatSlot*(
+    db: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  db.clearFlatSlot(accRange).isOkOr:
+    error info.failedClearing FlatSlotInfo & " sub-MPTs",
+      accRange=accRange.flStr, `error`=error
+    return err()
+  ok()
+
 # -------------
 
 const CodeMissingInfo = "missing contract code"
@@ -407,6 +441,17 @@ proc delMissingBlob*(
       ): Opt[void] =
   db.delMissingBlob(accPath).isOkOr:
     error info.failedDeleting CodeMissingInfo, accPath=accPath.toStr,
+      `error`=error
+    return err()
+  ok()
+
+proc clearMissingBlob*(
+    db: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  db.clearMissingBlob(accRange).isOkOr:
+    error info.failedDeleting CodeMissingInfo, accRange=accRange.flStr,
       `error`=error
     return err()
   ok()
@@ -466,6 +511,17 @@ proc delCodeLock*(
     return err()
   ok()
 
+proc clearCodeLock*(
+    db: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  db.clearCodeLock(accRange).isOkOr:
+    error info.failedDeleting CodeLockInfo, accRange=accRange.flStr,
+      `error`=error
+    return err()
+  ok()
+
 proc nCodeLock*(
     db: CacheDbRef;
     info: static[string];
@@ -520,6 +576,17 @@ proc delFlatCode*(
       ): Opt[void] =
   db.delFlatCode(accPath).isOkOr:
     error info.failedDeleting FlatCodeInfo, accPath=accPath.toStr,
+      `error`=error
+    return err()
+  ok()
+
+proc clearFlatCode*(
+    db: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  db.clearFlatCode(accRange).isOkOr:
+    error info.failedDeleting FlatCodeInfo, accRange=accRange.flStr,
       `error`=error
     return err()
   ok()

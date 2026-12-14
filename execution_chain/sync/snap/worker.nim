@@ -157,6 +157,7 @@ template runDaemon*(ctx: SnapCtxRef; info: static[string]): Duration =
 
     of SnapBalsFetch:
       discard ctx.headerDownloadTrigger(info)       # see `SnapDownload`
+      ctx.accUnproc.clear()                         # in case of `SnapResume`
       bodyRc = daemonWaitBalsFetchInterval          # parallel peer action
 
     of SnapBalsFetchFinish:                         # wait for sync

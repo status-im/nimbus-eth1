@@ -106,7 +106,6 @@ type
   AccountBatch* = object
     ## Unresolved accounts register, download batch.
     accUnproc*: UnprocItemKeys       ## Account download sync
-    accRefresh*: HashSet[Address]    ## Refresh addresses (after BAL forward)
 
   SnapPeerData* = object
     ## Local descriptor data extension
@@ -166,10 +165,6 @@ func hdrCache*(ctx: SnapCtxRef): HeaderChainRef =
 template accUnproc*(ctx: SnapCtxRef): untyped =
   ## Getter
   ctx.pool.accBatch.accUnproc
-
-template accRefresh*(ctx: SnapCtxRef): untyped =
-  ## Getter
-  ctx.pool.accBatch.accRefresh
 
 func beaconInitTarget*(ctx: SnapCtxRef): bool =
   ## Getter

@@ -41,7 +41,6 @@ proc resetServices*(ctx: SnapCtxRef; info: static[string]): Opt[void] =
   ##
   # Initialise account range accounting
   ctx.accUnproc.init ItemKeyRangeMax
-  ctx.accRefresh.clear()
 
   # Set up metrics
   ctx.accountDownloadMetricsReset()
@@ -97,7 +96,6 @@ proc destroyServices*(ctx: SnapCtxRef) =
     ctx.pool.cacheDB.close()
     ctx.pool.cacheDB = CacheDbRef(nil)
 
-  ctx.accRefresh.clear()
   ctx.accUnproc.clear()
 
   # Reset metrics
