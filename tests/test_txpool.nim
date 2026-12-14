@@ -1958,7 +1958,10 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
 
 suite "TxPool EIP-8141 nonce":
-  const payer = address"0x0000000000000000000000000000000000008142"
+  const
+    payer = address"0x0000000000000000000000000000000000008142"
+    # PUSH1 3 PUSH1 0 PUSH1 0 APPROVE: approves payment and execution
+    approveCode = @[0x60'u8, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa]
   let
     params = initParams()
     sender = TxSender.new(params, 30)
@@ -1968,7 +1971,12 @@ suite "TxPool EIP-8141 nonce":
   params.genesis.alloc[payer] = GenesisAccount(
     balance: 1000000000000000000.u256, # 1 ether
     nonce: 1,
+    code: approveCode,
   )
+  params.genesis.alloc[VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS] =
+    GenesisAccount(code: @[0x00'u8])
+  params.genesis.alloc[BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS] =
+    GenesisAccount(code: @[0x00'u8])
   let
     env = initEnv(sender, params)
     xp = env.xp
@@ -1998,3 +2006,16 @@ suite "TxPool EIP-8141 nonce":
 
   test "the pool rejects a frame transaction whose nonce is already used":
     xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)
+
+  test "a priority fee whose total exceeds 2^256 is capped by the fee budget":
+    var tx = frameTx(1)
+    tx.maxFeePerGas = 1_000_000.gwei.u256
+    tx.maxPriorityFeePerGas = 1.u256 shl 255
+    let balance = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
+
+    xp.checkAddTx(tx)
+    let bundle = xp.checkAssembleBlock(1)
+    xp.checkImportBlock(bundle, 0)
+
+    check LedgerRef.init(env.chain.latestTxFrame).getBalance(payer) ==
+      balance - tx.maxFeePerGas

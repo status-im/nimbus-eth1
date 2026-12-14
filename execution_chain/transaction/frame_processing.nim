@@ -610,7 +610,7 @@ func calculateFrameTransactionFees(vmState: BaseVMState,
 
   let
     budgetLeft = tx.maxFeePerGas - requiredMaxFee
-    maxPriorityFee = min(tx.maxPriorityFeePerGas * maxGas, budgetLeft)
+    maxPriorityFee = mulCapped(tx.maxPriorityFeePerGas, maxGas, budgetLeft)
 
   vmState.frameCtx.maxCost = requiredMaxFee + maxPriorityFee
   ok(baseFeePerGas + maxPriorityFee div maxGas)

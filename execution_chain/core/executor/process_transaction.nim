@@ -23,6 +23,7 @@ import
   ../../evm/types,
   ../../constants,
   ../eip4844,
+  ../eip8141,
   ../eip7691,
   ../validate
 
@@ -51,8 +52,8 @@ proc disburseFrameGasFees(vmState: BaseVMState, tx: Transaction, gasUsed: UInt25
   let
     blobGasFee = vmState.blobGasFee()
     baseFeePaid = gasUsed * vmState.blockCtx.baseFeePerGas.u256 + blobGasFee
-    priorityFeePaid = min(tx.maxPriorityFeePerGas * gasUsed,
-                        vmState.frameCtx.maxCost - baseFeePaid)
+    priorityFeePaid = mulCapped(tx.maxPriorityFeePerGas, gasUsed,
+                                vmState.frameCtx.maxCost - baseFeePaid)
     payerRefund = vmState.getMaxCost() - baseFeePaid - priorityFeePaid
 
   if vmState.balTrackerEnabled:
