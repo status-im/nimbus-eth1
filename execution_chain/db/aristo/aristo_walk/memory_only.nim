@@ -40,7 +40,7 @@ iterator walkVtxBe*[T: MemBackendRef](
 iterator walkKeyBe*[T: MemBackendRef](
    _: type T;
    db: AristoDbRef;
-     ): tuple[rvid: RootedVertexID, key: HashKey] =
+     ): tuple[rvid: RootedVertexID, key: NodeKey] =
   ## Similar to `walkVtxBe()` but for keys.
   for (rvid,key) in walkKeyBeImpl[T](db):
     yield (rvid,key)

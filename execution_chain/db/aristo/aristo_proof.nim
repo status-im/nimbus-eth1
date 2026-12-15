@@ -234,8 +234,9 @@ template rlpNodeToBytes(node: Rlp): seq[byte] =
   else:
     node.toBytes()
 
-template verifyAgainstKey(node: openArray[byte], topKey: HashKey, start: bool): auto =
-  let digest = node.digestTo(HashKey)
+template verifyAgainstKey(node: openArray[byte], topKey: NodeKey, start: bool): auto =
+  let digest = node.digestTo(NodeKey).valueOr:
+    return err(PartTrkGarbledNode)
   if start:
     if topKey.to(Hash32) != digest.to(Hash32):
       return err(PartTrkFollowUpKeyMismatch)
@@ -243,7 +244,7 @@ template verifyAgainstKey(node: openArray[byte], topKey: HashKey, start: bool): 
     if topKey != digest:
       return err(PartTrkFollowUpKeyMismatch)
 
-template verifyRlp(node: openArray[byte]): (HashKey, NibblesBuf) =
+template verifyRlp(node: openArray[byte]): (NodeKey, NibblesBuf) =
   var
     rlpNode = rlpFromBytes(node)
     nChewOff = 0
@@ -271,7 +272,7 @@ template verifyRlp(node: openArray[byte]): (HashKey, NibblesBuf) =
   else:
     return err(PartTrkGarbledNode)
 
-  let nextKey = HashKey.fromBytes(link).valueOr:
+  let nextKey = NodeKey.fromBytes(link).valueOr:
     return err(PartTrkGarbledNode)
 
   (nextKey, path.slice(nChewOff))
@@ -279,7 +280,7 @@ template verifyRlp(node: openArray[byte]): (HashKey, NibblesBuf) =
 proc trackRlpNodes(
     chain: openArray[seq[byte]];
     nextIndex: int;
-    topKey: HashKey;
+    topKey: NodeKey;
     path: NibblesBuf;
     start = false;
      ): Result[seq[byte], AristoError]
@@ -301,7 +302,7 @@ proc trackRlpNodes(
 proc trackRlpNodes(
     nodes: Table[Hash32, seq[byte]];
     visitedNodes: var HashSet[Hash32];
-    topKey: HashKey;
+    topKey: NodeKey;
     path: NibblesBuf;
     start = false;
      ): Result[seq[byte], AristoError]
@@ -348,7 +349,7 @@ proc verifyProof*(
 
   handleTrackRlpNodesResult():
     let nibbles = path.to(NibblesBuf)
-    trackRlpNodes(chain, 0, root.to(HashKey), nibbles, start = true)
+    trackRlpNodes(chain, 0, root.to(NodeKey), nibbles, start = true)
 
 proc verifyProof*(
     nodes: Table[Hash32, seq[byte]];
@@ -361,7 +362,7 @@ proc verifyProof*(
 
   handleTrackRlpNodesResult():
     let nibbles = path.to(NibblesBuf)
-    trackRlpNodes(nodes, visitedNodes, root.to(HashKey), nibbles, start = true)
+    trackRlpNodes(nodes, visitedNodes, root.to(NodeKey), nibbles, start = true)
 
 proc verifyProof*(
     nodes: Table[Hash32, seq[byte]];
@@ -390,8 +391,7 @@ proc convertLeaf(
         stoID = (acc.storageRoot != EMPTY_ROOT_HASH, default(VertexID))
         n = NodeRef(vtx: AccLeafRef.init(segm, aristoAcc, stoID))
 
-      n.key[0] = HashKey.fromBytes(acc.storageRoot.data).valueOr:
-        return err(PartTrkLinkExpected)
+      n.key[0] = acc.storageRoot.to(NodeKey)
       n
 
   ok(node)
@@ -405,19 +405,23 @@ func hexPrefixLen(hexPrefix: openArray[byte]): int =
   else:
     2 * (hexPrefix.len - 1) + int((hexPrefix[0] and 0x10) != 0)
 
-func childRef(elem: Rlp): Result[HashKey, AristoError] {.raises: [RlpError].} =
+func childRef(elem: Rlp): Result[NodeKey, AristoError] {.raises: [RlpError].} =
   ## A child reference: empty, a 32-byte hash, or an embedded node.
   if elem.isList:
     if elem.rawData.len >= 32:
       return err(PartTrkGarbledNode)
   elif elem.blobLen notin [0, 32]:
     return err(PartTrkLinkExpected)
-  HashKey.fromRlpItem(elem).mapErr(proc(_: void): AristoError = PartTrkLinkExpected)
+
+  NodeKey.fromRlpBytes(elem.rawData()).mapErr(
+    proc(_: void): AristoError =
+      PartTrkLinkExpected
+  )
 
 proc convertSubtrie(
-    key: HashKey,
+    key: NodeKey,
     src: Table[Hash32, seq[byte]],
-    dst: var Table[HashKey, NodeRef],
+    dst: var Table[NodeKey, NodeRef],
     depth: int,
     isStorage: static bool): Result[void, AristoError] {.gcsafe, raises: [RlpError]} =
   ## `depth`: number of key nibbles consumed above this node.
@@ -488,14 +492,14 @@ proc convertSubtrie(
           # Child absent from witness (proof boundary): represent as a
           # BoundaryNode carrying the child hash as childKey.
           NodeRef(
-            key: default(array[16, HashKey]),
+            key: default(array[16, NodeKey]),
             vtx: BoundaryNodeRef.init(segm, k))
 
     of 17: # Branch node
       if depth >= keyNibbles:
         return err(PartTrkPathLength)
       var
-        key: array[16, HashKey]
+        key: array[16, NodeKey]
         i = 0
       let branch = BranchRef.init(default(VertexID), 0)
       for elem in rlpNode:
@@ -524,8 +528,8 @@ proc convertSubtrie(
 
 proc putSubtrie(
     db: AristoTxRef,
-    key: HashKey,
-    nodes: Table[HashKey, NodeRef],
+    key: NodeKey,
+    nodes: Table[NodeKey, NodeRef],
     rvid: RootedVertexID = (STATE_ROOT_VID, STATE_ROOT_VID)): Result[void, AristoError] =
   if key notin nodes:
     return err(PartTrkFollowUpKeyMismatch)
@@ -593,12 +597,10 @@ proc putSubtrie*(
   if stateRoot == emptyRoot:
     # Short path for empty pre-state: fetchStateRoot returns emptyRoot when
     # GetVtxNotFound, so nothing needed to store here.
-    # And HashKey.fromBytes(emptyRoot.data) would create an invalid 32-byte key
-    # as isValid has a emptyRoot check
+    # And emptyRoot.to(NodeKey) would yield a void key which isValid rejects
     return ok()
 
-  let key = HashKey.fromBytes(stateRoot.data).valueOr:
-    return err(PartTrkLinkExpected)
+  let key = stateRoot.to(NodeKey)
 
   if nodes.len() == 0:
     # Valid case: no state was accessed (e.g. a block with no transactions).
@@ -608,7 +610,7 @@ proc putSubtrie*(
     return ok()
 
   try:
-    var convertedNodes: Table[HashKey, NodeRef]
+    var convertedNodes: Table[NodeKey, NodeRef]
     ?convertSubtrie(key, nodes, convertedNodes, 0, isStorage = false)
     ?db.putSubtrie(key, convertedNodes)
   except RlpError:

@@ -11,12 +11,12 @@
 ## Aristo DB -- a Patricia Trie with labeled edges
 ## ===============================================
 ##
-## These data structures allow to overlay the *Patricia Trie* with *Merkel
+## These data structures allow to overlay the *Patricia Trie* with *Merkle
 ## Trie* hashes. See the `README.md` in the `aristo` folder for documentation.
 ##
 ## Some semantic explanations;
 ##
-## * HashKey, NodeRef etc. refer to the standard/legacy `Merkle Patricia Tree`
+## * NodeKey, NodeRef etc. refer to the standard `Merkle Patricia Tree`
 ## * VertexID, VertexRef, etc. refer to the `Aristo Trie`
 ##
 {.push raises: [].}
@@ -66,7 +66,7 @@ type
     parent*: AristoTxRef                    ## Previous transaction
 
     sTab*: Table[RootedVertexID, VertexRef] ## Structural vertex table
-    kMap*: Table[RootedVertexID, HashKey]   ## Merkle hash key mapping
+    kMap*: Table[RootedVertexID, NodeKey]   ## Merkle hash key mapping
     vTop*: VertexID                         ## Last used vertex ID
 
     accLeaves*: Table[Hash32, AccLeafRef]   ## Account path -> VertexRef
@@ -109,7 +109,7 @@ type
     sto*: Table[Hash32, (StoLeafRef, int)]
     level*: Opt[int] # when this snapshot was taken
 
-  VtxSnapshot* = (VertexRef, HashKey, int)
+  VtxSnapshot* = (VertexRef, NodeKey, int)
     ## Unlike sTab/kMap, snapshot contains both vertex and key since at the time
     ## of writing, it's primarily used in contexts where both are present
 
@@ -206,8 +206,8 @@ func getOrVoid*[W](tab: Table[W,VertexRef]; w: W): VertexRef =
 func getOrVoid*[W](tab: Table[W,NodeRef]; w: W): NodeRef =
   tab.getOrDefault(w, NodeRef(nil))
 
-func getOrVoid*[W](tab: Table[W,HashKey]; w: W): HashKey =
-  tab.getOrDefault(w, VOID_HASH_KEY)
+func getOrVoid*[W](tab: Table[W,NodeKey]; w: W): NodeKey =
+  tab.getOrDefault(w, VOID_NODE_KEY)
 
 func getOrVoid*[W](tab: Table[W,RootedVertexID]; w: W): RootedVertexID =
   tab.getOrDefault(w, default(RootedVertexID))
@@ -227,7 +227,7 @@ func isValid*(tx: AristoTxRef): bool =
 func isValid*(root: Hash32): bool =
   root != emptyRoot
 
-func isValid*(key: HashKey): bool =
+func isValid*(key: NodeKey): bool =
   assert key.len != 32 or key.to(Hash32).isValid
   0 < key.len
 

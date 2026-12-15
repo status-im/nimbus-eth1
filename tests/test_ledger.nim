@@ -984,7 +984,7 @@ proc runLedgerBasicOperationsTests() =
 
   test "Verify stateRoot and storageRoot for large storage trie":
     # We use a small slot value and a large number of iterations so that
-    # the test also covers the scenario when the HashKey type contains
+    # the test also covers the scenario when the NodeKey type contains
     # an embedded trie node (when the data length is less than 32 bytes) which,
     # when rlp encoded impacts the stateRoot and storageRoot calculation.
     const

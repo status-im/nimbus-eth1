@@ -18,8 +18,8 @@ import
 
 export
   EmptyBlob,
-  VOiD_HASH_KEY,
-  desc_identifiers, # `HashKey` and friends
+  VOID_NODE_KEY,
+  desc_identifiers, # `NodeKey` and friends
   extra_types,
   snap_types
 
@@ -35,7 +35,7 @@ type
   NodeBaseRef* {.acyclic.} = ref object of RootRef
     ## Base node object for building a temporary, partial hexary MPT.
     kind*: NodeType                                 ## sub-type (see below)
-    selfKey*: HashKey                               ## owned node key
+    selfKey*: NodeKey                               ## owned node key
 
   BranchNodeRef* {.acyclic.} = ref object of NodeBaseRef
     ## Branch and/or extension node.
@@ -66,7 +66,7 @@ type
     ##
     xtPfx*: NibblesBuf                              ## portion of path segment
     xtData*: seq[byte]                              ## rlp encoded extension
-    brKey*: HashKey                                 ## if `xtPfx` is non-empty
+    brKey*: NodeKey                                 ## if `xtPfx` is non-empty
     brLinks*: array[16,NodeBaseRef]                 ## down links
     brData*: seq[byte]                              ## rlp encoded branch node
 
@@ -83,8 +83,8 @@ type
 
   NodeTrieRef* = ref object of RootRef
     root*: NodeBaseRef                              ## start of in-memory MPT
-    stops*: Table[HashKey,StopNodeRef]              ## sub-MPT to complete
-    dangling*: seq[(HashKey,StopNodeRef)]           ## dangling link keys
+    stops*: Table[NodeKey,StopNodeRef]              ## sub-MPT to complete
+    dangling*: seq[(NodeKey,StopNodeRef)]           ## dangling link keys
     leafs*: seq[(Hash32,LeafNodeRef)]               ## leaf pairs `(path,node)`
     atRightEnd*: bool                               ## no more right leafs
 
@@ -116,32 +116,38 @@ type
 # Public helpers
 # ------------------------------------------------------------------------------
 
-template to*(h: StateRoot|StoreRoot|BlockHash; _: type HashKey): HashKey =
-  ## Variant of `desc_identifiers.to()`
-  h.Hash32.to(HashKey)
+func append*(w: var RlpWriter, key: NodeKey) =
+  ## Append a node key as an MPT node link: a hash key becomes its 33 byte
+  ## RLP blob encoding, a short key its inline RLP encoding, and the void
+  ## key an empty blob.
+  w.appendRawBytes key.rlpData
 
-func digestToOrPlain*(node: ProofNode, _: type HashKey, root: HashKey): Opt[HashKey] =
+template to*(h: StateRoot|StoreRoot|BlockHash; _: type NodeKey): NodeKey =
+  ## Variant of `desc_identifiers.to()`
+  h.Hash32.to(NodeKey)
+
+func digestToOrPlain*(node: ProofNode, _: type NodeKey, root: NodeKey): Opt[NodeKey] =
   ## Variant of `desc_identifiers.digestTo()`
   ## It returns `err()` for a `node` shorter than 32 bytes that does not start
   ## with an RLP list header for its length.
-  let key32 = HashKey.fromBytes(node.distinctBase.keccak256.data).value
+  let key32 = node.distinctBase.keccak256.to(NodeKey)
   if 32 <= node.distinctBase.len or key32 == root:
     return ok(key32)
-  HashKey.fromBytes(node.distinctBase)
+  NodeKey.fromBytes(node.distinctBase)
 
-func digestToOrPlain*(node: openArray[byte], _: type HashKey, root: HashKey): HashKey =
+func digestToOrPlain*(node: openArray[byte], _: type NodeKey, root: NodeKey): NodeKey =
   ## Variant of `desc_identifiers.digestTo()`
-  let key32 = HashKey.fromBytes(node.keccak256.data).value
+  let key32 = node.keccak256.to(NodeKey)
   if 32 <= node.len or key32 == root:
     return key32
-  HashKey.fromBytes(node).value
+  NodeKey.fromBytes(node).value
 
-func digestToOrPlain*(node: openArray[byte], _: type HashKey): HashKey =
+func digestToOrPlain*(node: openArray[byte], _: type NodeKey): NodeKey =
   ## Variant of `desc_identifiers.digestTo()`
-  let key32 = HashKey.fromBytes(node.keccak256.data).value
   if 32 <= node.len:
+    let key32 = node.keccak256.to(NodeKey)
     return key32
-  HashKey.fromBytes(node).value
+  NodeKey.fromBytes(node).value
 
 # ------------------------------------------------------------------------------
 # End
