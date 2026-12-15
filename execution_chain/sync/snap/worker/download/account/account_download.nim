@@ -46,11 +46,12 @@ proc accountDownloadCommit*(
   ##
   # Update missing accounts list
   if not ctx.accUnproc.synced():
-    error info & ": Cannot commit unsynced accounts ranges"
+    error info & ": Cannot commit while unsynced accounts ranges"
     return err(ENoDataAvailable)
   if ctx.accUnproc.borrowed.chunks != 0:
-    error info & ": Cannot commit dirty unprocessed ranges"
-    return err(EDirtyData)
+    error info & ": Cannot update while processing account ranges",
+      nLockedAccountRanges=ctx.accUnproc.borrowed.chunks
+    return err(EAccountLock)
 
   let adb = ctx.pool.cacheDB
   var accState = adb.getAccMissingIntv(info).valueOr:
@@ -60,7 +61,7 @@ proc accountDownloadCommit*(
   # be written back to the cache DB. The `ctx.accUnproc` object will not be
   # changed.
   accState.ranges = ctx.accUnproc.unprocessed
-  accState.cycle.inc
+  accState.cycle.inc                                # this seals the commit
   adb.putAccMissingIntv(accState, info).isOkOr:
     return err(ECacheError)
 

@@ -93,6 +93,59 @@ proc downloadReady(
 # Private function
 # ------------------------------------------------------------------------------
 
+template flushRecentState(
+    ctx: SnapCtxRef;
+    accState: CacheAccMissingIntvData;
+    info: static[string];
+      ): auto =
+  ## Async template
+  ##
+  ## Use the stored value of `AccMissingIntv` state record for purging
+  ## the current state, so that the data recors match the state record.
+  ##
+  var bodyRc = Opt[void].err()
+  block body:
+    let adb = ctx.pool.cacheDB
+
+    var timer = TimerDataRef(time: Moment.now())
+    debug info & ": Cleaning up partial state download cycle",
+      cycle=accState.cycle
+    # Loop over to be missing accounts intervals.
+    for iv in accState.ranges.increasing:
+      adb.clearAccounts(iv, info).isOkOr:
+        break body
+      timer.yieldThread()
+
+    # Collect paths for partial storage sub-MPTs
+    var accPaths: seq[Hash32]
+    for w in adb.walkStoMissingIntv:
+      if 0 < w.error.len:
+        error info & ": Error walking missing storage list",
+          cycle=accState.cycle, `error`=w.error
+        break body                                  # failed
+      accPaths.add w.accPath
+      timer.yieldThread()
+
+    # Add lock paths from a hard crash
+    for w in adb.walkStoLock:
+      accPaths.add w
+    for w in adb.walkCodeLock:
+      accPaths.add w
+
+    # Delete all accounts for partial sub-MPTs. They cannot be reliably
+    # BAL forwarded as it is not clear whether they were introduced in a
+    # previous cycle, in which case they could stay.
+    for accPath in accPaths:
+      discard accState.ranges.merge(accPath.to(ItemKey))
+      adb.delAccount(accPath, info).isOkOr:
+        break body
+      timer.yieldThread()
+
+    bodyRc = typeof(bodyRc).ok()
+    # End `block body`
+
+  bodyRc
+
 proc getFirstPivotFromFinNumber(
     ctx: SnapCtxRef;
     info: static[string];
@@ -222,6 +275,43 @@ template downloadCommit*(
       break body
 
     chronicles.info info & ": Ready for forwarding pivot state"
+    # End `block body`
+
+  bodyRc
+
+template downloadRollback*(
+    ctx: SnapCtxRef;
+    info: static[string];
+      ): auto =
+  ## Async template
+  ##
+  ## Clear current state
+  ##
+  var bodyRc = Opt[void].err()
+  block body:
+    if not ctx.accUnproc.synced():
+      error info & ": Cannot rollback when accounts are unsynced"
+      break body
+    let adb = ctx.pool.cacheDB
+    var accState = adb.getAccMissingIntv(info).valueOr:
+      break body
+
+    # Rollback state
+    ctx.flushRecentState(accState, info).isOkOr:
+      break body
+
+    # Discard accounted ranges from the descriptor and set it back to the
+    # cached reference state. The cached `cycle` number stays the same.
+    # This can be used for discerning `commit` (odd cycle) from
+    # `rollback` (even cycle.)
+    ctx.accUnproc.clear()                           # reset account accounting
+    ctx.accUnproc.unprocessed = accState.ranges     # copy persistent reference
+    ctx.accUnproc.synced = true
+    accState.ranges = ItemKeyRangeSet(nil)          # no more needed (see GC)
+
+    warn info & ": Rolled back downloaded state"
+
+    bodyRc = typeof(bodyRc).ok()
     # End `block body`
 
   bodyRc
@@ -396,38 +486,8 @@ template downloadResume*(
     # partial state must be removed. Then a BAL forward can be applied to the
     # next usable state.
     if (accState.cycle and 1u) == 0:                # even cycle number
-      var timer = TimerDataRef(time: Moment.now())
-      debug info & ": Cleaning up partial state download cycle",
-        cycle=accState.cycle
-      # Loop over to be missig accounts intervals.
-      for iv in accState.ranges.increasing:
-        adb.clearAccounts(iv, info).isOkOr:
-          break body
-        timer.yieldThread()
-
-      # Collect paths for partial storage sub-MPTs
-      var accPaths: seq[Hash32]
-      for w in adb.walkStoMissingIntv:
-        if 0 < w.error.len:
-          error info & ": Error walking missing storage list",
-            cycle=accState.cycle, `error`=w.error
-          break body                                  # failed
-        accPaths.add w.accPath
-        timer.yieldThread()
-      # Add lock paths from a hard crash
-      for w in adb.walkStoLock:
-        accPaths.add w
-      for w in adb.walkCodeLock:
-        accPaths.add w
-
-      # Delete all accounts for partial sub-MPTs. They cannot be reliably
-      # BAL forwarded as it is not clear whether they were introduced in a
-      # previous cycle, in which case they could stay.
-      for accPath in accPaths:
-        discard accState.ranges.merge(accPath.to(ItemKey))
-        adb.delAccount(accPath, info).isOkOr:
-          break body
-        timer.yieldThread()
+      ctx.flushRecentState(accState, info).isOkOr:
+        break body
 
       # Save changes. The cycle number is incremented to become odd. So it
       # this indicates to have commited an empty state download, followed by

@@ -151,9 +151,11 @@ template runDaemon*(ctx: SnapCtxRef; info: static[string]): Duration =
     of SnapDownloadCommit:
       discard ctx.headerDownloadTrigger(info)       # see `SnapDownload`
 
-      ctx.downloadCommit(info).isOkOr:              # write back ranges to DB
-        # FIXME: any useful error handling here?
-        error info & ": Error storing progress", `error`=error
+      ctx.downloadCommit(info).isErrOr:             # write back ranges to DB
+        break body                                  # ok, forward to next state
+
+      ctx.downloadRollback(info).isOkOr:            # recover this state
+        ctx.pool.resetReq = true                    # restart from scratch
 
     of SnapBalsFetch:
       discard ctx.headerDownloadTrigger(info)       # see `SnapDownload`
