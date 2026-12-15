@@ -92,7 +92,6 @@ download_and_extract() {
 
   # Remove unused tests
   rm -rf "${dest_dir}/blockchain_tests_engine_x"
-  rm -rf "${dest_dir}/blockchain_tests_sync"
 
   rm -f "${archive}"
 
