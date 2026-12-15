@@ -285,13 +285,9 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
   nec_txgossip_txs_per_message.observe(
     packet.transactions.len.int64, labelValues = ["transactions"])
 
-  # Delays this peer's next message when it sends faster than its rate. Also
-  # while syncing: the message was read and decoded either way.
+  # Delays this peer's next message when it sends faster than its rate.
   awaitBucket(wire.peerQuota(peer.id).txs, packet.transactions.len,
     "peer transactions")
-
-  if wire.syncerRunning:
-    return
 
   if packet.transactions.len == 0:
     return
@@ -658,13 +654,9 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
                               peer: Peer) {.async: (raises: [CancelledError]).} =
   nec_txgossip_hashes_per_announcement.observe(packet.txHashes.len.int64)
 
-  # Delays this peer's next message when it sends faster than its rate. Also
-  # while syncing: the message was read and decoded either way.
+  # Delays this peer's next message when it sends faster than its rate.
   awaitBucket(wire.peerQuota(peer.id).hashes, packet.txHashes.len,
     "peer announcements")
-
-  if wire.syncerRunning:
-    return
 
   if packet.txHashes.len == 0:
     return

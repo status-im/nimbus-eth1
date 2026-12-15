@@ -153,6 +153,8 @@ proc transactionsThunk[PROTO](peer: Peer; data: Rlp) {.
   data.checkTransactions().isOkOr:
     await peer.disconnectInvalid("Transactions", error)
     return
+  if peer.networkState(PROTO).syncerRunning:
+    return # dropped undecoded
   PROTO.rlpxWithPacketHandler(TransactionsPacket, peer, data, [transactions]):
     await transactionsUserHandler[PROTO](peer, packet)
 
@@ -244,6 +246,8 @@ proc newPooledTransactionHashesThunk[PROTO](peer: Peer; data: Rlp) {.
   data.checkTxHashes().isOkOr:
     await peer.disconnectInvalid("NewPooledTransactionHashes", error)
     return
+  if peer.networkState(PROTO).syncerRunning:
+    return # dropped undecoded
   PROTO.rlpxWithPacketHandler(NewPooledTransactionHashesPacket,
                               peer, data, [txTypes, txSizes, txHashes]):
     let wire = peer.networkState(PROTO)
