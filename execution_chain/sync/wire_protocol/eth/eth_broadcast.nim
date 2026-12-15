@@ -144,7 +144,7 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
 
   wire.reqisterAction("TxPool consume incoming transactions"):
     for tx in packet.transactions:
-      if tx.txType == TxEip4844:
+      if tx.isBlobCarrying:
         # Disallow blob transaction broadcast
         debug "Protocol Breach: Peer broadcast blob transaction",
           remote=peer.remote, clientId=peer.clientId
@@ -375,7 +375,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
         await wire.refetchFromAlternate(peer.id, packet)
         return
 
-      if tx.tx.txType == TxEip4844 and tx.blobsBundle.isNil:
+      if tx.tx.isBlobCarrying and tx.blobsBundle.isNil:
         debug "Protocol Breach: Received sidecar-less blob transaction",
           remote=peer.remote, clientId=peer.clientId
         await peer.disconnect(BreachOfProtocol, notifyRemote = true)
@@ -550,7 +550,7 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
       # Blob transactions are never sent in full (0x02), announce-only.
       # Cap the full-tx message size; overflow degrades to announcement.
       let txSize = getEncodedLength(item.tx)
-      if sendFull and item.tx.txType != TxEip4844 and
+      if sendFull and not item.tx.isBlobCarrying and
          fullBytes + txSize <= SOFT_RESPONSE_LIMIT:
         fullTxs.add item.tx
         fullHashes.add item.id
