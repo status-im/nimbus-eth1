@@ -1648,8 +1648,8 @@ proc rpcMain*() =
         cumulativeGasUsed: 100,
         payer: signer,
         frameReceipts: @[
-          FrameReceipt(status: firstStatus, logs: @[firstLog]),
-          FrameReceipt(status: secondStatus, logs: @[secondLog])])
+          FrameReceipt(status: firstStatus, gasUsed: 30, stateGasUsed: 12, logs: @[firstLog]),
+          FrameReceipt(status: secondStatus, gasUsed: 20, logs: @[secondLog])])
 
     test "a frame transaction receipt reports the logs of its frames":
       let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)
@@ -1662,6 +1662,34 @@ proc rpcMain*() =
       for status in [0'u8, 2]:
         let res = populateReceipt(frameTxReceipt(1, status), 100, tx, 0, 0, header, com)
         check res.status == Opt.some(Quantity(0))
+
+    test "a frame receipt reports both gas dimensions and the logs of its frame":
+      let frames = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com).frameReceipts.get
+      check frames.mapIt(it.gasUsed) == @[Quantity(42), Quantity(20)]
+      check frames.mapIt(it.executionGasUsed) == @[Quantity(30), Quantity(20)]
+      check frames.mapIt(it.stateGasUsed) == @[Quantity(12), Quantity(0)]
+      check frames.mapIt(it.logs.mapIt(it.logIndex)) ==
+        @[@[Opt.some(Quantity(5))], @[Opt.some(Quantity(6))]]
+
+    test "a frame transaction's effective gas price is its GASPRICE":
+      var priced = tx
+      priced.maxPriorityFeePerGas = 5.u256
+      priced.maxFeePerGas = 1.u256
+      let noBaseFee = Header(number: 1, baseFeePerGas: Opt.some(0.u256))
+      check populateReceipt(frameTxReceipt(1, 1), 100, priced, 0, 0, noBaseFee, com)
+        .effectiveGasPrice == 0.u256
+      priced.maxFeePerGas = oneETH
+      check populateReceipt(frameTxReceipt(1, 1), 100, priced, 0, 0, noBaseFee, com)
+        .effectiveGasPrice == 5.u256
+
+    test "a frame transaction carrying blobs reports its blob gas":
+      var withBlob = tx
+      withBlob.versionedHashes = @[default(VersionedHash)]
+      let res = populateReceipt(frameTxReceipt(1, 1), 100, withBlob, 0, 0, header, com)
+      check res.blobGasUsed == Opt.some(Quantity(GAS_PER_BLOB.uint64))
+      check res.blobGasPrice == Opt.some(1.u256)
+      check populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 0, header, com)
+        .blobGasUsed.isNone
 
     env.close()
 

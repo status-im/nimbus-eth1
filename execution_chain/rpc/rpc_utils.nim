@@ -19,7 +19,7 @@ import
   ../utils/utils,
   ../transaction,
   ../transaction/call_evm_rpc,
-  ../core/[eip4844, eip7691, tx_hash],
+  ../core/[eip4844, eip7691, eip8141, pooled_txs, tx_hash],
   ../core/chain/forked_chain,
   ../evm/types,
   ../evm/state,
@@ -237,6 +237,25 @@ func txStatus(rec: StoredReceipt): bool =
       return false
   true
 
+func frameGasPrice(tx: Transaction, fork: HardFork, baseFee, blobBaseFee: UInt256): UInt256 =
+  ## EIP-8141 `GASPRICE`: the base fee plus the fee budget's priority fee,
+  ## spread over the transaction's worst-case gas `max_gas`.
+  let intrinsic = tx.intrinsicGas(fork, tx.sender)
+  var
+    frameGas = 0.GasInt
+    frameStateGas = 0.GasInt
+  for frame in tx.frames:
+    frameGas += frame.gasLimit + frame.stateGasLimit
+    frameStateGas += frame.stateGasLimit
+  let
+    maxGas = max(intrinsic.execution + frameGas,
+                 intrinsic.floorDataGas + frameStateGas).u256
+    requiredMaxFee = maxGas * baseFee +
+      getTotalBlobGas(tx.versionedHashes.len).u256 * blobBaseFee
+    maxPriorityFee = mulCapped(
+      tx.maxPriorityFeePerGas, maxGas, tx.maxFeePerGas - requiredMaxFee)
+  baseFee + maxPriorityFee div maxGas
+
 proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
                       txIndex, firstLogIndex: uint64, header: Header,
                       com: CommonRef): ReceiptObject =
@@ -293,15 +312,35 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
     res.status = Opt.some(Quantity(rec.txStatus.uint64))
 
   let baseFeePerGas = header.baseFeePerGas.get(0.u256)
-  res.effectiveGasPrice = effectiveGasPrice(tx, baseFeePerGas.truncate(GasInt))
+  template blobBaseFee(): UInt256 =
+    getBlobBaseFee(header.excessBlobGas.get(0'u64), com, com.toHardFork(header))
 
-  if tx.txType == TxEip4844:
+  res.effectiveGasPrice =
+    if tx.txType == TxEip8141:
+      frameGasPrice(tx, com.toHardFork(header), baseFeePerGas, blobBaseFee)
+    else:
+      effectiveGasPrice(tx, baseFeePerGas.truncate(GasInt))
+
+  if tx.isBlobCarrying:
     res.blobGasUsed = Opt.some(Quantity(tx.versionedHashes.len.uint64 * GAS_PER_BLOB.uint64))
-    res.blobGasPrice = Opt.some(getBlobBaseFee(header.excessBlobGas.get(0'u64), com, com.toHardFork(header)))
+    res.blobGasPrice = Opt.some(blobBaseFee)
 
   if rec.receiptType == Eip8141Receipt:
+    # The receipt's logs are its frames' logs in frame order, so each frame
+    # takes the next slice of them.
+    var
+      frameReceipts = newSeqOfCap[FrameReceiptObject](rec.frameReceipts.len)
+      firstLog = 0
+    for frame in rec.frameReceipts:
+      frameReceipts.add FrameReceiptObject(
+        status: Quantity(frame.status.uint64),
+        gasUsed: Quantity(frame.gasUsed + frame.stateGasUsed),
+        executionGasUsed: Quantity(frame.gasUsed),
+        stateGasUsed: Quantity(frame.stateGasUsed),
+        logs: res.logs[firstLog ..< firstLog + frame.logs.len])
+      firstLog += frame.logs.len
     res.payer = Opt.some(rec.payer)
-    res.frameReceipts = Opt.some(rec.frameReceipts)
+    res.frameReceipts = Opt.some(frameReceipts)
 
   return res
 

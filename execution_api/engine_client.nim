@@ -392,7 +392,7 @@ type
     blobGasUsed*: Opt[uint64]
     blobGasPrice*: Opt[UInt256]
     payer*: Opt[Address]
-    frameReceipts*: Opt[seq[FrameReceipt]]
+    frameReceipts*: Opt[seq[FrameReceiptObject]]
 
   RPCTx* = object
     txType*: TxType
