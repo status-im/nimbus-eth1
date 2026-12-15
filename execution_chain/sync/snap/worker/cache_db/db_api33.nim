@@ -18,6 +18,8 @@ import
 # Private  helpers
 # ------------------------------------------------------------------------------
 
+template len(_: Hash32): int = 32
+
 template keyAtMost33(col: MptAsmCol; key: openArray[byte]): openArray[byte] =
   doAssert key.len < 33
   var keyData: array[33,byte]
@@ -86,6 +88,22 @@ template put33*(
 
 template del33*(db: CacheDbRef; col: MptAsmCol; key1: untyped): untyped =
   db.adb.rDel(col.key33 key1)
+
+template clr33*(db: CacheDbRef, col: MptAsmCol, iv: ItemKeyRange): untyped =
+  let key1 = iv.minPt.to(Hash32)
+  var minKey: array[33,byte]
+  minKey[0] = col.ord
+  (addr minKey[1]).copyMem(addr (key1.distinctBase)[0], 32)
+
+  if iv.maxPt == high(ItemKey):
+    db.adb.rClear(minKey, @[(col.ord + 1).byte])
+  else:
+    var limKey: array[33,byte]
+    let key2 = (iv.maxPt + 1).to(Hash32)
+    limKey[0] = col.ord
+    (addr limKey[1]).copyMem(addr (key2.distinctBase)[0], 32)
+
+    db.adb.rClear(minKey, limKey)
 
 # ------------------------------------------------------------------------------
 # End

@@ -66,10 +66,11 @@ proc rDel*(adb: RocksDbReadWriteRef; key: openArray[byte]): DelResult =
 proc rClear*(
     adb: RocksDbReadWriteRef;
     minKey: openArray[byte];
-    maxKey: openArray[byte];
+    limit: openArray[byte];
       ): DelResult =
   const info = "clear: "
-  adb.deleteRange(minKey, maxKey).isOkOr:
+  # `deleteRange()` excludes `limit`
+  adb.deleteRange(minKey, limit).isOkOr:
     when extraTraceMessages:
       trace info & "failed", col=minKey[0], `error`=error
     return err(info & $error)

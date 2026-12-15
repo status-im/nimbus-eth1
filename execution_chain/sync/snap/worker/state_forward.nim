@@ -111,11 +111,11 @@ template applyAccChanges(
       ): auto =
   ## Async template
   ##
-  ## Apply BAL to account, returns `true` if the storage root was reset to
-  ## zero. In that case, the accounts record must be reloaded and updated
-  ## later in the state download phase.
+  ## Apply BAL to account, returns an account path if the storage root was
+  ## reset to zero. In that case, the accounts record must be reloaded and
+  ## updated later in the state download phase.
   ##
-  var bodyRc = Opt[bool].err()
+  var bodyRc = Opt[Opt[Hash32]].err()
   block body:
     let
       adb = ctx.pool.cacheDB
@@ -136,7 +136,7 @@ template applyAccChanges(
         # If this account record does not exists yet and is to be fetched
         # in the next download round, then there is nothing to do, here.
         if accMiss.ranges.covered(accPath.to(ItemKey)):
-          bodyRc = typeof(bodyRc).ok(false)
+          bodyRc = typeof(bodyRc).ok(Opt.none(Hash32))
           break body                                # ignore for now
         # A new account will be created and silently added if it is not in
         # the range of accounts to be fetched.
@@ -235,13 +235,14 @@ template applyAccChanges(
           adb.clearFlatSlot(accPath, info).isOkOr:  # delete all account slots
             break body
 
-      bodyRc = typeof(bodyRc).ok(false)             # nothing to do
+      bodyRc = typeof(bodyRc).ok(Opt.none(Hash32))  # nothing to do
       break body
 
     adb.putFlatAcc(accPath, acc, info).isOkOr:      # persist account record
       break body                                    # failed
 
-    bodyRc = typeof(bodyRc).ok(resetHashOk)
+    bodyRc = if resetHashOk: typeof(bodyRc).ok(Opt.some(accPath))
+             else: typeof(bodyRc).ok(Opt.none(Hash32))
     # End `block body`
 
   bodyRc
@@ -268,42 +269,50 @@ template stateForward*(
   block body:
     let
       adb = ctx.pool.cacheDB
+    var
+      timer = TimerDataRef(time: Moment.now())
       accState = adb.getAccMissingIntv(info).valueOr:
         break body                                  # failed
-      pivotNum = accState.number
+    let
+      pivotNum = accState.number                    # temporarily save
 
-    var
-      number = pivotNum
-      timer = TimerDataRef(time: Moment.now())
-    template dist: untyped = (number-pivotNum)
+    template dist: untyped = (accState.number-pivotNum)
+
+    # New cycle, will be persisted when finished. The forward process
+    # leaves an even cycle number. Note that this forward process might
+    # follow another such process, in which case no new cycle number is
+    # needed.
+    if (accState.cycle and 1u) == 1u:
+      accState.cycle.inc
 
     while true:
       if nBalsMax <= dist:
-        chronicles.info info & ": Some BALs applied",
-          pivot=pivotNum, newState=number, dist
+        chronicles.info info & ": Some BALs applied", pivot=pivotNum,
+          newState=accState.number, dist, cycle=accState.cycle
         break
-      number.inc
-      let bal = adb.getBal(number, info).valueOr:
-        number.dec
+      accState.number.inc
+      let bal = adb.getBal(accState.number, info).valueOr:
+        accState.number.dec
         chronicles.info info & ": New pivot state after BALs applied",
-          pivot=pivotNum, newState=number, dist
+          pivot=pivotNum, newState=accState.number, dist, cycle=accState.cycle
         break
 
       for w in bal[]:
-        let changedOk = ctx.applyAccChanges(w, timer, info).valueOr:
+        let maybeAccPath = ctx.applyAccChanges(w, timer, info).valueOr:
           error info & ": Error applying BAL account changes", pivot=pivotNum,
-            newState=number, dist, accAddr=($w.address),
-            accPath=w.address.computeAccPath.toStr
+            newState=accState.number, dist, cycle=accState.cycle,
+            accAddr=($w.address), accPath=w.address.computeAccPath.toStr
           break body                                # failed
-        if changedOk:
-          ctx.accRefresh.incl w.address
+        # Import as missing account address if marked for refresh
+        maybeAccPath.isErrOr:
+          accState.ranges.merge value.to(ItemKey)
 
     # Update pivot and forward block numbers if there was some progress
-    if pivotNum < number:
-      adb.updAccMissingIntv(number, info).isOkOr:
+    if pivotNum < accState.number:
+      adb.putAccMissingIntv(accState, info).isOkOr:
         break body                                  # failed
-      ctx.pool.pivotNum = number
-      ctx.pool.forwardNum = number
+      ctx.pool.pivotNum = accState.number
+      ctx.pool.forwardNum = accState.number
 
     bodyRc = typeof(bodyRc).ok()
     # End `block body`

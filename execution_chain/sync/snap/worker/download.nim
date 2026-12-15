@@ -13,7 +13,7 @@
 import
   std/bitops,
   pkg/[chronicles, chronos, stew/interval_set],
-  ./download/[account, bals, code, delete_account, header, storage],
+  ./download/[account, bals, code, header, storage],
   ./[helpers, cache_db, worker_desc]
 
 logScope:
@@ -29,8 +29,36 @@ type
     codeDone: bool
 
 # ------------------------------------------------------------------------------
-# Private function
+# Private helpers
 # ------------------------------------------------------------------------------
+
+proc clearAccounts(
+    adb: CacheDbRef;
+    accRange: ItemKeyRange;
+    info: static[string];
+      ): Opt[void] =
+  ?adb.clearFlatAcc(accRange, info)
+  ?adb.clearStoMissingIntv(accRange, info)
+  ?adb.clearStoLock(accRange, info)
+  ?adb.clearMissingBlob(accRange, info)
+  ?adb.clearCodeLock(accRange, info)
+  ?adb.clearFlatCode(accRange, info)
+  ?adb.clearFlatSlot(accRange, info)
+  ok()
+
+proc delAccount(
+    adb: CacheDbRef;
+    accPath: Hash32;
+    info: static[string];
+      ): Opt[void] =
+  ?adb.delFlatAcc(accPath, info)
+  ?adb.delStoMissingIntv(accPath, info)
+  ?adb.delStoLock(accPath, info)
+  ?adb.delMissingBlob(accPath, info)
+  ?adb.delCodeLock(accPath, info)
+  ?adb.delFlatCode(accPath, info)
+  ?adb.clearFlatSlot(accPath, info)
+  ok()
 
 proc getStateRoot(
     buddy: SnapPeerRef;
@@ -60,6 +88,10 @@ proc downloadReady(
   w.stoDone = not ?adb.hasStoMissingIntv(info) and not ?adb.hasStoLock(info)
   w.codeDone = not ?adb.hasMissingBlob(info) and not ?adb.hasCodeLock(info)
   ok(w)
+
+# ------------------------------------------------------------------------------
+# Private function
+# ------------------------------------------------------------------------------
 
 proc getFirstPivotFromFinNumber(
     ctx: SnapCtxRef;
@@ -128,9 +160,15 @@ proc downloadInit*(
       ctx.accUnproc.unprocessed = accState.ranges   # copy persistent reference
       ctx.pool.pivotNum = accState.number           # set pivot
       ctx.accUnproc.synced = true
-      info info & ": Continue downloading pivot state data",
-        pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
-        cycle=(1+accState.cycle), nAccRefetch=ctx.accRefresh.len
+      if (accState.cycle and 1u) == 0:
+        info info & ": Continue downloading pivot state data",
+          pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
+          cycle=(1 + accState.cycle)
+      else:
+        # This one comes in with resuming a session
+        info info & ": Continue forwarding pivot state",
+          pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
+          cycle=accState.cycle
     else:                                           # no account state yet
       let firstPivot = ctx.getFirstPivotFromFinNumber(info)
       ?ctx.verifyAmsterdamOrLater(info)
@@ -151,15 +189,6 @@ proc downloadInit*(
   elif ctx.pool.pivotNum == 0:                      # should not happen
     ctx.accUnproc.clear()
     return err()
-
-  # Add marked account addresses. In case `startDownloading()` was called
-  # there is nothing to do as the missing range is the full interval. But
-  # in that case there would be no marked list either.
-  for w in ctx.accRefresh.items:
-    let accKey = w.computeAccPath.to(ItemKey)
-    if not ctx.accUnproc.covered(accKey):
-      ctx.accUnproc.unprocessed.merge accKey
-  ctx.accRefresh.clear()
 
   ctx.accountDownloadMetricsUpdate()
   ctx.storageDownloadMetricsUpdate(info)
@@ -331,7 +360,8 @@ template downloadBals*(
     bodyRc = typeof(bodyRc).ok()
 
     chronicles.info info & ": Downloaded BALs", pivot=ctx.pool.pivotNum,
-      forward=ctx.pool.forwardNum, nBALs=rc.value
+      forward=ctx.pool.forwardNum, nBALs=rc.value,
+      balsDone=(ctx.pool.forwardNum <= ctx.pool.pivotNum)
 
   bodyRc
 
@@ -341,50 +371,71 @@ template downloadResume*(
       ): auto =
   ## Async template
   ##
-  ## Attempt to resume an interrupted download session
+  ## Attempt to resume an interrupted download session. In case of success,
+  ## it always leaves an odd cycle number stored with the `AccMissingIntv`
+  ## cache DB table record.
   ##
   var bodyRc = Opt[void].err()
   block body:
     let adb = ctx.pool.cacheDB
+
+    # Reset unless there is at least one completed download cycle.
+    let maybe = adb.getAccMissingIntv().valueOr:
+      error info & ": Error accessing missing account ranges", `error`=error
+      break body
+    var accState = maybe.valueOr:
+      break body
+    if accState.cycle == 0:
+      chronicles.info info & ": Rejecting previous session",
+        cycle=accState.cycle
+      break body
+
+    # When resuming a partial state download cycle, all accounts that were
+    # added in this cycle must be deleted. The reason for that is, that one
+    # cannot expect to resume state downloading for the same pivot. So the
+    # partial state must be removed. Then a BAL forward can be applied to the
+    # next usable state.
+    if (accState.cycle and 1u) == 0:
+      var timer = TimerDataRef(time: Moment.now())
+      debug info & ": Cleaning up partial state download cycle",
+        cycle=accState.cycle
+      # Loop over to be missig accounts intervals.
+      for iv in accState.ranges.increasing:
+        adb.clearAccounts(iv, info).isOkOr:
+          break body
+        timer.yieldThread()
+
+      # Collect paths for partial storage sub-MPTs
+      var accPaths: seq[Hash32]
+      for w in adb.walkStoMissingIntv:
+        if 0 < w.error.len:
+          error info & ": Error walking missing storage list",
+            cycle=accState.cycle, `error`=w.error
+          break body                                  # failed
+        accPaths.add w.accPath
+        timer.yieldThread()
+
+      # Delete all accounts for partial sub-MPTs. They cannot be reliably
+      # BAL forwarded as it is not clear whether they were introduced in a
+      # previous cycle, in which case they could stay.
+      for accPath in accPaths:
+        discard accState.ranges.merge(accPath.to(ItemKey))
+        adb.delAccount(accPath, info).isOkOr:
+          break body
+        timer.yieldThread()
+
+      # Save changes. The cycle number is incremented to become odd. So it
+      # this indicates to have commited an empty state download, followed by
+      # BAL forward.
+      accState.cycle.inc
+      adb.putAccMissingIntv(accState, info).isOkOr:
+        break body
 
     # Cannot have lock entries
     for _ in adb.walkStoLock:
       break body                                    # failed immediately
     for _ in adb.walkCodeLock:
       break body                                    # failed immediately
-
-    # Reset unless there is at least one completed download cycle.
-    let
-      maybe = adb.getAccMissingIntv().valueOr:
-        error info & ": Error accessing missing account ranges", `error`=error
-        break body
-      accState = maybe.valueOr:
-        break body
-    if accState.cycle == 0:
-      chronicles.info info & ": Rejecting previous session",
-        fullCycles=accState.cycle
-      break body
-
-    # Clean up as best as possible
-    var
-      accPaths: seq[Hash32]
-      timer = TimerDataRef(time: Moment.now())
-
-    # Collect paths for partial storage sub-MPTs and contract codes
-    for w in adb.walkStoMissingIntv:
-      if 0 < w.error.len:
-        error info & ": Error walking missing storage list",
-          fullCycles=accState.cycle, `error`=w.error
-        break body                                  # failed
-      accPaths.add w.accPath
-      timer.yieldThread()
-    for key in adb.walkMissingBlob:
-      accPaths.add key
-
-    # Delete all accounts for partial sub-MPTs and contract codes.
-    for accPath in accPaths:
-      ctx.deleteAccount(accPath, info).isOkOr:
-        break body                                  # failed
 
     bodyRc = typeof(bodyRc).ok()
     # End `block body`

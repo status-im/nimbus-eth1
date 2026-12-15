@@ -401,6 +401,80 @@ procSuite "devp2p eth/71 Tests":
     await env2.close()
     await env1.close()
 
+  asyncTest "a late or repeated response is dropped without decoding":
+    var
+      env1 = newTestEnv()
+      env2 = newTestEnv()
+
+    env2.node.startListening()
+
+    let connRes = await env1.node.rlpxConnect(newNode(env2.node.toENode()))
+    check connRes.isOk()
+
+    let peer = connRes.get()
+    check peer.supports(eth71)
+
+    # env2's handle of env1, once env2 registered the incoming connection.
+    var back: Peer
+    for _ in 0 ..< 100:
+      for p in env2.node.peers():
+        back = p
+      if not back.isNil:
+        break
+      await sleepAsync(chronos.milliseconds(10))
+    check not back.isNil
+
+    let req = BlockHeadersRequest(
+      startBlock: BlockHashOrNumber(isHash: false, number: 0),
+      maxResults: 1,
+      skip: 0,
+      reverse: false)
+
+    # env2's request 0 is answered, no request waits any more.
+    check (await back.getBlockHeaders(req, timeout = chronos.seconds(3))).isSome()
+
+    # A second answer, with headers that do not decode: env2 would
+    # disconnect if it decoded them.
+    await eth71.rlpxSendMessage(
+      Responder(peer: peer, reqId: 0), BlockHeadersMsg, @[1'u64, 2'u64])
+
+    # env2 handles the messages of a peer in order, so it handled the
+    # response by the time it answers this request.
+    let respOpt = await peer.getBlockHeaders(req, timeout = chronos.seconds(3))
+    check:
+      respOpt.isSome()
+      peer.connectionState == Connected
+
+    await env2.close()
+    await env1.close()
+
+  asyncTest "a response to a request never sent disconnects the sender":
+    var
+      env1 = newTestEnv()
+      env2 = newTestEnv()
+
+    env2.node.startListening()
+
+    let connRes = await env1.node.rlpxConnect(newNode(env2.node.toENode()))
+    check connRes.isOk()
+
+    let peer = connRes.get()
+    check peer.supports(eth71)
+
+    # Valid, empty headers: only the request id is wrong, env2 sent no request.
+    await eth71.rlpxSendMessage(
+      Responder(peer: peer, reqId: 99), BlockHeadersMsg, newSeq[Header]())
+
+    var tries = 0
+    while peer.connectionState notin {Disconnecting, Disconnected} and
+        tries < 300:
+      await sleepAsync(chronos.milliseconds(10))
+      inc tries
+    check peer.connectionState in {Disconnecting, Disconnected}
+
+    await env2.close()
+    await env1.close()
+
   asyncTest "fetchHeadersReversed - header must match the requested hash":
     var
       env1 = newTestEnv()
