@@ -20,7 +20,6 @@ import
   std/sequtils,
   pkg/[chronicles, chronos, metrics, stew/interval_set],
   ../../[helpers, cache_db, mpt_build, worker_desc],
-  ../delete_account,
   ./storage_fetch
 
 const
@@ -228,15 +227,6 @@ proc saveStoUpdates(
       nPartial.inc
       adb.putStoMissingIntv(w.accPath, w.data, info).isOkOr:
         nErrors.inc                                 # cannot do much, here
-    else:
-      # Save/update complete sub-MPT. There is no updated interval of
-      # missing slots record to save back. The records are omitted. Reset
-      # the corresounding accounts record flag `StoMissingIntv`.
-      var data = adb.getFlatAcc(w.accPath, info).valueOr:
-        nErrors.inc                                 # cannot do much, here
-        continue
-      adb.putFlatAcc(w.accPath, data, info).isOkOr: # save update acc record
-        nErrors.inc                                 # cannot do much, here
 
     adb.delStoLock(w.accPath, info).isOkOr:         # clear sub-MPT lock
       nErrors.inc                                   # cannot do much, here
@@ -397,16 +387,22 @@ template storageDownloadCommit*(
   var bodyRc = Result[void,ErrorType].err(EGeneric)
   block body:
     if not ctx.accUnproc.synced():
-      error info & ": Cannot commit unsynced accounts ranges"
+      error info & ": Cannot commit while unsynced accounts ranges"
       bodyRc = typeof(bodyRc).err(ENoDataAvailable)
       break body
     if ctx.accUnproc.borrowed.chunks != 0:          # clean accounts registry?
-      error info & ": Cannot update dirty unprocessed ranges",
-        nBorrowedChunks=ctx.accUnproc.borrowed.chunks
-      bodyRc = typeof(bodyRc).err(ENoDataAvailable)
+      error info & ": Cannot update while processing account ranges",
+        nLockedAccountRanges=ctx.accUnproc.borrowed.chunks
+      bodyRc = typeof(bodyRc).err(EAccountLock)
       break body                                    # failed
 
-    let adb = ctx.pool.cacheDB
+    let
+      adb = ctx.pool.cacheDB
+      nStoLock {.inject.} = adb.nStoLock()
+    if 0 < nStoLock:
+      error info & ": Cannot update while processing storage ranges", nStoLock
+      bodyRc = typeof(bodyRc).err(EStorageLock)
+      break body                                    # failed
 
     # Process paths for partial sub-MPTs.
     var nPartMpt {.inject,used.} = 0
@@ -420,20 +416,8 @@ template storageDownloadCommit*(
       nPartMpt.inc
       timer.yieldThread()
 
-    # Delete all accounts for obsolete storage locks which should
-    # never happen in the first place.
-    let lckPaths = adb.walkStoLock.toSeq()
-    for accPath in lckPaths:
-      ctx.deleteAccount(accPath, info).isOkOr:
-        bodyRc = typeof(bodyRc).err(ECacheError)
-        break body
-
-    if 0 < lckPaths.len:
-      warn info & ": Cleared locked storage accounts",
-        nPartMpt, nStoLock=lckPaths.len
-    elif 0 < nPartMpt:
-      debug info & ": Updated storage accounts for re-fetch",
-        nPartMpt, nStoLock=lckPaths.len
+    if 0 < nPartMpt:
+      debug info & ": Updated storage accounts for re-fetch", nPartMpt
 
     bodyRc = typeof(bodyRc).ok()
     # End `block body`

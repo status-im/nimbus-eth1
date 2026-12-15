@@ -273,7 +273,12 @@ proc importFlat(
 
   tx.checkpoint(cNum)
   db.persist tx
-  metrics.set(nec_snap_dbimport_progress, ctrl.accPath.to(UInt256).per256)
+
+  if ctrl.stats.nErrors == 0:                       # finish up metrics with 1.0
+    metrics.set(nec_snap_dbimport_progress, 1.0)
+    ctrl.ctx.dbImportEtaUpdate 1.0
+    debug info & ": Importing into core DB", accounts="100%", stats=ctrl.stats
+
   ctrl.stats
 
 # ------------------------------------------------------------------------------
