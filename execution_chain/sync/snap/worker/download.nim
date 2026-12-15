@@ -465,20 +465,27 @@ template downloadResume*(
   ## it always leaves an odd cycle number stored with the `AccMissingIntv`
   ## cache DB table record.
   ##
-  var bodyRc = Opt[void].err()
+  ## The function returns an error, if the cache DB is not fit for
+  ## session resuming. The DB has to be reset in that case.
+  ##
+  ## Otherwise the return code is `false`, if there is no session to
+  ## resume, and `true`, otherwise.
+  ##
+  var bodyRc = Opt[bool].err()
   block body:
     let adb = ctx.pool.cacheDB
 
     # Reset unless there is at least one completed download cycle.
     let maybe = adb.getAccMissingIntv().valueOr:
       error info & ": Error accessing missing account ranges", `error`=error
-      break body
+      break body                                    # reset required
     var accState = maybe.valueOr:
+      bodyRc = typeof(bodyRc).ok(false)             # no session yet
       break body
+    let cycle {.inject.} = accState.cycle
     if accState.cycle == 0:
-      chronicles.info info & ": Rejecting previous session",
-        cycle=accState.cycle
-      break body
+      chronicles.info info & ": Rejecting previous session", cycle
+      break body                                    # reset required
 
     # When resuming a partial state download cycle, all accounts that were
     # added in this cycle must be deleted. The reason for that is, that one
@@ -487,27 +494,26 @@ template downloadResume*(
     # next usable state.
     if (accState.cycle and 1u) == 0:                # even cycle number
       ctx.flushRecentState(accState, info).isOkOr:
-        break body
+        break body                                  # reset required
 
       # Save changes. The cycle number is incremented to become odd. So it
       # this indicates to have commited an empty state download, followed by
       # BAL forward.
       accState.cycle.inc
       adb.putAccMissingIntv(accState, info).isOkOr:
-        break body
+        break body                                  # reset required
 
     else:                                           # odd cycle number
-      # Cannot have lock entries
       let
         nStoLock {.inject.} = adb.nStoLock()
         nCodeLock {.inject.} = adb.nCodeLock()
       # Cannot have lock entries outside the last download state
       if 0 < nStoLock or 0 < nCodeLock:
         debug info & ": Rejecting session with stray lock records",
-          cycle=accState.cycle, nStoLock, nCodeLock
-        break body
+          cycle, nStoLock, nCodeLock
+        break body                                  # reset required
 
-    bodyRc = typeof(bodyRc).ok()
+    bodyRc = typeof(bodyRc).ok(true)                # can resume
     # End `block body`
 
   bodyRc
