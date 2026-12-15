@@ -202,7 +202,7 @@ const
 
   # -----------
 
-  fetchAccountSnapTimeout* = chronos.seconds(120)
+  fetchAccountSnapTimeout* = chronos.seconds(50)
     ## Timeout cap for the `RLPX` handler when fetching accounts.
 
   nFetchAccountSnapErrThreshold* = 4
@@ -223,7 +223,7 @@ const
   fetchStorageBatchMax* = 2 * 1024
     ## Maximal batch size for storage slots.
 
-  fetchStorageSnapTimeout* = chronos.seconds(120)
+  fetchStorageSnapTimeout* = chronos.seconds(50)
     ## Similar to `fetchAccountSnapTimeout`
 
   nFetchStorageSnapErrThreshold* = 4
@@ -240,7 +240,7 @@ const
   fetchCodeBatchMax* = 2 * 1024
     ## Maximal batch size for contract codes.
 
-  fetchCodesSnapTimeout* = chronos.seconds(120)
+  fetchCodesSnapTimeout* = chronos.seconds(50)
     ## Similar to `fetchAccountSnapTimeout`
 
   nFetchCodesSnapErrThreshold* = 4

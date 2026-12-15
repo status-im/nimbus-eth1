@@ -99,11 +99,8 @@ template runDaemon*(ctx: SnapCtxRef; info: static[string]): Duration =
   ## Async/template
   ##
   ## Global background job that will be re-started as long as the variable
-  ## `ctx.daemon` is set `true` which corresponds to `ctx.hibernating` set
-  ## to false.
-  ##
-  ## On a fresh start, the flag `ctx.daemon` will not be set `true` before the
-  ## first usable request from the CL (via RPC) stumbles in.
+  ## `ctx.daemon` is set `true`. This variable is set in `setup()` and
+  ## reset in `SnapStop` state when the snap download has finished.
   ##
   ## The template returns a suggested idle time for waiting after this task.
   ##
