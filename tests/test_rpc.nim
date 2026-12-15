@@ -7,7 +7,7 @@
 
 import
   chronicles,
-  std/[json, typetraits, math, strutils],
+  std/[json, typetraits, math, strutils, sequtils],
   asynctest,
   web3/eth_api,
   stew/byteutils,
@@ -296,6 +296,9 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
     params.config.amsterdamTime = Opt.some(0.EthTime)
     params.genesis.alloc[BUILDER_DEPOSIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderDepositRequestCode)
     params.genesis.alloc[BUILDER_EXIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderExitRequestCode)
+
+  if envFork >= Bogota:
+    params.config.bogotaTime = Opt.some(0.EthTime)
 
   let
     com   = setupCom(params)
@@ -1624,6 +1627,41 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(amsterdamSystemContracts)
+
+    env.close()
+
+  suite "Remote Procedure Calls - Bogota":
+    var env = setupEnv(Bogota)
+    let
+      com = env.com
+      tx = Transaction(
+        txType: TxEip8141,
+        sender: signer,
+        frames: @[TransactionFrame(), TransactionFrame()])
+      header = Header(number: 1, baseFeePerGas: Opt.some(7.u256))
+      firstLog = Log(address: contractAddress, topics: @[default(Bytes32)])
+      secondLog = Log(address: revertAddress, data: @[1'u8])
+
+    proc frameTxReceipt(firstStatus, secondStatus: uint8): StoredReceipt =
+      StoredReceipt(
+        receiptType: Eip8141Receipt,
+        cumulativeGasUsed: 100,
+        payer: signer,
+        frameReceipts: @[
+          FrameReceipt(status: firstStatus, logs: @[firstLog]),
+          FrameReceipt(status: secondStatus, logs: @[secondLog])])
+
+    test "a frame transaction receipt reports the logs of its frames":
+      let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)
+      check res.status == Opt.some(Quantity(1))
+      check res.logs.mapIt(it.address) == @[firstLog.address, secondLog.address]
+      check res.logs.mapIt(it.logIndex) == @[Opt.some(Quantity(5)), Opt.some(Quantity(6))]
+      check res.logsBloom == FixedBytes[256] calcLogsBloom(@[firstLog, secondLog])
+
+    test "a frame transaction fails when one of its frames failed or was skipped":
+      for status in [0'u8, 2]:
+        let res = populateReceipt(frameTxReceipt(1, status), 100, tx, 0, 0, header, com)
+        check res.status == Opt.some(Quantity(0))
 
     env.close()
 

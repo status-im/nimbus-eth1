@@ -28,6 +28,7 @@ import
   ../core/eip4844,
   ../core/gaslimit,
   ../core/pooled_txs_rlp,
+  ../utils/utils,
   ./oracle,
   ./rpc_types,
   ./rpc_utils,
@@ -173,7 +174,7 @@ proc getLogsForBlock*(
       txHash = default(Hash32)
       txHashReady = false
 
-    for log in receipt.logs:
+    for log in receipt.txLogs:
       if log.match(opts.address, opts.topics):
         if not txHashReady:
           # Resolve the transaction hash lazily: only matching logs need it, and
@@ -448,7 +449,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
       var firstLogIndex = 0'u64
       for i in 0'u64 ..< txid:
-        firstLogIndex += receipts[i].logs.len.uint64
+        firstLogIndex += receipts[i].txLogsLen.uint64
 
       let prevGasUsed = if txid == 0: 0'u64 else: receipts[txid - 1].cumulativeGasUsed
       return populateReceipt(receipts[txid], receipts[txid].cumulativeGasUsed - prevGasUsed,
@@ -771,7 +772,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           recs.add populateReceipt(receipt, gasUsed, blk.transactions[index], index,
                                    logIndex, blk.header, api.com)
           inc index
-          logIndex += receipt.logs.len.uint64
+          logIndex += receipt.txLogsLen.uint64
         return Opt.some(recs)
       except CatchableError:
         return Opt.none(seq[ReceiptObject])

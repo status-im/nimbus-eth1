@@ -227,13 +227,21 @@ proc populateBlockObject*(blockHash: Hash32,
   result.blockAccessListHash = header.blockAccessListHash
   result.slotNumber = header.slotNumber
 
+func txStatus(rec: StoredReceipt): bool =
+  ## EIP-8141: a frame transaction's receipt has no status of its own, its
+  ## status is 1 only if every frame has status 1.
+  if rec.receiptType != Eip8141Receipt:
+    return rec.status
+  for frame in rec.frameReceipts:
+    if frame.status != FRAME_STATUS_SUCCESS:
+      return false
+  true
+
 proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
                       txIndex, firstLogIndex: uint64, header: Header,
                       com: CommonRef): ReceiptObject =
   ## `firstLogIndex` is the number of logs in the receipts before `rec`
-  let
-    sender = tx.recoverSenderCached()
-    receipt = rec.to(Receipt)
+  let sender = tx.recoverSenderCached()
   var res = ReceiptObject()
   res.transactionHash = tx.computeTxHash
   res.transactionIndex = Quantity(txIndex)
@@ -243,14 +251,15 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
     res.`from` = sender.get()
   if tx.to.isSome:
     res.to = Opt.some(tx.destination)
-  res.cumulativeGasUsed = Quantity(receipt.cumulativeGasUsed)
+  res.cumulativeGasUsed = Quantity(rec.cumulativeGasUsed)
   res.gasUsed = Quantity(gasUsed)
-  res.`type` = Opt.some Quantity(receipt.receiptType)
+  res.`type` = Opt.some Quantity(rec.receiptType)
 
   if tx.contractCreation and sender.isSome:
     res.contractAddress = Opt.some(tx.creationAddress(sender[]))
 
-  for i, log in receipt.logs:
+  var logIndex = firstLogIndex
+  for log in rec.txLogs:
     # TODO: Work everywhere with either `Hash32` as topic or `array[32, byte]`
     var topics: seq[Bytes32]
     for topic in log.topics:
@@ -258,7 +267,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
 
     let logObject = FilterLog(
       removed: false,
-      logIndex: Opt.some(Quantity(firstLogIndex + i.uint64)),
+      logIndex: Opt.some(Quantity(logIndex)),
       # Note: the next 4 fields cause a lot of duplication of data, but the spec
       # is what it is. Not sure if other clients actually add this.
       transactionIndex: Opt.some(res.transactionIndex),
@@ -272,15 +281,16 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
       topics: topics
     )
     res.logs.add(logObject)
+    inc logIndex
 
-  res.logsBloom = FixedBytes[256] receipt.logsBloom
+  res.logsBloom = FixedBytes[256] rec.txLogsBloom
 
   # post-transaction stateroot (pre Byzantium).
-  if receipt.hasStateRoot:
-    res.root = Opt.some(receipt.stateRoot)
+  if rec.isHash:
+    res.root = Opt.some(rec.hash)
   else:
     # 1 = success, 0 = failure.
-    res.status = Opt.some(Quantity(receipt.status.uint64))
+    res.status = Opt.some(Quantity(rec.txStatus.uint64))
 
   let baseFeePerGas = header.baseFeePerGas.get(0.u256)
   res.effectiveGasPrice = effectiveGasPrice(tx, baseFeePerGas.truncate(GasInt))
@@ -289,9 +299,9 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
     res.blobGasUsed = Opt.some(Quantity(tx.versionedHashes.len.uint64 * GAS_PER_BLOB.uint64))
     res.blobGasPrice = Opt.some(getBlobBaseFee(header.excessBlobGas.get(0'u64), com, com.toHardFork(header)))
 
-  if receipt.receiptType == Eip8141Receipt:
-    res.payer = Opt.some(receipt.payer)
-    res.frameReceipts = Opt.some(receipt.frameReceipts)
+  if rec.receiptType == Eip8141Receipt:
+    res.payer = Opt.some(rec.payer)
+    res.frameReceipts = Opt.some(rec.frameReceipts)
 
   return res
 
