@@ -655,17 +655,23 @@ proc rlpxConnect*(
 proc rlpxAccept*(
     node: EthereumNode, stream: StreamTransport
 ): Future[Peer] {.async: (raises: [CancelledError, EthP2PError]).} =
+  ## A returned peer holds an inbound slot, which the caller must give back
+  ## with `releaseInbound`.
   # TODO move logging elsewhere - the aim is to have exactly _one_ debug log per
   #      connection attempt (success or failure) to not spam the logs
   let
     peer = Peer(network: node, disconnectPeer: disconnect, inbound: true)
     deadline = sleepAsync(connectionTimeout)
 
-  var error = true
+  var
+    error = true
+    reserved = false
   defer:
     deadline.cancelSoon()
 
     if error:
+      if reserved:
+        node.peerPool.releaseInbound()
       stream.close()
 
   let remoteAddress =
@@ -709,15 +715,16 @@ proc rlpxAccept*(
   logScope:
     remote = peer.remote
 
-  # Drop early when incoming peers already hold their share of `maxPeers`.
-  # `addPeer` would reject the peer at later stage, but checking here
-  # avoids running a handshake.
-  if node.peerPool.isInboundFull:
+  # Take an inbound slot before any frame is read: every frame may allocate up
+  # to the 16 MiB a frame header can declare, so the number of connections in
+  # their handshake must count against the inbound share of `maxPeers` too.
+  if not node.peerPool.reserveInbound():
     debug "No room for incoming peers, rejecting connection",
       numPeers = node.peerPool.len, maxPeers = node.peerPool.maxPeers
     await peer.disconnect(TooManyPeers, notifyRemote = true)
     rlpx_accept_failure.inc(labelValues = [$TooManyPeers])
     return nil
+  reserved = true
 
   let response =
     try:
