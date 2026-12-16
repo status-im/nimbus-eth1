@@ -28,6 +28,8 @@ type
     client*: Opt[RpcHttpClient]
     beaconEngine*: BeaconEngineRef
 
+var nextTestPort = 7717
+
 proc setupClient*(port: Port): RpcHttpClient =
   try:
     let client = newRpcHttpClient()
@@ -39,9 +41,10 @@ proc setupClient*(port: Port): RpcHttpClient =
 
 proc prepareRpcEnv*(chain: ForkedChainRef, testingRpc = false): RpcTestEnv =
   try:
+    inc nextTestPort
     let
       txPool = TxPoolRef.new(chain)
-      server = newRpcHttpServerWithParams("127.0.0.1:7717").valueOr:
+      server = newRpcHttpServerWithParams("127.0.0.1:" & $nextTestPort).valueOr:
         echo "Failed to create rpc server: ", error
         quit(QuitFailure)
       beaconEngine = BeaconEngineRef.new(txPool)

@@ -44,6 +44,6 @@ proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =
     ok(keccak256(encodedTx))
 
 template computeFrameSignatureHash*(tx: Transaction): Hash32 =
-  ## Repurpose `computeHashForSigning` to compute Frame Transaction's
+  ## Repurpose `rlpHashForSigning` to compute Frame Transaction's
   ## signature hash
   rlpHashForSigning(tx, true)
