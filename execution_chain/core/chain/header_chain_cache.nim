@@ -60,11 +60,10 @@
 {.push raises:[].}
 
 import
-  std/sequtils,
   pkg/[chronicles, chronos, metrics, stew/endians2],
   pkg/eth/[common, rlp],
   ../../common,
-  ../../db/[core_db, kvt, kvt_cf, storage_types],
+  ../../db/[core_db, storage_types],
   ../../db/kvt/[kvt_utils],
   ../../utils/simple_eta,
   ./forked_chain,
@@ -131,14 +130,12 @@ type
 
   HeaderChainRef* = ref object
     ## Module descriptor
-    chain: ForkedChainRef       # descriptor will resolve into that in future
+    chain: ForkedChainRef       # also provides access to database
     session: HccSession         # additional session variables
     consHead: Header            # for logging, metrics etc.
     finHash: Hash32             # for logging, metrics etc.
     notify: HeaderChainNotifyCB # client app notification
-    kvt: KvtDbRef               # metadata and temporary headers storage with
-                                # it's own column family
-                                # isolated from ordinary headers storage.
+
 const
   MsgPfx = "Header Cache: "
     ## Message prefix used when logging or raising an exception
@@ -155,12 +152,15 @@ const
 
   HccDbInfoKey = 0.beaconHeaderKey
 
-  MinBnKey = beaconHeaderKey(low BlockNumber)
-  MaxBnKey = beaconHeaderKey(high BlockNumber)
-    ## Used for deleteing the full key range
+  MinBnKey = [beaconHeader.ord.byte]
+  LimBnKey = [(MinBnKey[0] + 1).byte]
+    ## Used for deleting the full key range. Note that the Rocks DB delete
+    ## routine will consider a `[minKey,maxKey)` interval to be deleted as
+    ## half open. So `maxKey` is a misnomer and should read `LimKey` through
+    ## the documentation.
 
-  MinHashKey = genericHashKey(zeroHash32)
-  MaxHashKey = genericHashKey(Hash32.copyFrom 0xffu8.repeat(32))
+  MinHashKey = [beaconHash.ord.byte]
+  LimHashKey = [(MinHashKey[0] + 1).byte]
     ## Ditto
 
 # ------------------------------------------------------------------------------
@@ -194,17 +194,20 @@ func decodePayload(data: seq[byte]; T: type): T =
 # Private cache helpers: database related
 # ------------------------------------------------------------------------------
 
+template tx(hc: HeaderChainRef): untyped =
+  hc.chain.com.db.baseTxFrame()
+
 proc putInfo(hc: HeaderChainRef, state: HccDbInfo) =
   var data = encodePayload(state)
-  hc.kvt.put(HccDbInfoKey.toOpenArray, data).isOkOr:
+  hc.tx.put(HccDbInfoKey.toOpenArray, data).isOkOr:
     raiseAssert MsgPfx & "put(info) failed: " & $error
 
 proc getInfo(hc: HeaderChainRef): Opt[HccDbInfo] =
-  let data = hc.kvt.get(HccDbInfoKey.toOpenArray).valueOr:
+  let data = hc.tx.get(HccDbInfoKey.toOpenArray).valueOr:
     return err()
   # Ignore state decode error, might be from an earlier state version release
   try:
-    return ok rlp.decode(data, HccDbInfo) # catch/accept rlp error
+    return ok rlp.decode(data, HccDbInfo)           # catch/accept rlp error
   except RlpError:
     discard
   err()
@@ -213,22 +216,23 @@ proc putHeader(hc: HeaderChainRef, h: Header) =
   ## Store the argument `header` indexed by block number, and the hash lookup
   ## of the parent header.
   var data = encodePayload(h)
-  hc.kvt.put(beaconHeaderKey(h.number).toOpenArray, data).isOkOr:
+  let tx = hc.chain.com.db.baseTxFrame()
+  tx.put(beaconHeaderKey(h.number).toOpenArray, data).isOkOr:
     raiseAssert MsgPfx & "put(header) failed: " & $error
 
   let parNumData = (h.number-1).toBytesBE
-  hc.kvt.put(genericHashKey(h.parentHash).toOpenArray, parNumData).isOkOr:
+  tx.put(beaconHashKey(h.parentHash).toOpenArray, parNumData).isOkOr:
     raiseAssert MsgPfx & "put(number-1) failed: " & $error
 
 
 proc getNumber(hc: HeaderChainRef, hash: Hash32): Opt[BlockNumber] =
-  let number = hc.kvt.get(genericHashKey(hash).toOpenArray).valueOr:
+  let number = hc.tx.get(beaconHashKey(hash).toOpenArray).valueOr:
     return err()
   ok(uint64.fromBytesBE(number))
 
 proc getHeader(hc: HeaderChainRef, bn: BlockNumber): Opt[Header] =
   ## Retrieve some header from cache
-  let data = hc.kvt.get(beaconHeaderKey(bn).toOpenArray).valueOr:
+  let data = hc.tx.get(beaconHeaderKey(bn).toOpenArray).valueOr:
     return err()
   ok decodePayload(data, Header)
 
@@ -247,10 +251,11 @@ proc persistInfo(hc: HeaderChainRef) =
 proc persistClear(hc: HeaderChainRef) =
   ## Clear persistent cache database
   hc.getInfo.isErrOr:
+    let kvt = hc.tx.kvt
     # This also clears the info record stored at `MinBnKey`
-    hc.kvt.delRangeBe(MinBnKey.toOpenArray, MaxBnKey.toOpenArray).isOkOr:
+    kvt.delRangeBe(MinBnKey, LimBnKey).isOkOr:
       info "Error cleaning up cached block numbers", `error`=error
-    hc.kvt.delRangeBe(MinHashKey.toOpenArray, MaxHashKey.toOpenArray).isOkOr:
+    kvt.delRangeBe(MinHashKey, LimHashKey).isOkOr:
       info "Error cleaning up cached hashes", `error`=error
 
 # ------------------------------------------------------------------------------
@@ -449,8 +454,8 @@ proc init*(T: type HeaderChainRef; c: ForkedChainRef): T =
   ## using the cache, `start()` needs to be called so that the client app gets
   ## informed when and how the API is fully functional.
   ##
-  let hc = T(chain: c, kvt: c.com.db.kvtBackend().synchronizerKvt())
-  hc.persistClear()                  # clear database
+  let hc = T(chain: c)
+  hc.persistClear()                                 # clear database
   hc
 
 proc destroy*(hc: HeaderChainRef) =
