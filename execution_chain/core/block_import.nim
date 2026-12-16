@@ -29,6 +29,14 @@ proc importRlpBlocks*(
     blk: Block
     printBanner = false
     firstSkip = Opt.none(uint64)
+    imported = false
+
+  template updateHead() =
+    # Without a consensus client, the latest imported block is the head.
+    if finalize:
+      ?chain.forkChoice(chain.latestHash, chain.latestHash)
+    elif imported:
+      ?chain.forkChoice(chain.latestHash, zeroHash32)
 
   chain.com.balPostExecValidation = true
 
@@ -66,12 +74,11 @@ proc importRlpBlocks*(
         hash = blk.header.computeBlockHash.short,
         number = blk.header.number,
         msg = error.msg
-      if finalize:
-        ?chain.forkChoice(chain.latestHash, chain.latestHash)
+      updateHead()
       return err(error.msg)
+    imported = true
 
-  if finalize:
-    ?chain.forkChoice(chain.latestHash, chain.latestHash)
+  updateHead()
 
   ok()
 

@@ -17,10 +17,12 @@ import
   testutils,
   std/[heapqueue, os, sets, strutils, tempfiles],
   eth/common/blocks_rlp,
+  eth/rlp,
   ../execution_chain/common,
   ../execution_chain/conf,
   ../execution_chain/utils/utils,
   ../execution_chain/core/chain/forked_chain,
+  ../execution_chain/core/block_import,
   ../execution_chain/core/tx_pool,
   ./transaction/tx_sender,
   ../execution_chain/core/chain/forked_chain/chain_desc,
@@ -1030,6 +1032,50 @@ suite "ForkedChainRef tests":
     checkForkChoice(chain, blk7, blk1)
     check chain.finalizedHeader.number == 1'u64
     check chain.validate info & " (1)"
+
+  test "an RLP import sets the head to the last imported block":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+      blocks = rlp.encode(blk1) & rlp.encode(blk2) & rlp.encode(blk3)
+    check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isOk
+    checkHeadHash(chain, blk3.blockHash)
+
+  test "an RLP import that fails part way sets the head to the last imported block":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+      # `blk3` is missing, so `blk4` does not import.
+      blocks = rlp.encode(blk1) & rlp.encode(blk2) & rlp.encode(blk4)
+    check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isErr
+    checkHeadHash(chain, blk2.blockHash)
+
+  test "a fork choice update is applied when its head block is imported":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    chain.setPendingForkChoice(blk3.blockHash, blk2.blockHash, blk2.blockHash)
+    checkImportBlock(chain, blk1)
+    checkImportBlock(chain, blk2)
+    checkHeadHash(chain, genesisHash)
+
+    checkImportBlock(chain, blk3)
+    checkHeadHash(chain, blk3.blockHash)
+    check:
+      chain.fcuSafe.hash == blk2.blockHash
+      chain.fcuFinalized.hash == blk2.blockHash
+
+  test "a fork choice update to an imported head replaces a pending one":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    chain.setPendingForkChoice(blk3.blockHash, zeroHash32, zeroHash32)
+    checkImportBlock(chain, blk1)
+    checkImportBlock(chain, blk2)
+    check chain.forkChoice(blk2.blockHash, zeroHash32).isOk
+
+    checkImportBlock(chain, blk3)
+    checkHeadHash(chain, blk2.blockHash)
 
   test "newBase move forward, auto mode":
     const info = "newBase move forward, auto mode"
