@@ -56,15 +56,12 @@ EEST_BENCHMARK_AMSTERDAM_DIR="${FIXTURES_DIR}/eest_benchmark_amsterdam"
 EEST_BENCHMARK_AMSTERDAM_ARCHIVE="fixtures_benchmark.tar.gz"
 EEST_BENCHMARK_AMSTERDAM_URL="https://github.com/ethereum/execution-specs/releases/download/${EEST_BENCHMARK_AMSTERDAM_NAME}%40${EEST_BENCHMARK_AMSTERDAM_VERSION}/${EEST_BENCHMARK_AMSTERDAM_ARCHIVE}"
 
-EEST_BENCHMARK_MEMBERS=(fixtures/blockchain_tests fixtures/blockchain_tests_engine)
-
 download_and_extract() {
   local url="$1"
   local dest_dir="$2"
   local name="$3"
   local version="$4"
   local archive="$5"
-  local members=("${@:6}")
 
   if [[ ! -d "$dest_dir" ]]; then
     mkdir -p "$dest_dir"
@@ -89,7 +86,7 @@ download_and_extract() {
 
   cd "${FIXTURES_DIR}"
   curl -L "${url}" -o "${archive}"
-  tar -xzf "${archive}" -C "${dest_dir}" --strip-components=1 "${members[@]}"
+  tar -xzf "${archive}" -C "${dest_dir}" --strip-components=1
 
   rm -rf "${dest_dir}/.meta"
 
@@ -123,13 +120,13 @@ for release in "${RELEASES[@]}"; do
       download_and_extract "${EEST_ZKEVM_URL}" "${EEST_ZKEVM_DIR}" "${EEST_ZKEVM_NAME}" "${EEST_ZKEVM_VERSION}" "${EEST_ZKEVM_ARCHIVE}"
       ;;
     benchmark)
-      download_and_extract "${EEST_BENCHMARK_URL}" "${EEST_BENCHMARK_DIR}" "${EEST_BENCHMARK_NAME}" "${EEST_BENCHMARK_VERSION}" "${EEST_BENCHMARK_ARCHIVE}" "${EEST_BENCHMARK_MEMBERS[@]}"
+      download_and_extract "${EEST_BENCHMARK_URL}" "${EEST_BENCHMARK_DIR}" "${EEST_BENCHMARK_NAME}" "${EEST_BENCHMARK_VERSION}" "${EEST_BENCHMARK_ARCHIVE}"
       ;;
     zkevm_benchmark)
       download_and_extract "${EEST_ZKEVM_BENCHMARK_URL}" "${EEST_ZKEVM_BENCHMARK_DIR}" "${EEST_ZKEVM_BENCHMARK_NAME}" "${EEST_ZKEVM_BENCHMARK_VERSION}" "${EEST_ZKEVM_BENCHMARK_ARCHIVE}"
       ;;
     benchmark_amsterdam)
-      download_and_extract "${EEST_BENCHMARK_AMSTERDAM_URL}" "${EEST_BENCHMARK_AMSTERDAM_DIR}" "${EEST_BENCHMARK_AMSTERDAM_NAME}" "${EEST_BENCHMARK_AMSTERDAM_VERSION}" "${EEST_BENCHMARK_AMSTERDAM_ARCHIVE}" "${EEST_BENCHMARK_MEMBERS[@]}"
+      download_and_extract "${EEST_BENCHMARK_AMSTERDAM_URL}" "${EEST_BENCHMARK_AMSTERDAM_DIR}" "${EEST_BENCHMARK_AMSTERDAM_NAME}" "${EEST_BENCHMARK_AMSTERDAM_VERSION}" "${EEST_BENCHMARK_AMSTERDAM_ARCHIVE}"
       ;;
     *)
       echo "Unknown EEST release: ${release}" >&2
