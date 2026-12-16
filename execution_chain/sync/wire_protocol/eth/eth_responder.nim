@@ -8,7 +8,7 @@
 # those terms.
 
 import
-  pkg/[chronos, chronicles, eth/common, stew/byteutils, stint],
+  pkg/[chronos, chronicles, eth/common, results, stew/byteutils, stint],
   pkg/eth/common/transactions_rlp,
   ../../../core/pooled_txs_rlp,
   ../../../core/chain/forked_chain,
@@ -65,6 +65,51 @@ const
   trEthSendNewBlockHashes* =
     ">> " & prettyEthProtoName & " Sending NewBlockHashes"
 
+func listLenAtIndex(data: Rlp; index: int): int {.raises: [RlpError].} =
+  ## Number of items in the list at element `index` of `data`, counted
+  ## without decoding them.
+  data.listElem(index).listLen
+
+func checkTransactions(data: Rlp): Result[void, string] =
+  ## Checked before decoding: a minimal transaction decodes to an object many
+  ## times its encoded size. `data` is the transaction list.
+  let txs =
+    try: data.listLen
+    except RlpError as exc: return err(exc.msg)
+  if txs > MAX_TXS_BROADCAST:
+    return err("too many transactions")
+  ok()
+
+func checkTxHashes(data: Rlp): Result[void, string] =
+  ## Checked before decoding. `data` is `[types, [sizes...], [hashes...]]`,
+  ## a size decodes to 8 bytes from as few as 1.
+  let (types, sizes, hashes) =
+    try:
+      (data.listElem(0).blobLen, data.listLenAtIndex(1), data.listLenAtIndex(2))
+    except RlpError as exc:
+      return err(exc.msg)
+  if hashes > MAX_TX_HASH_ANNOUNCE:
+    return err("too many hashes")
+  if types != hashes or sizes != hashes:
+    return err("types, sizes and hashes differ in length")
+  ok()
+
+func checkPooledTransactions(data: Rlp): Result[void, string] =
+  ## Checked before decoding. `data` is `[request-id, [transactions...]]`,
+  ## no more than `MAX_POOLED_TXS_REQUEST` transactions are ever requested.
+  let txs =
+    try: data.listLenAtIndex(1)
+    except RlpError as exc: return err(exc.msg)
+  if txs > MAX_POOLED_TXS_REQUEST:
+    return err("too many transactions")
+  ok()
+
+proc disconnectInvalid(peer: Peer; msgName: static string; reason: string) {.
+    async: (raises: [CancelledError, EthP2PError]).} =
+  debug "Protocol Breach: invalid " & msgName, reason,
+    remote=peer.remote, clientId=peer.clientId
+  await peer.disconnectAndRaise(BreachOfProtocol, msgName & ": " & reason)
+
 proc status69UserHandler(peer: Peer; packet: Status69Packet) {.
     async: (raises: [CancelledError, EthP2PError]).} =
   trace trEthRecvReceived & "Status (0x00)", peer,
@@ -105,6 +150,9 @@ proc transactionsUserHandler[PROTO](peer: Peer; packet: TransactionsPacket) {.
 
 proc transactionsThunk[PROTO](peer: Peer; data: Rlp) {.
     async: (raises: [CancelledError, EthP2PError]).} =
+  data.checkTransactions().isOkOr:
+    await peer.disconnectInvalid("Transactions", error)
+    return
   PROTO.rlpxWithPacketHandler(TransactionsPacket, peer, data, [transactions]):
     await transactionsUserHandler[PROTO](peer, packet)
 
@@ -193,6 +241,9 @@ proc newPooledTransactionHashesUserHandler(peer: Peer;
 
 proc newPooledTransactionHashesThunk[PROTO](peer: Peer; data: Rlp) {.
     async: (raises: [CancelledError, EthP2PError]).} =
+  data.checkTxHashes().isOkOr:
+    await peer.disconnectInvalid("NewPooledTransactionHashes", error)
+    return
   PROTO.rlpxWithPacketHandler(NewPooledTransactionHashesPacket,
                               peer, data, [txTypes, txSizes, txHashes]):
     let wire = peer.networkState(PROTO)
@@ -224,6 +275,9 @@ proc getPooledTransactionsThunk[PROTO](peer: Peer; data: Rlp) {.
 
 proc pooledTransactionsThunk[PROTO](peer: Peer; data: Rlp) {.
     async: (raises: [CancelledError, EthP2PError]).} =
+  data.checkPooledTransactions().isOkOr:
+    await peer.disconnectInvalid("PooledTransactions", error)
+    return
   PROTO.rlpxWithFutureHandler(PooledTransactionsPacket,
     PooledTransactionsMsg, peer, data, [transactions])
 
@@ -385,9 +439,8 @@ proc eth69OrLaterPeerConnected[PROTO](peer: Peer) {.async: (
   peer.state(PROTO).latest = m.latest
   peer.state(PROTO).latestHash = m.latestHash
 
-  # Announce our pooled tx hashes to the new peer; only enqueues an
-  # action, the actual sends run in a background worker.
-  await ctx.scheduleTxAnnounceToNewPeer(peer)
+  # Announce our pooled tx hashes to the new peer, in the background.
+  ctx.scheduleTxAnnounceToNewPeer(peer)
 
 template registerCommonThunk(protocol: ProtocolInfo, PROTO: type) =
   registerMsg(protocol, NewBlockHashesMsg, "newBlockHashes",
