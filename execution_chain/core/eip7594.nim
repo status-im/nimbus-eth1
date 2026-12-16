@@ -34,7 +34,7 @@ proc validateBlobTransactionWrapper7594*(tx: PooledTransaction):
     expectedProofsLen = CELLS_PER_EXT_BLOB * tx.blobsBundle.blobs.len
     getProofsLen = tx.blobsBundle.proofs.len
 
-  if not getProofsLen == expectedProofsLen:
+  if getProofsLen != expectedProofsLen:
     return err("cell proofs len mismatch, expect: " &
       $expectedProofsLen &
       ", get: " & $getProofsLen)

@@ -84,7 +84,8 @@ proc getPayloadBodiesByRangeV1*(
 
     # get bodies from cache in FC module.
     if last > base:
-      ben.chain.payloadBodyV1InMemory(base, last, list)
+      # exclude `base`, `base` already added in for loop above
+      ben.chain.payloadBodyV1InMemory(base + 1, last, list)
   else:
     ben.chain.payloadBodyV1InMemory(start, last, list)
 
@@ -124,7 +125,8 @@ proc getPayloadBodiesByRangeV2*(
 
     # get bodies from cache in FC module.
     if last > base:
-      ben.chain.payloadBodyV2InMemory(base, last, list)
+      # exclude `base`, `base` already added in for loop above
+      ben.chain.payloadBodyV2InMemory(base + 1, last, list)
   else:
     ben.chain.payloadBodyV2InMemory(start, last, list)
 
