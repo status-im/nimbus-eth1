@@ -194,13 +194,13 @@ func decodePayload(data: seq[byte]; T: type): T =
 # Private cache helpers: database related
 # ------------------------------------------------------------------------------
 
-proc putInfo(db: KvtDbRef; state: HccDbInfo) =
+proc putInfo(hc: HeaderChainRef, state: HccDbInfo) =
   var data = encodePayload(state)
-  db.put(HccDbInfoKey.toOpenArray, data).isOkOr:
+  hc.kvt.put(HccDbInfoKey.toOpenArray, data).isOkOr:
     raiseAssert MsgPfx & "put(info) failed: " & $error
 
-proc getInfo(db: KvtDbRef): Opt[HccDbInfo] =
-  let data = db.get(HccDbInfoKey.toOpenArray).valueOr:
+proc getInfo(hc: HeaderChainRef): Opt[HccDbInfo] =
+  let data = hc.kvt.get(HccDbInfoKey.toOpenArray).valueOr:
     return err()
   # Ignore state decode error, might be from an earlier state version release
   try:
@@ -209,44 +209,44 @@ proc getInfo(db: KvtDbRef): Opt[HccDbInfo] =
     discard
   err()
 
-proc putHeader(db: KvtDbRef; h: Header) =
+proc putHeader(hc: HeaderChainRef, h: Header) =
   ## Store the argument `header` indexed by block number, and the hash lookup
   ## of the parent header.
   var data = encodePayload(h)
-  db.put(beaconHeaderKey(h.number).toOpenArray, data).isOkOr:
+  hc.kvt.put(beaconHeaderKey(h.number).toOpenArray, data).isOkOr:
     raiseAssert MsgPfx & "put(header) failed: " & $error
 
   let parNumData = (h.number-1).toBytesBE
-  db.put(genericHashKey(h.parentHash).toOpenArray, parNumData).isOkOr:
+  hc.kvt.put(genericHashKey(h.parentHash).toOpenArray, parNumData).isOkOr:
     raiseAssert MsgPfx & "put(number-1) failed: " & $error
 
 
-proc getNumber(db: KvtDbRef, hash: Hash32): Opt[BlockNumber] =
-  let number = db.get(genericHashKey(hash).toOpenArray).valueOr:
+proc getNumber(hc: HeaderChainRef, hash: Hash32): Opt[BlockNumber] =
+  let number = hc.kvt.get(genericHashKey(hash).toOpenArray).valueOr:
     return err()
   ok(uint64.fromBytesBE(number))
 
-proc getHeader(db: KvtDbRef; bn: BlockNumber): Opt[Header] =
+proc getHeader(hc: HeaderChainRef, bn: BlockNumber): Opt[Header] =
   ## Retrieve some header from cache
-  let data = db.get(beaconHeaderKey(bn).toOpenArray).valueOr:
+  let data = hc.kvt.get(beaconHeaderKey(bn).toOpenArray).valueOr:
     return err()
   ok decodePayload(data, Header)
 
-proc getHeader(db: KvtDbRef; hash: Hash32): Opt[Header] =
+proc getHeader(hc: HeaderChainRef, hash: Hash32): Opt[Header] =
   ## Variant of `getHeader()`
-  db.getHeader ?db.getNumber(hash)
+  hc.getHeader ?hc.getNumber(hash)
 
 # ----------------------
 
 proc persistInfo(hc: HeaderChainRef) =
   ## Persist info record
-  hc.kvt.putInfo HccDbInfo(
+  hc.putInfo HccDbInfo(
     least: hc.session.ante.number,
     last:  hc.session.head.number)
 
 proc persistClear(hc: HeaderChainRef) =
   ## Clear persistent cache database
-  hc.kvt.getInfo.isErrOr:
+  hc.getInfo.isErrOr:
     # This also clears the info record stored at `MinBnKey`
     hc.kvt.delRangeBe(MinBnKey.toOpenArray, MaxBnKey.toOpenArray).isOkOr:
       info "Error cleaning up cached block numbers", `error`=error
@@ -325,7 +325,7 @@ proc resolveFinHash(hc: HeaderChainRef, f: Hash32) =
     v.number
 
   let number = (
-    hc.chain.quarantine.getHeader(f).map(toNumber) or hc.kvt.getNumber(f) or
+    hc.chain.quarantine.getHeader(f).map(toNumber) or hc.getNumber(f) or
     hc.chain.headerByHash(f).map(toNumber)
   ).valueOr:
     hc.chain.pendingFCU = f
@@ -358,7 +358,7 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
       head:     h,
       headHash: h.computeBlockHash())
 
-    hc.kvt.putHeader(h)
+    hc.putHeader(h)
     metrics.set(nec_sync_dangling, h.number.float64)
 
     # Update `FC` module
@@ -473,19 +473,19 @@ proc getHash*(hc: HeaderChainRef; bn: BlockNumber): Opt[Hash32] =
     else:
       return err()
   # Use parent hash of child entry
-  let hdr = hc.kvt.getHeader(bn+1).valueOr:
+  let hdr = hc.getHeader(bn+1).valueOr:
     return err()
   ok(hdr.parentHash)
 
 proc get*(hc: HeaderChainRef; bn: BlockNumber): Opt[Header] =
   ## Retrieve some stashed header.
-  var hdr = hc.kvt.getHeader(bn).valueOr:
+  var hdr = hc.getHeader(bn).valueOr:
     return err()
   ok(move hdr)
 
 proc get*(hc: HeaderChainRef; hash: Hash32): Opt[Header] =
   ## Retrieve some stashed header.
-  var hdr = hc.kvt.getHeader(hash).valueOr:
+  var hdr = hc.getHeader(hash).valueOr:
     if hash == hc.session.headHash:
       return ok(hc.session.head)
     return err()
@@ -633,7 +633,7 @@ proc put*(
 
     # Store on database
     for n in offset .. revTopInx:
-      hc.kvt.putHeader(rev[n])
+      hc.putHeader(rev[n])
 
     # Set new antecedent `ante` and save to disk (if any)
     hc.session.ante = rev[revTopInx]
@@ -686,7 +686,7 @@ proc commit*(hc: HeaderChainRef): Result[void,string] =
     let finHash = hc.chain.latestFinalized.hash
     hc.session.ante =
       if hc.session.head.number <= finNum: hc.session.head
-      else: hc.kvt.getHeader(finHash).expect "valid header"
+      else: hc.getHeader(finHash).expect "valid header"
     hc.session.mode = locked                          # update internal state
     metrics.set(nec_sync_dangling, hc.session.ante.number.float64)
     return ok()
