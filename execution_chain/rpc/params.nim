@@ -18,7 +18,8 @@ import
   ../transaction/call_common,
   ../common/evmforks,
   ../evm/types,
-  ../constants
+  ../constants,
+  ../beacon/web3_eth_conv
 
 const
   ZeroAddr = ZERO_ADDRESS
@@ -68,10 +69,16 @@ proc toTransaction*(vmState: BaseVMState,
   if args.blobVersionedHashes.isSome and args.blobVersionedHashes.get.len == 0:
     return err("blob transaction missing blob hashes")
 
+  # A frame transaction's max fee is a total budget, not a per gas cap
   let
+    isFrameTx = args.frames.isSome
     baseFee = vmState.blockCtx.baseFeePerGas
-    feeCap = args.gasPrice.get(args.maxFeePerGas.get(0.u256))
-    tipCap = args.gasPrice.get(args.maxPriorityFeePerGas.get(0.u256))
+    feeCap =
+      if isFrameTx: 0.u256
+      else: args.gasPrice.get(args.maxFeePerGas.get(0.u256))
+    tipCap =
+      if isFrameTx: 0.u256
+      else: args.gasPrice.get(args.maxPriorityFeePerGas.get(0.u256))
   if not feeCap.isZero or not tipCap.isZero:
     if tipCap > feeCap:
       return err("max priority fee per gas higher than max fee per gas")
@@ -97,6 +104,13 @@ proc toTransaction*(vmState: BaseVMState,
   if not feeCap.isZero and gasLimit.u256 > high(UInt256) div feeCap:
     return err("insufficient funds for gas * price: required balance exceeds 256 bits")
 
+  var frames: seq[TransactionFrame]
+  for frame in args.frames.get(@[]):
+    # TODO: drop this check once nim-web3 decodes mode and flags as uint8.
+    if frame.mode.uint64 > high(uint8) or frame.flags.uint64 > high(uint8):
+      return err("frame mode or flags out of range")
+    frames.add frame.ethFrame
+
   template versionedHashes(args: TransactionArgs): seq[VersionedHash] =
     if args.blobVersionedHashes.isSome:
       args.blobVersionedHashes.get
@@ -109,7 +123,9 @@ proc toTransaction*(vmState: BaseVMState,
     nonce:                args.nonce.get(0.Quantity).AccountNonce,
     gasPrice:             args.gasPrice.get(0.u256),
     maxPriorityFeePerGas: args.maxPriorityFeePerGas.get(0.u256),
-    maxFeePerGas:         args.maxFeePerGas.get(0.u256),
+    maxFeePerGas:
+      if isFrameTx: args.maxFee.get(0.u256)
+      else: args.maxFeePerGas.get(0.u256),
     gasLimit:             gasLimit,
     to:                   args.to,
     value:                args.value.get(0.u256),
@@ -119,7 +135,7 @@ proc toTransaction*(vmState: BaseVMState,
     versionedHashes:      args.versionedHashes,
     authorizationList:    args.authorizationList.get(@[]),
     sender:               args.sender,
-    frames:               args.frames.get(@[]),
+    frames:               frames,
     nonceKeys:            args.nonceKeys.get(@[]),
   ))
 

@@ -168,8 +168,11 @@ proc populateTransactionObject*(tx: Transaction,
     result.authorizationList = Opt.some(tx.authorizationList)
 
   if tx.txType == TxEip8141:
-    result.frames = Opt.some(tx.frames)
+    result.frames = Opt.some(tx.frames.mapIt(it.w3Frame))
     result.nonceKeys = Opt.some(tx.nonceKeys)
+    result.maxFee = Opt.some(tx.maxFeePerGas)
+    if tx.versionedHashes.len > 0:
+      result.blobVersionedHashes = Opt.some(tx.versionedHashes)
 
 proc populateBlockObject*(blockHash: Hash32,
                           blk: Block,

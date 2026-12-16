@@ -350,7 +350,7 @@ proc toTransaction(tx: TransactionObject): Transaction =
     nonce           : tx.nonce.AccountNonce,
     gasPrice        : tx.gasPrice,
     maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.u256),
-    maxFeePerGas    : tx.maxFeePerGas.get(0.u256),
+    maxFeePerGas    : tx.maxFeePerGas.get(tx.maxFee.get(0.u256)),
     gasLimit        : tx.gas.GasInt,
     to              : tx.to,
     value           : tx.value,
@@ -363,7 +363,7 @@ proc toTransaction(tx: TransactionObject): Transaction =
     S               : tx.s,
     authorizationList: authList(tx.authorizationList),
     sender          : tx.`from`,
-    frames          : tx.frames.get(@[]),
+    frames          : ethFrames(tx.frames),
     nonceKeys       : tx.nonceKeys.get(@[]),
   )
 
@@ -451,7 +451,7 @@ proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
     sender: tx.`from`,
     gasLimit: tx.gas.GasInt,
     gasPrice: tx.gasPrice,
-    maxFeePerGas: tx.maxFeePerGas.get(0.u256),
+    maxFeePerGas: tx.maxFeePerGas.get(tx.maxFee.get(0.u256)),
     maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.u256),
     hash: tx.hash,
     payload: tx.input,
@@ -470,7 +470,7 @@ proc toRPCTx(tx: eth_api.TransactionObject): RPCTx =
     else:
       Opt.none(seq[VersionedHash]),
     authorizationList: tx.authorizationList,
-    frames: tx.frames.get(@[]),
+    frames: ethFrames(tx.frames),
     nonceKeys: tx.nonceKeys.get(@[]),
   )
 

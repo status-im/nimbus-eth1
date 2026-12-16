@@ -24,9 +24,10 @@ import
   ../execution_chain/core/eip4844,
   ../execution_chain/utils/utils,
   ../execution_chain/[common, rpc],
-  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common],
+  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common, params],
   ../execution_chain/beacon/web3_eth_conv,
   ../execution_chain/core/gaslimit,
+  ../execution_chain/evm/[state, types],
   ../execution_chain/networking/p2p,
   ../execution_chain/nimbus_desc,
    ./shared_data/eip8282data,
@@ -1690,6 +1691,33 @@ proc rpcMain*() =
       check res.blobGasPrice == Opt.some(1.u256)
       check populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 0, header, com)
         .blobGasUsed.isNone
+
+    test "a frame transaction object reports its fee budget and frame gas limits":
+      var frameTx = tx
+      frameTx.maxFeePerGas = 3.u256
+      frameTx.frames[1] = TransactionFrame(mode: 2, gasLimit: 4, stateGasLimit: 5)
+      frameTx.versionedHashes = @[default(VersionedHash)]
+      let obj = populateTransactionObject(frameTx)
+      check obj.maxFee == Opt.some(3.u256)
+      check obj.frames.get()[1].executionGas == Quantity(4)
+      check obj.frames.get()[1].stateGas == Quantity(5)
+      check obj.blobVersionedHashes == Opt.some(frameTx.versionedHashes)
+
+    test "frame call arguments carry the fee budget and the frame gas limits":
+      let
+        head = env.chain.latestHeader
+        vmState = BaseVMState.new(head, head, com, env.chain.txFrame(head.computeBlockHash))
+        args = TransactionArgs(
+          frames: Opt.some(@[TransactionFrameObject(mode: Quantity(2), executionGas: Quantity(4), stateGas: Quantity(5))]),
+          maxFee: Opt.some(3.u256),
+          maxPriorityFeePerGas: Opt.some(1.u256))
+        res = toTransaction(vmState, args, 0)
+      check res.isOk
+      check res.value.maxFeePerGas == 3.u256
+      check res.value.frames[0].gasLimit == 4
+      check res.value.frames[0].stateGasLimit == 5
+      let outOfRange = TransactionArgs(frames: Opt.some(@[TransactionFrameObject(mode: Quantity(0x102))]))
+      check toTransaction(vmState, outOfRange, 0).isErr
 
     env.close()
 
