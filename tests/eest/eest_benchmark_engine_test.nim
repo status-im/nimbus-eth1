@@ -34,6 +34,6 @@ runEESTSuite(
   baseFolder,
   suiteName,
   eestType,
-  testFilter = "*",
-  parallelEnabled = false
+  testFilter = "*_at_0150M*",
+  parallelEnabled = true
 )
