@@ -50,12 +50,13 @@ EEST_ZKEVM_BENCHMARK_ARCHIVE="fixtures_zkevm-benchmark_0030M.tar.gz"
 EEST_ZKEVM_BENCHMARK_URL="https://github.com/ethereum/execution-specs/releases/download/${EEST_ZKEVM_BENCHMARK_NAME}%40${EEST_ZKEVM_BENCHMARK_VERSION}/${EEST_ZKEVM_BENCHMARK_ARCHIVE}"
 
 # --- Amsterdam Benchmark Release ---
-# One tarball per gas value, selecting 200M version.
-EEST_BENCHMARK_AMSTERDAM_NAME="tests-zkevm-benchmark"
-EEST_BENCHMARK_AMSTERDAM_VERSION="v21.0.5"
+EEST_BENCHMARK_AMSTERDAM_NAME="tests-benchmark"
+EEST_BENCHMARK_AMSTERDAM_VERSION="v0.0.11"
 EEST_BENCHMARK_AMSTERDAM_DIR="${FIXTURES_DIR}/eest_benchmark_amsterdam"
-EEST_BENCHMARK_AMSTERDAM_ARCHIVE="fixtures_zkevm-benchmark_0200M.tar.gz"
+EEST_BENCHMARK_AMSTERDAM_ARCHIVE="fixtures_benchmark.tar.gz"
 EEST_BENCHMARK_AMSTERDAM_URL="https://github.com/ethereum/execution-specs/releases/download/${EEST_BENCHMARK_AMSTERDAM_NAME}%40${EEST_BENCHMARK_AMSTERDAM_VERSION}/${EEST_BENCHMARK_AMSTERDAM_ARCHIVE}"
+
+EEST_BENCHMARK_MEMBERS=(fixtures/blockchain_tests fixtures/blockchain_tests_engine)
 
 download_and_extract() {
   local url="$1"
@@ -63,6 +64,7 @@ download_and_extract() {
   local name="$3"
   local version="$4"
   local archive="$5"
+  local members=("${@:6}")
 
   if [[ ! -d "$dest_dir" ]]; then
     mkdir -p "$dest_dir"
@@ -87,7 +89,7 @@ download_and_extract() {
 
   cd "${FIXTURES_DIR}"
   curl -L "${url}" -o "${archive}"
-  tar -xzf "${archive}" -C "${dest_dir}" --strip-components=1
+  tar -xzf "${archive}" -C "${dest_dir}" --strip-components=1 "${members[@]}"
 
   rm -rf "${dest_dir}/.meta"
 
@@ -121,13 +123,13 @@ for release in "${RELEASES[@]}"; do
       download_and_extract "${EEST_ZKEVM_URL}" "${EEST_ZKEVM_DIR}" "${EEST_ZKEVM_NAME}" "${EEST_ZKEVM_VERSION}" "${EEST_ZKEVM_ARCHIVE}"
       ;;
     benchmark)
-      download_and_extract "${EEST_BENCHMARK_URL}" "${EEST_BENCHMARK_DIR}" "${EEST_BENCHMARK_NAME}" "${EEST_BENCHMARK_VERSION}" "${EEST_BENCHMARK_ARCHIVE}"
+      download_and_extract "${EEST_BENCHMARK_URL}" "${EEST_BENCHMARK_DIR}" "${EEST_BENCHMARK_NAME}" "${EEST_BENCHMARK_VERSION}" "${EEST_BENCHMARK_ARCHIVE}" "${EEST_BENCHMARK_MEMBERS[@]}"
       ;;
     zkevm_benchmark)
       download_and_extract "${EEST_ZKEVM_BENCHMARK_URL}" "${EEST_ZKEVM_BENCHMARK_DIR}" "${EEST_ZKEVM_BENCHMARK_NAME}" "${EEST_ZKEVM_BENCHMARK_VERSION}" "${EEST_ZKEVM_BENCHMARK_ARCHIVE}"
       ;;
     benchmark_amsterdam)
-      download_and_extract "${EEST_BENCHMARK_AMSTERDAM_URL}" "${EEST_BENCHMARK_AMSTERDAM_DIR}" "${EEST_BENCHMARK_AMSTERDAM_NAME}" "${EEST_BENCHMARK_AMSTERDAM_VERSION}" "${EEST_BENCHMARK_AMSTERDAM_ARCHIVE}"
+      download_and_extract "${EEST_BENCHMARK_AMSTERDAM_URL}" "${EEST_BENCHMARK_AMSTERDAM_DIR}" "${EEST_BENCHMARK_AMSTERDAM_NAME}" "${EEST_BENCHMARK_AMSTERDAM_VERSION}" "${EEST_BENCHMARK_AMSTERDAM_ARCHIVE}" "${EEST_BENCHMARK_MEMBERS[@]}"
       ;;
     *)
       echo "Unknown EEST release: ${release}" >&2

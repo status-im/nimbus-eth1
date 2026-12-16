@@ -303,6 +303,10 @@ proc runTest(
   if not env.chain.txFrame(headHash).rootExists(latestStateRoot):
     return err("Latest stateRoot does not exist in the database")
 
+  if unit.postStateHash.isSome and
+      not env.chain.txFrame(headHash).rootExists(unit.postStateHash.get):
+    return err("Latest stateRoot does not match postStateHash " & $unit.postStateHash.get)
+
   ok()
 
 proc processFile*(

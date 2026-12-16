@@ -109,15 +109,27 @@ proc runTest(env: RpcTestEnv, unit: EngineUnitEnv): Result[void, string] =
       if enp.validationError.isSome:
         return err("Expect validation error: " & enp.validationError.value & ", but got none")
 
+    if enp.validationError.isNone and status.status != PayloadExecutionStatus.valid:
+      return err("Expect newPayload status VALID, but got " & $status.status)
+
     let y = env.sendFCU(enp.forkchoiceUpdatedVersion.uint64, enp.params).valueOr:
       return err(error)
 
-    # Test pass if the last block hash equal
-    discard y
+    if enp.validationError.isNone and y.payloadStatus.status != PayloadExecutionStatus.valid:
+      return err("Expect forkchoiceUpdated status VALID, but got " & $y.payloadStatus.status)
 
   let header = env.chain.latestHeader()
   if unit.lastblockhash != header.computeRlpHash:
     return err("last block hash mismatch")
+
+  if unit.postStateHash.isSome:
+    let stateRoot = env.chain.latestTxFrame().getStateRoot().valueOr:
+      return err("Latest stateRoot is not readable")
+    if stateRoot != unit.postStateHash.get:
+      return err(
+        "Latest stateRoot mismatch, got: " & $stateRoot & " expected: " &
+          $unit.postStateHash.get
+      )
 
   ok()
 
