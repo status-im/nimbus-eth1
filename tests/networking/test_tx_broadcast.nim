@@ -1068,35 +1068,6 @@ suite "Tx gossip rate limits":
 
     waitFor runTest()
 
-  test "a peer is rate limited also while the node is syncing":
-    proc runTest() {.async.} =
-      # The genesis timestamp is old, so the node counts as syncing.
-      let
-        env = newBroadcastTestEnv(baseGenesisFile)
-        peer = env.wire.fakePeer(1)
-        txs = TokenBucket.new(10, ZeroDuration)     # refilled by the test only
-        hashes = TokenBucket.new(10, ZeroDuration)
-      check env.wire.syncerRunning()
-      env.wire.peerQuotas.put(peer.id, PeerGossipQuota(
-        txs: txs, hashes: hashes,
-        importTime: TokenBucket.new(1_000_000, ZeroDuration)))
-
-      let
-        pushed = env.wire.handleTransactionsBroadcast(unsignedTxs(0, 20), peer)
-        announced = env.wire.handleTxHashesBroadcast(announcement(0, 20), peer)
-      check:
-        not pushed.finished()
-        not announced.finished()
-
-      txs.replenish(10)
-      hashes.replenish(10)
-      await pushed
-      await announced
-
-      await env.close()
-
-    waitFor runTest()
-
   test "pushed transactions and announced hashes have separate rate limits":
     proc runTest() {.async.} =
       let
@@ -1425,6 +1396,39 @@ suite "Tx gossip message limits":
       await Responder(peer: peer, reqId: 1).pooledTransactions(
         newSeq[PooledTransaction](MAX_POOLED_TXS_REQUEST + 1))
       check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "tx gossip is not decoded while the node is syncing":
+    proc runTest() {.async.} =
+      # The genesis timestamp is old, so the nodes count as syncing.
+      var
+        env1 = newBroadcastTestEnv(baseGenesisFile)
+        env2 = newBroadcastTestEnv(baseGenesisFile)
+      let peer = await connectPair(env1, env2)
+      check:
+        not peer.isNil
+        env2.wire.syncerRunning()
+
+      # The item counts pass the checks before decoding, the items do not
+      # decode: env2 would disconnect if it decoded them.
+      block:
+        await eth71.rlpxSendMessage(peer, TransactionMsg, @[1'u64, 2'u64])
+      block:
+        await eth71.rlpxSendMessage(peer, NewPooledTransactionHashesMsg,
+          @[2'u8], @[100'u64], @[@[1'u8, 2, 3]])
+
+      # env2 handles the messages of a peer in order, so it handled both by
+      # the time it answers this request.
+      let respOpt = await peer.getBlockHeaders(BlockHeadersRequest(
+        startBlock: BlockHashOrNumber(isHash: false, number: 0),
+        maxResults: 1), timeout = chronos.seconds(3))
+      check:
+        respOpt.isSome()
+        peer.connectionState == Connected
 
       await env2.close()
       await env1.close()
