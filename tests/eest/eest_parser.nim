@@ -174,6 +174,19 @@ type
   EngineReorgFixture* = object
     units*: seq[EngineReorgUnitDesc]
 
+  ## Sync Test Types
+  SyncUnitEnv* = object of UnitEnv
+    postState*: GenesisAlloc
+    engineNewPayloads*: seq[PayloadItem]
+    syncPayload*: Opt[PayloadItem]
+
+  SyncUnitDesc* = object
+    name*: string
+    unit*: SyncUnitEnv
+
+  SyncFixture* = object
+    units*: seq[SyncUnitDesc]
+
 GenesisHeader.useDefaultReaderIn EthJson
 PayloadItem.useDefaultReaderIn EthJson
 EngineUnitEnv.useDefaultReaderIn EthJson
@@ -185,6 +198,7 @@ RlpDecoded.useDefaultReaderIn EthJson
 TransactionUnitEnv.useDefaultReaderIn EthJson
 EngineReorgBlock.useDefaultReaderIn EthJson
 EngineReorgUnitEnv.useDefaultReaderIn EthJson
+SyncUnitEnv.useDefaultReaderIn EthJson
 
 template wrapValueError*(body: untyped) =
   try:
@@ -329,6 +343,13 @@ proc readValue*(
     parseObject(r, key):
       val.units.add EngineReorgUnitDesc(name: key, unit: r.readValue(EngineReorgUnitEnv))
 
+proc readValue*(
+    r: var JsonReader[EthJson], val: var SyncFixture
+) {.gcsafe, raises: [IOError, SerializationError].} =
+  wrapValueError:
+    parseObject(r, key):
+      val.units.add SyncUnitDesc(name: key, unit: r.readValue(SyncUnitEnv))
+
 func to*(x: Opt[Quantity], _: type Opt[uint64]): Opt[uint64] =
   if x.isSome:
     Opt.some(x.value.uint64)
@@ -386,3 +407,6 @@ proc parseFixture*(fileName: string, _: type TransactionFixture): TransactionFix
 
 proc parseFixture*(fileName: string, _: type EngineReorgFixture): EngineReorgFixture =
   parseAnyFixture(fileName, EngineReorgFixture)
+
+proc parseFixture*(fileName: string, _: type SyncFixture): SyncFixture =
+  parseAnyFixture(fileName, SyncFixture)
