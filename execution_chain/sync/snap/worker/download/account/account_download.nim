@@ -30,8 +30,8 @@ proc accountDownloadMetricsReset*(ctx: SnapCtxRef) =
   ctx.accEtaInit()
 
 proc accountDownloadMetricsUpdate*(ctx: SnapCtxRef) =
-  if ctx.accUnproc.synced():
-    let w = 1.0 - ctx.accUnproc.totalRatio
+  if ctx.pool.sharedDownload.accUnproc.synced():
+    let w = 1.0 - ctx.pool.sharedDownload.accUnproc.totalRatio()
     metrics.set(nec_snap_accounts_coverage, w)
     ctx.accEtaUpdate w
 
@@ -45,28 +45,28 @@ proc accountDownloadCommit*(
   ## cache DB.
   ##
   # Update missing accounts list
-  if not ctx.accUnproc.synced():
+  if not ctx.pool.sharedDownload.accUnproc.synced():
     error info & ": Cannot commit while unsynced accounts ranges"
     return err(ENoDataAvailable)
-  if ctx.accUnproc.borrowed.chunks != 0:
+  if ctx.pool.sharedDownload.accUnproc.borrowed.chunks != 0:
     error info & ": Cannot update while processing account ranges",
-      nLockedAccountRanges=ctx.accUnproc.borrowed.chunks
+      nLockedAccountRanges=ctx.pool.sharedDownload.accUnproc.borrowed.chunks
     return err(EAccountLock)
 
   let adb = ctx.pool.cacheDB
   var accState = adb.getAccMissingIntv(info).valueOr:
     return err(ECacheError)
 
-  # Note that `ctx.accUnproc.unprocessed` is a reference to data that will
-  # be written back to the cache DB. The `ctx.accUnproc` object will not be
-  # changed.
-  accState.ranges = ctx.accUnproc.unprocessed
+  # Note that `.sharedDownload.accUnproc.unprocessed` is a reference to data
+  # that will be written back to the cache DB. The `.sharedDownload.accUnproc`
+  # object will not be changed.
+  accState.ranges = ctx.pool.sharedDownload.accUnproc.unprocessed
   accState.cycle.inc                                # this seals the commit
   adb.putAccMissingIntv(accState, info).isOkOr:
     return err(ECacheError)
 
   accState.ranges = ItemKeyRangeSet(nil)            # force GC to release ref
-  ctx.accUnproc.clear()                             # reset global account
+  ctx.pool.sharedDownload.accUnproc.clear()         # reset global account
   ok()
 
 template accountDownload*(
@@ -93,12 +93,14 @@ template accountDownload*(
       root {.inject,used.} = stateRoot.toStr        # logging ony
 
       ivReq {.inject.} =
-        ctx.accUnproc.fetchLeast(unprocAccountsRangeMax).valueOr:
+        ctx.pool.sharedDownload.accUnproc.fetchLeast(
+                                   unprocAccountsRangeMax).valueOr:
           bodyRc = typeof(bodyRc).err(ECompleted)
           break body                                # return err()
 
       data = buddy.fetchAccounts(stateRoot, ivReq).valueOr:
-        ctx.accUnproc.commit(ivReq, ivReq)          # registry roll back
+        # Accounts registry roll back
+        ctx.pool.sharedDownload.accUnproc.commit(ivReq, ivReq)
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # return err()
 
@@ -109,7 +111,8 @@ template accountDownload*(
         buddy.ctrl.zombie = true                    # peer not useful
         debug info & ": Accounts validation failed", peer, root, pivot=number,
           ivReq=ivReq.flStr, nAccounts, nProof, syncState=($buddy.syncState)
-        ctx.accUnproc.commit(ivReq, ivReq)          # registry roll back
+        # Accounts registry roll back
+        ctx.pool.sharedDownload.accUnproc.commit(ivReq, ivReq)
         bodyRc = typeof(bodyRc).err(EValidationError)
         break body                                  # return err()
 
@@ -141,27 +144,30 @@ template accountDownload*(
           var data: CacheStoMissingIntvData
           data.ranges = ItemKeyRangeSet.init ItemKeyRangeMax
           adb.putStoMissingIntv(w.accHash, data, info).isOkOr:
+            # Accounts registry roll back
+            ctx.pool.sharedDownload.accUnproc.commit(ivReq, ivReq)
             bodyRc = typeof(bodyRc).err(ECacheError)
-            ctx.accUnproc.commit(ivReq, ivReq)      # registry roll back
             break body                              # return err()
 
         if acc.codeHash != EMPTY_CODE_HASH:
           adb.putMissingBlob(w.accHash, info).isOkOr:
+            # Accounts registry roll back
+            ctx.pool.sharedDownload.accUnproc.commit(ivReq, ivReq)
             bodyRc = typeof(bodyRc).err(ECacheError)
-            ctx.accUnproc.commit(ivReq, ivReq)      # registry roll back
             break body                              # return err()
 
       adb.putFlatAcc(w.accHash, acc, info).isOkOr:
+        # Accounts registry roll back
+        ctx.pool.sharedDownload.accUnproc.commit(ivReq, ivReq)
         bodyRc = typeof(bodyRc).err(ECacheError)
-        ctx.accUnproc.commit(ivReq, ivReq)          # registry roll back
         break body
       # End `for w..`
 
     # Update missing intervals registry
     if limit < ivReq.maxPt:
-      ctx.accUnproc.commit(ivReq, limit+1, ivReq.maxPt)
+      ctx.pool.sharedDownload.accUnproc.commit(ivReq, limit+1, ivReq.maxPt)
     else:
-      ctx.accUnproc.commit(ivReq)
+      ctx.pool.sharedDownload.accUnproc.commit(ivReq)
 
     # Update metrics
     ctx.accountDownloadMetricsUpdate()

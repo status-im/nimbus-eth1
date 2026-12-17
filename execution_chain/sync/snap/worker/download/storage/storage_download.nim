@@ -176,7 +176,7 @@ proc fetchAndLockStoList(
     # Check whether the storage sub-MPT for this account was cached at a
     # previous session and the corresponding data record for this account
     # has not been updated, yet.
-    if buddy.ctx.accUnproc.covered w.accPath.to(ItemKey):
+    if buddy.ctx.pool.sharedDownload.accUnproc.covered w.accPath.to(ItemKey):
       continue                                      # come back later
 
     if w.data.ranges.isFullRange():
@@ -386,13 +386,14 @@ template storageDownloadCommit*(
   ##
   var bodyRc = Result[void,ErrorType].err(EGeneric)
   block body:
-    if not ctx.accUnproc.synced():
+    if not ctx.pool.sharedDownload.accUnproc.synced():
       error info & ": Cannot commit while unsynced accounts ranges"
       bodyRc = typeof(bodyRc).err(ENoDataAvailable)
       break body
-    if ctx.accUnproc.borrowed.chunks != 0:          # clean accounts registry?
+    # Check for clean accounts registry.
+    if ctx.pool.sharedDownload.accUnproc.borrowed.chunks != 0:
       error info & ": Cannot update while processing account ranges",
-        nLockedAccountRanges=ctx.accUnproc.borrowed.chunks
+        nLockedAccountRanges=ctx.pool.sharedDownload.accUnproc.borrowed.chunks
       bodyRc = typeof(bodyRc).err(EAccountLock)
       break body                                    # failed
 
@@ -412,7 +413,8 @@ template storageDownloadCommit*(
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body
       # Mark account deleted while leaving the record in the database.
-      discard ctx.accUnproc.unprocessed.merge(w.accPath.to(ItemKey))
+      discard ctx.pool.sharedDownload.accUnproc.unprocessed.merge(
+                                                     w.accPath.to(ItemKey))
       nPartMpt.inc
       timer.yieldThread()
 

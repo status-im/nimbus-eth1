@@ -84,7 +84,7 @@ proc downloadReady(
       ): Opt[DownloadInfo] =
   let adb = ctx.pool.cacheDB
   var w: DownloadInfo
-  w.accDone = ctx.accUnproc.synced() and ctx.accUnproc.chunks() == 0
+  w.accDone = ctx.pool.sharedDownload.accUnproc.synced() and ctx.pool.sharedDownload.accUnproc.chunks() == 0
   w.stoDone = not ?adb.hasStoMissingIntv(info) and not ?adb.hasStoLock(info)
   w.codeDone = not ?adb.hasMissingBlob(info) and not ?adb.hasCodeLock(info)
   ok(w)
@@ -197,10 +197,11 @@ proc downloadInit*(
     ctx: SnapCtxRef;
     info: static[string];
       ): Opt[void] =
-  ## Initialise download. If successful, the accounts register `ctx.accUnproc`
-  ## is marked `synced` and the `pivot` is non-zero.
+  ## Initialise download. If successful, the accounts register
+  ## `.sharedDownload.accUnproc` is marked `synced` and the `pivot`
+  ## is non-zero.
   ##
-  if not ctx.accUnproc.synced():
+  if not ctx.pool.sharedDownload.accUnproc.synced():
     # Update state number that can be advanced to
     ctx.pool.forwardNum = ctx.getLastBalNum()       # can forward to that state
 
@@ -208,11 +209,12 @@ proc downloadInit*(
     if ?adb.hasAccMissingIntv(info):                # have an account state?
       let accState = ?adb.getAccMissingIntv(info)
       if accState.number == 0:                      # should not happen
-        ctx.accUnproc.clear()
+        ctx.pool.sharedDownload.accUnproc.clear()
         return err()
-      ctx.accUnproc.unprocessed = accState.ranges   # copy persistent reference
+      # Initialise. Copy persistentent reference from cache DB
+      ctx.pool.sharedDownload.accUnproc.unprocessed = accState.ranges
       ctx.pool.pivotNum = accState.number           # set pivot
-      ctx.accUnproc.synced = true
+      ctx.pool.sharedDownload.accUnproc.synced = true
       if (accState.cycle and 1u) == 0:
         info info & ": Continue downloading pivot state data",
           pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum,
@@ -233,14 +235,14 @@ proc downloadInit*(
       var accRng = ItemKeyRangeSet.init ItemKeyRangeMax
       ?adb.putAccMissingIntv(number, 0u, accRng, info)  # new state
       accRng = ItemKeyRangeSet(nil)                 # clear memory
-      ctx.accUnproc.init ItemKeyRangeMax
-      ctx.accUnproc.synced = true
+      ctx.pool.sharedDownload.accUnproc.init ItemKeyRangeMax
+      ctx.pool.sharedDownload.accUnproc.synced = true
       ctx.pool.pivotNum = number                    # set pivot
       info info & ": Start downloading pivot state data",
         pivot=ctx.pool.pivotNum, forward=ctx.pool.forwardNum, cycle=1
 
   elif ctx.pool.pivotNum == 0:                      # should not happen
-    ctx.accUnproc.clear()
+    ctx.pool.sharedDownload.accUnproc.clear()
     return err()
 
   ctx.accountDownloadMetricsUpdate()
@@ -289,7 +291,7 @@ template downloadRollback*(
   ##
   var bodyRc = Opt[void].err()
   block body:
-    if not ctx.accUnproc.synced():
+    if not ctx.pool.sharedDownload.accUnproc.synced():
       error info & ": Cannot rollback when accounts are unsynced"
       break body
     let adb = ctx.pool.cacheDB
@@ -304,9 +306,10 @@ template downloadRollback*(
     # cached reference state. The cached `cycle` number stays the same.
     # This can be used for discerning `commit` (odd cycle) from
     # `rollback` (even cycle.)
-    ctx.accUnproc.clear()                           # reset account accounting
-    ctx.accUnproc.unprocessed = accState.ranges     # copy persistent reference
-    ctx.accUnproc.synced = true
+    ctx.pool.sharedDownload.accUnproc.clear()       # reset account accounting
+    # Re-initialise. Copy persistent reference from cache DB
+    ctx.pool.sharedDownload.accUnproc.unprocessed = accState.ranges
+    ctx.pool.sharedDownload.accUnproc.synced = true
     accState.ranges = ItemKeyRangeSet(nil)          # no more needed (see GC)
 
     warn info & ": Rolled back downloaded state"
@@ -415,7 +418,7 @@ template downloadState*(
     if didSomething:
       chronicles.info info & ": Downloaded pivot state data", peer,
         pivot=ctx.pool.pivotNum,
-        accCoverage=(1.0 - ctx.accUnproc.totalRatio).pcStr,
+        accCoverage=(1.0 - ctx.pool.sharedDownload.accUnproc.totalRatio).pcStr,
         accountsDone=data.accDone, storageDone=data.stoDone,
         codeDone=data.codeDone, nSyncPeers=ctx.nSyncPeers()
       discard
