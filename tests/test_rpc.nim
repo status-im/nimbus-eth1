@@ -7,7 +7,7 @@
 
 import
   chronicles,
-  std/[json, typetraits, math, strutils],
+  std/[json, typetraits, math, strutils, sequtils],
   asynctest,
   web3/eth_api,
   stew/byteutils,
@@ -24,9 +24,10 @@ import
   ../execution_chain/core/eip4844,
   ../execution_chain/utils/utils,
   ../execution_chain/[common, rpc],
-  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common],
+  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common, params],
   ../execution_chain/beacon/web3_eth_conv,
   ../execution_chain/core/gaslimit,
+  ../execution_chain/evm/[state, types],
   ../execution_chain/networking/p2p,
   ../execution_chain/nimbus_desc,
    ./shared_data/eip8282data,
@@ -296,6 +297,9 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
     params.config.amsterdamTime = Opt.some(0.EthTime)
     params.genesis.alloc[BUILDER_DEPOSIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderDepositRequestCode)
     params.genesis.alloc[BUILDER_EXIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderExitRequestCode)
+
+  if envFork >= Bogota:
+    params.config.bogotaTime = Opt.some(0.EthTime)
 
   let
     com   = setupCom(params)
@@ -1624,6 +1628,96 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(amsterdamSystemContracts)
+
+    env.close()
+
+  suite "Remote Procedure Calls - Bogota":
+    var env = setupEnv(Bogota)
+    let
+      com = env.com
+      tx = Transaction(
+        txType: TxEip8141,
+        sender: signer,
+        frames: @[TransactionFrame(), TransactionFrame()])
+      header = Header(number: 1, baseFeePerGas: Opt.some(7.u256))
+      firstLog = Log(address: contractAddress, topics: @[default(Bytes32)])
+      secondLog = Log(address: revertAddress, data: @[1'u8])
+
+    proc frameTxReceipt(firstStatus, secondStatus: uint8): StoredReceipt =
+      StoredReceipt(
+        receiptType: Eip8141Receipt,
+        cumulativeGasUsed: 100,
+        payer: signer,
+        frameReceipts: @[
+          FrameReceipt(status: firstStatus, gasUsed: 30, stateGasUsed: 12, logs: @[firstLog]),
+          FrameReceipt(status: secondStatus, gasUsed: 20, logs: @[secondLog])])
+
+    test "a frame transaction receipt reports the logs of its frames":
+      let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)
+      check res.status == Opt.some(Quantity(1))
+      check res.logs.mapIt(it.address) == @[firstLog.address, secondLog.address]
+      check res.logs.mapIt(it.logIndex) == @[Opt.some(Quantity(5)), Opt.some(Quantity(6))]
+      check res.logsBloom == FixedBytes[256] calcLogsBloom(@[firstLog, secondLog])
+
+    test "a frame transaction fails when one of its frames failed or was skipped":
+      for status in [0'u8, 2]:
+        let res = populateReceipt(frameTxReceipt(1, status), 100, tx, 0, 0, header, com)
+        check res.status == Opt.some(Quantity(0))
+
+    test "a frame receipt reports both gas dimensions and the logs of its frame":
+      let frames = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com).frameReceipts.get
+      check frames.mapIt(it.gasUsed) == @[Quantity(42), Quantity(20)]
+      check frames.mapIt(it.executionGasUsed) == @[Quantity(30), Quantity(20)]
+      check frames.mapIt(it.stateGasUsed) == @[Quantity(12), Quantity(0)]
+      check frames.mapIt(it.logs.mapIt(it.logIndex)) ==
+        @[@[Opt.some(Quantity(5))], @[Opt.some(Quantity(6))]]
+
+    test "a frame transaction's effective gas price is its GASPRICE":
+      var priced = tx
+      priced.maxPriorityFeePerGas = 5.u256
+      priced.maxFeePerGas = 1.u256
+      let noBaseFee = Header(number: 1, baseFeePerGas: Opt.some(0.u256))
+      check populateReceipt(frameTxReceipt(1, 1), 100, priced, 0, 0, noBaseFee, com)
+        .effectiveGasPrice == 0.u256
+      priced.maxFeePerGas = oneETH
+      check populateReceipt(frameTxReceipt(1, 1), 100, priced, 0, 0, noBaseFee, com)
+        .effectiveGasPrice == 5.u256
+
+    test "a frame transaction carrying blobs reports its blob gas":
+      var withBlob = tx
+      withBlob.versionedHashes = @[default(VersionedHash)]
+      let res = populateReceipt(frameTxReceipt(1, 1), 100, withBlob, 0, 0, header, com)
+      check res.blobGasUsed == Opt.some(Quantity(GAS_PER_BLOB.uint64))
+      check res.blobGasPrice == Opt.some(1.u256)
+      check populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 0, header, com)
+        .blobGasUsed.isNone
+
+    test "a frame transaction object reports its fee budget and frame gas limits":
+      var frameTx = tx
+      frameTx.maxFeePerGas = 3.u256
+      frameTx.frames[1] = TransactionFrame(mode: 2, gasLimit: 4, stateGasLimit: 5)
+      frameTx.versionedHashes = @[default(VersionedHash)]
+      let obj = populateTransactionObject(frameTx)
+      check obj.maxFee == Opt.some(3.u256)
+      check obj.frames.get()[1].executionGas == Quantity(4)
+      check obj.frames.get()[1].stateGas == Quantity(5)
+      check obj.blobVersionedHashes == Opt.some(frameTx.versionedHashes)
+
+    test "frame call arguments carry the fee budget and the frame gas limits":
+      let
+        head = env.chain.latestHeader
+        vmState = BaseVMState.new(head, head, com, env.chain.txFrame(head.computeBlockHash))
+        args = TransactionArgs(
+          frames: Opt.some(@[TransactionFrameObject(mode: Quantity(2), executionGas: Quantity(4), stateGas: Quantity(5))]),
+          maxFee: Opt.some(3.u256),
+          maxPriorityFeePerGas: Opt.some(1.u256))
+        res = toTransaction(vmState, args, 0)
+      check res.isOk
+      check res.value.maxFeePerGas == 3.u256
+      check res.value.frames[0].gasLimit == 4
+      check res.value.frames[0].stateGasLimit == 5
+      let outOfRange = TransactionArgs(frames: Opt.some(@[TransactionFrameObject(mode: Quantity(0x102))]))
+      check toTransaction(vmState, outOfRange, 0).isErr
 
     env.close()
 

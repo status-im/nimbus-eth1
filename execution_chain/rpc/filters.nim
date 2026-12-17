@@ -12,7 +12,8 @@ import
   eth/bloom as bFilter,
   stint,
   ./rpc_types,
-  ../core/tx_hash
+  ../core/tx_hash,
+  ../utils/utils
 
 export rpc_types
 
@@ -85,7 +86,7 @@ proc deriveLogs*(
     var txHash = default(Hash32)
     var txHashReady = false
 
-    for log in receipt.logs:
+    for log in receipt.txLogs:
       if log.match(filterOptions.address, filterOptions.topics):
         if not txHashReady:
           # Resolve the transaction hash lazily: only matching logs need it, and
