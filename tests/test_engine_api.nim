@@ -15,7 +15,10 @@ import
   json_rpc/rpcserver,
   unittest2
 
-from web3/engine_api import engine_getPayloadV3
+from web3/engine_api import
+  engine_getPayloadV3,
+  engine_getPayloadBodiesByRangeV1,
+  engine_getPayloadBodiesByRangeV2
 
 import
   eth/common/keys,
@@ -27,6 +30,7 @@ import
   ../execution_chain/common,
   ../execution_chain/transaction,
   ../execution_chain/core/chain,
+  ../execution_chain/core/chain/forked_chain/chain_branch,
   ../execution_chain/core/tx_pool,
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/beacon/beacon_engine,
@@ -55,6 +59,8 @@ type
     name: string
     fork: HardFork
     genesisFile: string
+    baseDistance: Opt[uint64]
+    persistBatchSize: Opt[uint64]
     testProc: proc(env: TestEnv): Result[void, string]
 
 NewPayloadV4Params.useDefaultSerializationIn EthJson
@@ -89,27 +95,28 @@ proc setupClient(port: Port): RpcHttpClient =
   waitFor client.connect("127.0.0.1", port, false)
   return client
 
-proc setupEnv(envFork: HardFork = MergeFork,
-              genesisFile: string = defaultGenesisFile): TestEnv =
-  doAssert(envFork >= MergeFork)
+proc setupEnv(spec: TestSpec): TestEnv =
+  doAssert(spec.fork >= MergeFork)
 
   let
+    genesisFile = if spec.genesisFile.len > 0: spec.genesisFile
+                  else: defaultGenesisFile
     config = setupConfig(genesisFile)
     params = config.computeNetworkParams()
 
-  if envFork >= Shanghai:
+  if spec.fork >= Shanghai:
     params.config.shanghaiTime = Opt.some(0.EthTime)
 
-  if envFork >= Cancun:
+  if spec.fork >= Cancun:
     params.config.cancunTime = Opt.some(0.EthTime)
 
-  if envFork >= Prague:
+  if spec.fork >= Prague:
     params.config.pragueTime = Opt.some(0.EthTime)
 
-  if envFork >= Osaka:
+  if spec.fork >= Osaka:
     params.config.osakaTime = Opt.some(0.EthTime)
 
-  if envFork >= Amsterdam:
+  if spec.fork >= Amsterdam:
     params.config.bpo1Time = Opt.some(0.EthTime)
     params.config.bpo2Time = Opt.some(0.EthTime)
     params.config.amsterdamTime = Opt.some(0.EthTime)
@@ -125,8 +132,12 @@ proc setupEnv(envFork: HardFork = MergeFork,
       GenesisAccount(balance: 1_000_000_000_000_000_000.u256)
 
   let
+    baseDistance = spec.baseDistance.get(128'u64)
+    persistBatchSize = spec.persistBatchSize.get(4'u64)
     com   = setupCom(config, params)
-    chain = ForkedChainRef.init(com)
+    chain = ForkedChainRef.init(com,
+              baseDistance = baseDistance,
+              persistBatchSize = persistBatchSize)
     txPool = TxPoolRef.new(chain)
 
   let
@@ -952,6 +963,196 @@ proc getPayloadBodiesByHashV2ReturnsBALForBlocksWithoutWD(env: TestEnv): Result[
 
   ok()
 
+proc getPayloadBodiesByRangeV1ServesFromFcuHead(env: TestEnv): Result[void, string] =
+  let
+    client = env.client
+    header = ? client.latestHeader()
+
+  var
+    wd = WithdrawalV1(
+      index: w3Qty(0'u64),
+      validatorIndex: w3Qty(0'u64),
+      address: wdAddress,
+      amount: w3Qty(1'u64),
+    )
+    update = ForkchoiceState(
+      headBlockHash: header.computeBlockHash
+    )
+    time = getTime().toUnix
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(time + 1),
+      prevRandao:            default(Bytes32),
+      suggestedFeeRecipient: default(Address),
+      withdrawals:           Opt.some(@[wd]),
+      parentBeaconBlockRoot: Opt.some(default(Hash32)),
+      #slotNumber:            Opt.some(w3Qty(9'u64)),
+      #targetGasLimit:        Opt.some(w3Qty(60_000_000'u64)),
+    )
+    branch: Hash32
+    prevHead: Hash32
+
+  for i in 0..8:
+    let
+      fcuRes = ? client.forkchoiceUpdated(Version.V3, update, Opt.some(attr))
+      bundle = ? client.getPayload(Version.V5, fcuRes.payloadId.get)
+      npRes = ? client.newPayloadV4(bundle.executionPayload,
+                  Opt.some(default(seq[Hash32])),
+                  attr.parentBeaconBlockRoot,
+                  bundle.executionRequests)
+    time = time + 7
+    update.headBlockHash = npRes.latestValidHash.valueOr:
+                             return err("latestValidHash expected")
+    wd.amount = w3Qty(wd.amount.uint64 + 1)
+    attr.withdrawals = Opt.some(@[wd])
+    attr.timestamp = w3Qty(time)
+    if i == 4:
+      branch = update.headBlockHash
+
+    if i == 8:
+      prevHead = update.headBlockHash
+
+  var
+    fcuRes = ? client.forkchoiceUpdated(Version.V3, ForkchoiceState(
+      headBlockHash: prevHead,
+      finalizedBlockHash: branch
+    ))
+
+  update.headBlockHash = branch
+  attr.withdrawals = Opt.some(newSeq[WithdrawalV1]())
+  for i in 6..8:
+    let
+      fcuRes = ? client.forkchoiceUpdated(Version.V3, update, Opt.some(attr))
+      bundle = ? client.getPayload(Version.V5, fcuRes.payloadId.get)
+      npRes = ? client.newPayloadV4(bundle.executionPayload,
+                  Opt.some(default(seq[Hash32])),
+                  attr.parentBeaconBlockRoot,
+                  bundle.executionRequests)
+    time = time + 7
+    update.headBlockHash = npRes.latestValidHash.valueOr:
+                             return err("latestValidHash expected")
+    attr.timestamp = w3Qty(time)
+
+  update.headBlockHash = prevHead
+  fcuRes = ? client.forkchoiceUpdated(Version.V3, update)
+
+  if fcuRes.payloadStatus.latestValidHash != Opt.some(prevHead):
+    return err("unexpected latestValidHash")
+
+  if env.chain.base.number != 5:
+    return err("unexpected base number")
+
+  try:
+    # start from 4, count 5 blocks
+    let res = waitFor client.engine_getPayloadBodiesByRangeV1(4.Quantity, 5.Quantity)
+    if res.len != 5:
+      return err("unexpected result length")
+    for i, x in res:
+      if x.isNone:
+        return err("all blocks must exists")
+
+      if x.get().withdrawals.get()[0].amount != (4 + i).Quantity:
+        return err("mismatch withdrawal amount")
+
+  except CatchableError as exc:
+    return err(exc.msg)
+
+  ok()
+
+proc getPayloadBodiesByRangeV2ServesFromFcuHead(env: TestEnv): Result[void, string] =
+  let
+    client = env.client
+    header = ? client.latestHeader()
+
+  var
+    wd = WithdrawalV1(
+      index: w3Qty(0'u64),
+      validatorIndex: w3Qty(0'u64),
+      address: wdAddress,
+      amount: w3Qty(1'u64),
+    )
+    update = ForkchoiceState(
+      headBlockHash: header.computeBlockHash
+    )
+    time = getTime().toUnix
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(time + 1),
+      prevRandao:            default(Bytes32),
+      suggestedFeeRecipient: default(Address),
+      withdrawals:           Opt.some(@[wd]),
+      parentBeaconBlockRoot: Opt.some(default(Hash32)),
+      slotNumber:            Opt.some(w3Qty(9'u64)),
+      targetGasLimit:        Opt.some(w3Qty(60_000_000'u64)),
+    )
+    branch: Hash32
+    prevHead: Hash32
+
+  for i in 0..8:
+    let
+      fcuRes = ? client.forkchoiceUpdated(Version.V4, update, Opt.some(attr))
+      bundle = ? client.getPayload(Version.V6, fcuRes.payloadId.get)
+      npRes = ? client.newPayloadV5(bundle.executionPayload,
+                  Opt.some(default(seq[Hash32])),
+                  attr.parentBeaconBlockRoot,
+                  bundle.executionRequests)
+    time = time + 7
+    update.headBlockHash = npRes.latestValidHash.valueOr:
+                             return err("latestValidHash expected")
+    wd.amount = w3Qty(wd.amount.uint64 + 1)
+    attr.withdrawals = Opt.some(@[wd])
+    attr.timestamp = w3Qty(time)
+    if i == 4:
+      branch = update.headBlockHash
+
+    if i == 8:
+      prevHead = update.headBlockHash
+
+  var
+    fcuRes = ? client.forkchoiceUpdated(Version.V4, ForkchoiceState(
+      headBlockHash: prevHead,
+      finalizedBlockHash: branch
+    ))
+
+  update.headBlockHash = branch
+  attr.withdrawals = Opt.some(newSeq[WithdrawalV1]())
+  for i in 6..8:
+    let
+      fcuRes = ? client.forkchoiceUpdated(Version.V4, update, Opt.some(attr))
+      bundle = ? client.getPayload(Version.V6, fcuRes.payloadId.get)
+      npRes = ? client.newPayloadV5(bundle.executionPayload,
+                  Opt.some(default(seq[Hash32])),
+                  attr.parentBeaconBlockRoot,
+                  bundle.executionRequests)
+    time = time + 7
+    update.headBlockHash = npRes.latestValidHash.valueOr:
+                             return err("latestValidHash expected")
+    attr.timestamp = w3Qty(time)
+
+  update.headBlockHash = prevHead
+  fcuRes = ? client.forkchoiceUpdated(Version.V4, update)
+
+  if fcuRes.payloadStatus.latestValidHash != Opt.some(prevHead):
+    return err("unexpected latestValidHash")
+
+  if env.chain.base.number != 5:
+    return err("unexpected base number")
+
+  try:
+    # start from 4, count 5 blocks
+    let res = waitFor client.engine_getPayloadBodiesByRangeV2(4.Quantity, 5.Quantity)
+    if res.len != 5:
+      return err("unexpected result length")
+    for i, x in res:
+      if x.isNone:
+        return err("all blocks must exists")
+
+      if x.get().withdrawals.get()[0].amount != (4 + i).Quantity:
+        return err("mismatch withdrawal amount")
+
+  except CatchableError as exc:
+    return err(exc.msg)
+
+  ok()
+
 const testList = [
   TestSpec(
     name: "Basic cycle",
@@ -1054,18 +1255,28 @@ const testList = [
     fork: Amsterdam,
     testProc: getPayloadBodiesByHashV2ReturnsBALForBlocksWithoutWD
   ),
+  TestSpec(
+    name: "getPayloadBodiesByRangeV1 serves from fcu head",
+    fork: Osaka,
+    baseDistance: Opt.some(3'u64),
+    persistBatchSize: Opt.some(1'u64),
+    testProc: getPayloadBodiesByRangeV1ServesFromFcuHead
+  ),
+  TestSpec(
+    name: "getPayloadBodiesByRangeV2 serves from fcu head",
+    fork: Amsterdam,
+    baseDistance: Opt.some(3'u64),
+    persistBatchSize: Opt.some(1'u64),
+    testProc: getPayloadBodiesByRangeV2ServesFromFcuHead
+  ),
   ]
 
 suite "Engine API":
-  for z in testList:
-    test z.name:
-      let genesisFile = if z.genesisFile.len > 0:
-                          z.genesisFile
-                        else:
-                          defaultGenesisFile
-      let env = setupEnv(z.fork, genesisFile)
-      let res = z.testProc(env)
+  for spec in testList:
+    test spec.name:
+      let env = setupEnv(spec)
+      let res = spec.testProc(env)
       if res.isErr:
-        debugEcho "FAILED TO EXECUTE ", z.name, ": ", res.error
+        debugEcho "FAILED TO EXECUTE ", spec.name, ": ", res.error
       check res.isOk
       env.close()
