@@ -848,6 +848,48 @@ suite "Tx propagation":
 
     waitFor runTest()
 
+  test "a blob tx fetched before the tx filling its nonce gap is fetched again":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var env1 = newBroadcastTestEnv(genesisPath)
+      var env2 = newBroadcastTestEnv(genesisPath)
+
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        ptx0 = env2.makeSignedBlobTx(0)
+        ptx1 = env2.makeSignedBlobTx(1)
+        hash1 = ptx1.tx.computeRlpHash
+      check:
+        env2.txPool.addTx(ptx0).isOk
+        env2.txPool.addTx(ptx1).isOk
+
+      template announce(ptx: PooledTransaction) =
+        await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+          txTypes: @[ptx.tx.txType.byte],
+          txSizes: @[uint64(getEncodedLength(ptx))],
+          txHashes: @[ptx.tx.computeRlpHash]), peer)
+
+      # Fetched first, and rejected for the nonce gap
+      announce(ptx1)
+      var tries = 0
+      while env1.wire.seenTransactions.peek(hash1).isSome and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check hash1 notin env1.txPool
+
+      announce(ptx0)
+      check await env1.waitForPooled(ptx0.tx.computeRlpHash)
+      announce(ptx1)
+      check await env1.waitForPooled(hash1)
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
   test "pool is announced to newly connected peer":
     proc runTest() {.async.} =
       let genesisPath = writeRecentGenesis()
