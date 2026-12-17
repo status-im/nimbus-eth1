@@ -533,6 +533,19 @@ procSuite "devp2p eth/71 Tests":
     await env2.close()
     await env1.close()
 
+  asyncTest "getBlockBodies and eth/69 getReceipts stop at the first unknown block":
+    let
+      env = newTestEnv()
+      wire = EthWireRef(chain: env.chain)
+      known = env.chain.latestHash
+      req = @[known, makeHash(1), known]
+
+    check:
+      wire.getBlockBodies(req).len == 1
+      wire.getStoredReceipts(req).len == 1
+
+    await env.close()
+
   asyncTest "getPooledTransactions":
     var
       env1 = newTestEnv()
