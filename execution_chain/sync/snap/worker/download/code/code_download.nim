@@ -250,7 +250,7 @@ template codeDownloadCommit*(
   block body:
     if not ctx.pool.sharedDownload.accUnproc.synced():
       error info & ": Cannot commit while unsynced accounts ranges"
-      bodyRc = typeof(bodyRc).err(ENoDataAvailable)
+      bodyRc = typeof(bodyRc).err(EAccountUnsynced)
       break body
     # Check for clean accounts registry
     if ctx.pool.sharedDownload.accUnproc.borrowed.chunks() != 0:

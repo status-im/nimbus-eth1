@@ -80,12 +80,16 @@ proc storeValidatedSlots(
     data: StorageRangesData;                        # fetch result
     ivReq: ItemKeyRange;                            # applies to last item
     info: static[string];                           # Log message prefix
-      ): Result[void,ErrorType] =
+      ): Result[int,ErrorType] =
   ## Process a storage slots reply message data from the fetch utility.
+  ##
+  ## On success, the function returns the number of saved slots
   ##
   let
     adb = buddy.ctx.pool.cacheDB
     peer {.inject,used.} = $buddy.peer              # logging only
+  var
+    nSlots {.inject.} = 0                           # return code
 
   # Validate and store sub-MPT data without proof records (i.e. full sub-MPTs)
   for n in 0 ..< data.slots.len:
@@ -94,11 +98,13 @@ proc storeValidatedSlots(
       stoRoot = stoRoots[qStart + n]
       accPath = stoStatQ[qStart + n].accPath
 
+    nSlots += slots.len                             # return code info
+
     # Validate full sub-MPT.
     stoRoot.validate(ivReq.minPt, slots, emptyProof).isOkOr:
       buddy.ctrl.zombie = true                      # peer not useful
       debug info & ": Storage full sub-MPT validation failed", peer,
-        accPath=accPath.toStr, nth=n, stoRoot=stoRoot.toStr,
+        accPath=accPath.toStr, nth=n, stoRoot=stoRoot.toStr, nSlots=slots.len,
         syncState=($buddy.syncState)
       # Stop here. Inevitably, the sub-MPT entries following will be lost.
       return err(EValidationError)
@@ -130,12 +136,14 @@ proc storeValidatedSlots(
       stoRoot = stoRoots[qStart + topInx]
       accPath = stoStatQ[qStart + topInx].accPath
 
+    nSlots += data.partial.len                      # return code info
+
     # Validate slots, some partial sub-MPT for this storage sub-MPT
     let mpt = stoRoot.validate(ivReq.minPt, data.partial, data.proof).valueOr:
       buddy.ctrl.zombie = true                      # peer not useful
       debug info & ": Storage partial sub-MPT validation failed", peer,
-        accPath=accPath.toStr, stoRoot=stoRoot.toStr, nPartial=data.partial.len,
-        nProof=data.proof.len, syncState=($buddy.syncState)
+        accPath=accPath.toStr, stoRoot=stoRoot.toStr, nSlots,
+          nProof=data.proof.len, syncState=($buddy.syncState)
       return err(EValidationError)
 
     # Store probably partial sub-MPT
@@ -150,7 +158,7 @@ proc storeValidatedSlots(
     else:
       discard rngRef.reduce(ivReq.minPt, data.partial[^1].slotHash.to(ItemKey))
 
-  ok()
+  ok(nSlots)
 
 # ------------------------------------------------------------------------------
 # Private helpers for `queueAndDownload()`
@@ -241,6 +249,9 @@ proc saveStoUpdates(
   ## Post process updated storage sub-MPT. The corresponding accounting data
   ## are updated on the cache DB.
   ##
+  ## On success, the function returns the number of partial sub-MPTs
+  ## updated.
+  ##
   let adb = buddy.ctx.pool.cacheDB
   var (nPartial, nErrors) = (0,0)
   for w in stoStatQ:
@@ -271,7 +282,9 @@ template downloadImpl(
       ): auto =
   ## Async/template
   ##
-  var bodyRc = Result[void,ErrorType].err(EGeneric)
+  ## On success, the function returns the number of slots cached on DB.
+  ##
+  var bodyRc = Result[int,ErrorType].err(EGeneric)
   block body:
     let
       (accKeys, stoRoots) = buddy.getStoAccsAndRoots(stoStatQ, info).valueOr:
@@ -280,11 +293,13 @@ template downloadImpl(
 
       # If the first entry is a full missing sub-MPT, then all queue entries
       # are the same. If the first entry is a partial sub-MPT, then the
-      # `stoStatQ[]` is a single enrty list.
+      # `stoStatQ[]` is a single entry list.
       ivReq = stoStatQ[0].reqRng
 
     # Fetch storage slots from list `accKeys[]`
-    var start = 0
+    var
+      start = 0
+      nSlots = 0
     while start < accKeys.len:
       let accKeysLeft = accKeys[start .. ^1]
 
@@ -296,10 +311,11 @@ template downloadImpl(
         break body                                  # error => return
 
       # Store and validate data
-      buddy.storeValidatedSlots(
-           stoRoots, stoStatQ, start, data, ivReq, info).isOkOr:
+      let n = buddy.storeValidatedSlots(
+           stoRoots, stoStatQ, start, data, ivReq, info).valueOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # exit => error
+      nSlots += n                                   # update counter
 
       # Prepare next cycle
       start += data.slots.len + (0 < data.proof.len).ord
@@ -308,7 +324,7 @@ template downloadImpl(
         break
       # End `while` accounts left
 
-    bodyRc = typeof(bodyRc).ok()
+    bodyRc = typeof(bodyRc).ok(nSlots)
     # End `body`
 
   bodyRc                                            # return code
@@ -336,7 +352,7 @@ template queueAndDownload(
     # Download a list of full sub-MPTs, or a single one with a sub-range.
     # The `downloadImpl()` directive below will store any success in the
     # `stoStatQ[]` list.
-    buddy.downloadImpl(stateRoot, stoStatQ, info).isOkOr:
+    let nSlots {.inject.} = buddy.downloadImpl(stateRoot,stoStatQ,info).valueOr:
       buddy.saveStoUpdates(stoStatQ, info).isOkOr:  # restore by `stoStatQ[]`
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body                                  # oops, serious error
@@ -346,13 +362,13 @@ template queueAndDownload(
     # Save rest if there is any (i.e. partially completes storage tries)
     let nPartial {.inject,used.} = buddy.saveStoUpdates(stoStatQ, info).valueOr:
       trace info & ": Storage processing failed", peer, root, pivot,
-        syncState=($buddy.syncState), `error`=bodyRc.error
+        nSlots, syncState=($buddy.syncState), `error`=bodyRc.error
       bodyRc = typeof(bodyRc).err(error)
       break body
 
     debug info & ": Storage sub-MPTs saved", peer, root,
       pivot, nComplete=(stoStatQ.len - nPartial), nPartial,
-      syncState=($buddy.syncState)
+      nSlots, syncState=($buddy.syncState)
 
     ctx.storageDownloadMetricsUpdate(info)          # update metrics
 
@@ -399,7 +415,7 @@ template storageDownloadCommit*(
   block body:
     if not ctx.pool.sharedDownload.accUnproc.synced():
       error info & ": Cannot commit while unsynced accounts ranges"
-      bodyRc = typeof(bodyRc).err(ENoDataAvailable)
+      bodyRc = typeof(bodyRc).err(EAccountUnsynced)
       break body
     # Check for clean accounts registry.
     if ctx.pool.sharedDownload.accUnproc.borrowed.chunks != 0:

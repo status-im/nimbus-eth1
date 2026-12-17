@@ -47,7 +47,7 @@ proc accountDownloadCommit*(
   # Update missing accounts list
   if not ctx.pool.sharedDownload.accUnproc.synced():
     error info & ": Cannot commit while unsynced accounts ranges"
-    return err(ENoDataAvailable)
+    return err(EAccountUnsynced)
   if ctx.pool.sharedDownload.accUnproc.borrowed.chunks != 0:
     error info & ": Cannot update while processing account ranges",
       nLockedAccountRanges=ctx.pool.sharedDownload.accUnproc.borrowed.chunks

@@ -40,6 +40,7 @@ type
     # the symbol set `EUnusedForFetch`.)
     ENoDataAvailable               ## Out of scope, unsuuported state
     EPeerLock                      ## Locked by some other peer
+    EAccountUnsynced               ## Not in download state
     EAccountLock                   ## Accounts processing busy
     EStorageLock                   ## Storage sub-MPT processing busy
     ECodeLock                      ## Contract code processing busy
