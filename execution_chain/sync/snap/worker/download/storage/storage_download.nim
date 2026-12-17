@@ -25,6 +25,10 @@ import
 const
   emptyProof = seq[ProofNode].default
 
+type
+  StoStateDesc = object
+    state: WalkStoMissingIntvData                   # download state
+
 declareGauge nec_snap_storage_coverage, "" &
   "Factor of accumulated storage slots ranges"
 
@@ -34,9 +38,17 @@ proc storageDownloadMetricsUpdate*(ctx: SnapCtxRef, info: static[string])
 # Private helpers for `downloadImpl()`
 # ------------------------------------------------------------------------------
 
+template accPath(w: StoStateDesc): untyped =
+  # Getter, shortcut
+  w.state.accPath
+
+template ranges(w: StoStateDesc): untyped =
+  # Getter, shortcut
+  w.state.data.ranges
+
 proc getStoAccsAndRoots(
     buddy: SnapPeerRef;
-    stoStatQ: openArray[WalkStoMissingIntvData];
+    stoStatQ: openArray[StoStateDesc];
     info: static[string];                           # Log message prefix
       ): Result[(seq[ItemKey],seq[StoreRoot]),ErrorType] =
   ## For the argument `stoStatQ[]`, collect
@@ -62,7 +74,7 @@ proc getStoAccsAndRoots(
 proc storeValidatedSlots(
     buddy: SnapPeerRef;                             # Snap peer
     stoRoots: openArray[StoreRoot];                 # storage roots
-    stoStatQ: var seq[WalkStoMissingIntvData];      # to be modified
+    stoStatQ: var seq[StoStateDesc];                # to be modified
     qStart: int;                                    # first root/queue item
     data: StorageRangesData;                        # fetch result
     ivReq: ItemKeyRange;                            # applies to last item
@@ -96,7 +108,7 @@ proc storeValidatedSlots(
         return err(ECacheError)
 
     # Mark the current sub-MPT complete in the local batch/cache.
-    stoStatQ[qStart + n].data.ranges.clear()        # set MPT complete
+    stoStatQ[qStart + n].ranges.clear()             # set MPT complete
 
   # Validate single last partial sub-MPT data with non-empty proof. The
   # entry `data.partial[]` is separate from the list `data.slots[[]]`.
@@ -131,7 +143,7 @@ proc storeValidatedSlots(
         return err(ECacheError)
 
     # Modify `stoStatQ[]` ranges
-    let rngRef = stoStatQ[qStart + topInx].data.ranges
+    let rngRef = stoStatQ[qStart + topInx].ranges
     if mpt.rightMost():                             # no more right leafs
       rngRef.clear()                                # set MPT complete
     else:
@@ -146,7 +158,7 @@ proc storeValidatedSlots(
 proc fetchAndLockStoList(
     buddy: SnapPeerRef;
     info: static[string];                           # Log message prefix
-      ): Result[seq[WalkStoMissingIntvData],ErrorType] =
+      ): Result[seq[StoStateDesc],ErrorType] =
   ## Collect storage sub-MPT missing slot intervals records from the cache
   ## DB and remove these records. So the current peer is guaranteed unique
   ## access to these records.
@@ -164,8 +176,8 @@ proc fetchAndLockStoList(
   let
     adb = buddy.ctx.pool.cacheDB
   var
-    stoFullQ = newSeqOfCap[WalkStoMissingIntvData](fetchStorageBatchMax)
-    stoPartQ = newSeqOfCap[WalkStoMissingIntvData](1)
+    stoFullQ = newSeqOfCap[StoStateDesc](fetchStorageBatchMax)
+    stoPartQ = newSeqOfCap[StoStateDesc](1)
 
   # Collect as full and partial storage sub-MPTs in different queues.
   for w in adb.walkStoMissingIntv:
@@ -180,11 +192,11 @@ proc fetchAndLockStoList(
       continue                                      # come back later
 
     if w.data.ranges.isFullRange():
-      stoFullQ.add w
+      stoFullQ.add StoStateDesc(state: w)
       if fetchStorageBatchMax <= stoFullQ.len:      # add item unless seq-max
         break
     else:                                           # => partial MPT
-      stoPartQ.add w
+      stoPartQ.add StoStateDesc(state: w)
       break                                         # only a single item queue
 
   # Remove storage items from cache DB. So there is unique access for
@@ -205,14 +217,14 @@ proc fetchAndLockStoList(
   for w in stoFullQ:
     adb.putStoLock(w.accPath, info).isOkOr:         # mark sub-MPT in-use
       return err(ECacheError)                       # cannot do much, here
-    adb.delStoMissingIntv(w.accPath, info).isOkOr:  # remove sub-MPT record
+    adb.delStoMissingIntv(w.accPath, info).isOkOr:
       return err(ECacheError)                       # cannot do much, here
 
   ok(stoFullQ)
 
 proc saveStoUpdates(
     buddy: SnapPeerRef;
-    stoStatQ: openArray[WalkStoMissingIntvData];
+    stoStatQ: openArray[StoStateDesc];
     info: static[string];                           # Log message prefix
       ): Result[int,ErrorType] =
   ## Post process updated storage sub-MPT. The corresponding accounting data
@@ -221,11 +233,11 @@ proc saveStoUpdates(
   let adb = buddy.ctx.pool.cacheDB
   var (nPartial, nErrors) = (0,0)
   for w in stoStatQ:
-    if 0 < w.data.ranges.chunks():
+    if 0 < w.ranges.chunks():
       # Save back incomplete sub-MPT. Store updated interval of missing slots.
       # The corresounding accounts record needs not to be updated.
       nPartial.inc
-      adb.putStoMissingIntv(w.accPath, w.data, info).isOkOr:
+      adb.putStoMissingIntv(w.accPath, w.state.data, info).isOkOr:
         nErrors.inc                                 # cannot do much, here
 
     adb.delStoLock(w.accPath, info).isOkOr:         # clear sub-MPT lock
@@ -244,7 +256,7 @@ template downloadImpl(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
     number: BlockNumber;                            # for logging only
-    stoStatQ: var seq[WalkStoMissingIntvData];      # to be modified
+    stoStatQ: var seq[StoStateDesc];                # to be modified
     ivReq: ItemKeyRange;                            # Interval to fetch
     info: static[string];                           # Log message prefix
       ): auto =
@@ -310,7 +322,7 @@ template queueAndDownload(
       break body
 
     let
-      reqRef = stoStatQ[0].data.ranges
+      reqRef = stoStatQ[0].ranges
       ivReq =
         # If the first entry is a fully missing sub-MPT, then all queue enties
         # are fully missing sub-MPTs (no partial storage sub-MPT.)
