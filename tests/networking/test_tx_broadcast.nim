@@ -26,6 +26,7 @@ import
   ../../execution_chain/core/tx_pool,
   ../../execution_chain/core/pooled_txs,
   ../../execution_chain/sync/wire_protocol,
+  ../../execution_chain/sync/wire_protocol/eth/eth_handler,
   ../../execution_chain/conf,
   ../transaction/tx_sender,
   ./stubloglevel
@@ -954,6 +955,33 @@ suite "Tx propagation":
 
       await env2.close()
       await env1.close()
+
+    waitFor runTest()
+
+  test "pooled transactions are looked up for a limited number of hashes":
+    proc runTest() {.async.} =
+      let env = newBroadcastTestEnv()
+      await env.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        ptx = env.makeSignedTx(0)
+        known = ptx.tx.computeRlpHash
+      check env.txPool.addTx(ptx).isOk
+
+      var unknown: seq[Hash32]
+      for i in 1 .. MAX_TXS_SERVE:
+        var a: array[32, byte]
+        a[0] = byte(i and 0xff)
+        a[1] = byte(i shr 8)
+        unknown.add a.to(Hash32)
+
+      # The known hash is served while it is within the lookup limit.
+      check:
+        env.wire.getPooledTransactions(
+          unknown[0 ..< MAX_TXS_SERVE - 1] & known).len == 1
+        env.wire.getPooledTransactions(unknown & known).len == 0
+
+      await env.close()
 
     waitFor runTest()
 

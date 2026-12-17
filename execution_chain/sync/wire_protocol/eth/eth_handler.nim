@@ -24,7 +24,7 @@ const
   MAX_HEADERS_SERVE   = 1024
   MAX_BODIES_SERVE    = 256
   # https://github.com/ethereum/devp2p/blob/master/caps/eth.md#getpooledtransactions-0x09
-  MAX_TXS_SERVE       = 256
+  MAX_TXS_SERVE*      = 256
   MAX_BALS_SERVE      = 256
 
 # ------------------------------------------------------------------------------
@@ -151,7 +151,11 @@ proc getPooledTransactions*(ctx: EthWireRef,
     list: seq[PooledTransaction]
     totalBytes = 0
 
-  for txHash in hashes:
+  for i, txHash in hashes:
+    # Unknown hashes are skipped, so the served count does not limit them
+    if i >= MAX_TXS_SERVE:
+      break
+
     let item = txPool.getItem(txHash).valueOr:
       trace "handlers.getPooledTxs: tx not found", txHash
       continue
