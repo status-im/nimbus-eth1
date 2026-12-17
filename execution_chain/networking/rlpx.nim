@@ -293,6 +293,10 @@ proc dispatchMessages(peer: Peer) {.async: (raises: []).} =
       var (msgId, msgData) = await peer.recvMsg()
 
       await peer.invokeThunk(msgId, msgData)
+
+      # Finished futures do not suspend: without this, a peer's already received
+      # messages are handled back to back while other peers and tasks wait.
+      await sleepAsync(ZeroDuration)
   except EthP2PError:
     # TODO Is this needed? Most such exceptions are raised with an accompanying
     #      disconnect already .. ClientQuitting isn't a great error but as good
