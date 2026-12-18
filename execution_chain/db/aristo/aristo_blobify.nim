@@ -71,6 +71,21 @@ func blobify*(rvid: RootedVertexID): RVidBuf =
     assign(result.buf.toOpenArray(root.len + 1, root.len + vid.len), vid.data())
     result.len = root.len + 1 + vid.len
 
+const VtxKeyFlag* = 0x80'u8
+
+func vtxKey*(rvid: RootedVertexID): RVidBuf =
+  let root = rvid.root.blobify()
+  result.buf[0] = VtxKeyFlag or root.len
+  assign(result.buf.toOpenArray(1, root.len), root.data())
+
+  if rvid.root == rvid.vid:
+    result.len = root.len + 1
+  else:
+    let vid = rvid.vid.blobify()
+    result.buf[root.len + 1] = vid.len
+    assign(result.buf.toOpenArray(root.len + 2, root.len + 1 + vid.len), vid.data())
+    result.len = root.len + 2 + vid.len
+
 proc deblobify*[T: uint64|VertexID](data: openArray[byte], _: type T): Result[T,AristoError] =
   if data.len < 1 or data.len > 8:
     return err(Deblob64LenUnsupported)
@@ -103,6 +118,22 @@ func deblobify*(data: openArray[byte], T: type RootedVertexID): Result[T, Aristo
     else:
       root
   ok (root, vid)
+
+func deblobifyVtxKey*(data: openArray[byte]): Result[RootedVertexID, AristoError] =
+  if data.len < 2:
+    return err(DeblobRVidLenUnsupported)
+  if (data[0] and VtxKeyFlag) == 0:
+    return deblobify(data, RootedVertexID)
+
+  let rlen = int(data[0] and not VtxKeyFlag)
+  if data.len < rlen + 1:
+    return err(DeblobRVidLenUnsupported)
+
+  let root = ?deblobify(data.toOpenArray(1, rlen), VertexID)
+  if data.len == rlen + 1:
+    return ok((root, root))
+
+  ok((root, ?deblobify(data.toOpenArray(rlen + 2, data.high()), VertexID)))
 
 template data*(v: RVidBuf): openArray[byte] =
   let vv = v

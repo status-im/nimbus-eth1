@@ -112,6 +112,7 @@ proc init*(rdb: var RdbInst, opts: DbOptions, baseDb: RocksDbInstanceRef) =
 
   rdb.vtxCol = baseDb.db.getColFamily($VtxCF).valueOr:
     raiseAssert "Cannot initialise VtxCF descriptor: " & error
+  baseDb.legacyVtxKeys = rdb.vtxCol.hasVtxKeys(legacy = true)
 
 proc close*(rdb: var RdbInst, wipe: bool) =
   ## Destructor
