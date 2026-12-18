@@ -16,23 +16,24 @@ import
 
 const
   # assets/eip-8141/transaction-hash-vectors.json of ethereum/EIPs at
-  # d44d2fd4d748a6b5620529e377349d865e9fc7f0, the EIP-8141 commit of
-  # hegota-devnet-0
+  # c97a3d15c9bc08cfc01d02b2005c2e9b1f278895
   vectorsFile = "tests/fixtures/eip8141/transaction-hash-vectors.json"
 
 suite "EIP-8141 transaction hash":
   test "the EIP's transaction hash vectors":
     let vectors = parseFile(vectorsFile)
-    check vectors.len == 5
+    check vectors.len == 11
     for vector in vectors:
       let
         name = vector["name"].getStr
         raw = hexToSeqByte(vector["rawTransaction"].getStr)
         sigHash = Hash32.fromHex(vector["sigHash"].getStr)
+        wideSigHash = array[40, byte].fromHex(vector["wideSigHash"].getStr)
         txHash = Hash32.fromHex(vector["txHash"].getStr)
         tx = rlp.decode(raw, Transaction)
       checkpoint name
       check:
+        computeFrameSignatureHash40(tx) == wideSigHash
         computeFrameSignatureHash(tx) == sigHash
         computeTxHash(tx) == txHash
         computeTxHash(raw) == Result[Hash32, string].ok(txHash)

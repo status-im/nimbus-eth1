@@ -102,7 +102,7 @@ suite "EIP-8141 set-delegate operation":
   let
     selector = @[0xca'u8, 0x5e, 0xb5, 0xe1]
 
-  proc run(data: seq[byte], claim = true): (uint, GasInt, BaseVMState) =
+  proc run(data: seq[byte], claim = true, msgLength = 32'u8): (uint, GasInt, BaseVMState) =
     # The proof frame claims a secp256k1 signature of `sender` over the
     # signature hash (a zero `msg` resolves to it); claims are checked
     # before frames run, so the proof itself is not verified here.
@@ -114,7 +114,8 @@ suite "EIP-8141 set-delegate operation":
       tx.frames.insert(TransactionFrame(
         mode: PROOF_MODE,
         target: Opt.some(SECP256K1_VERIFIER_ADDRESS),
-        data: @(sender.to(Bytes32).data) & newSeq[byte](32 + 65)), 0)
+        data: @[32'u8, msgLength] & @(sender.to(Bytes32).data) &
+          newSeq[byte](msgLength.int + 65)), 0)
     let vmState = initVMEnv("Bogota")
     vmState.mutateLedger:
       ledger.setBalance(sender, 1.u256)
@@ -151,6 +152,12 @@ suite "EIP-8141 set-delegate operation":
 
   test "without a secp256k1 claim of the sender it reverts":
     let (status, _, vmState) = run(selector & @(delegate.data), claim = false)
+    defer: vmState.dispose()
+    check status == FRAME_STATUS_FAILURE
+    check vmState.ledger.getPendingDelegation(sender).isNone
+
+  test "a claim over the 40-byte signature hash does not count":
+    let (status, _, vmState) = run(selector & @(delegate.data), msgLength = 40)
     defer: vmState.dispose()
     check status == FRAME_STATUS_FAILURE
     check vmState.ledger.getPendingDelegation(sender).isNone

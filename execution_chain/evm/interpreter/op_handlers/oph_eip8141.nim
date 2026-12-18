@@ -24,6 +24,7 @@ import
 from ../../../core/eip8141 import
   resolveFrameTarget,
   attemptApproval,
+  encodeClaim,
   provesClaim
 
 from ../../../constants import
@@ -274,8 +275,7 @@ func hasClaimOp(cpt: VmCpt): EvmResultVoid =
     vmState.getTransaction()[],
     vmState.signatureHash,
     verifier,
-    key,
-    msg
+    encodeClaim(key.data, msg.data)
   )
 
   if proven:
