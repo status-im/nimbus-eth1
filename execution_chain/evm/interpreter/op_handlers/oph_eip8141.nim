@@ -113,7 +113,7 @@ func txParamOp(cpt: VmCpt): EvmResultVoid =
   of TXPARAM_BLOB_COUNT:
     value = tx.versionedHashes.len.u256
   of TXPARAM_SIG_HASH:
-    value.initFromBytesBE(vmState.frameCtx.signatureHash.data)
+    value.initFromBytesBE(vmState.frameCtx.signatureHash.toOpenArray(0, 31))
   of TXPARAM_FRAME_COUNT:
     value = tx.frames.len.u256
   of TXPARAM_CURRENT_FRAME_INDEX:

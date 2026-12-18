@@ -120,7 +120,7 @@ suite "EIP-8141 set-delegate operation":
       ledger.setBalance(sender, 1.u256)
     vmState.txCtx.tx = addr tx
     vmState.enableFrame()
-    vmState.frameCtx.signatureHash = keccak256("signature hash".toBytes)
+    vmState.frameCtx.signatureHash[0 .. 31] = keccak256("signature hash".toBytes).data
     vmState.frameCtx.snapshot.stateGasLeft = 1_000_000
     var gasMeter = GasMeter.init(100_000)
     let status = executeDefaultSetDelegateCode(vmState, tx.frames[^1], gasMeter)

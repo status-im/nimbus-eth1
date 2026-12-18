@@ -12,7 +12,7 @@ import
   stew/byteutils,
   eth/common,
   eth/rlp,
-  ../execution_chain/core/tx_hash
+  ../execution_chain/core/[eip8141_hash, tx_hash]
 
 const
   # assets/eip-8141/transaction-hash-vectors.json of ethereum/EIPs at
@@ -56,8 +56,10 @@ suite "EIP-8141 transaction hash":
             mode: 1, flags: 3, gasLimit: 50_000, data: @[1'u8, 2]),
         ])
     check:
+      computeFrameSignatureHash40(tx) == array[40, byte].fromHex(
+        "0x5733d743fdecef7d017cb24e879878448008216ccad2b3e57e25b464c73b4e09db5ad640ed0ca712")
       computeFrameSignatureHash(tx) ==
-        hash32"0xfc91183e2ae6dbca4875cd2c4f083911d26634cb78b7800408c7c2ff283cffdc"
+        hash32"0x5733d743fdecef7d017cb24e879878448008216ccad2b3e57e25b464c73b4e09"
       computeTxHash(tx) ==
-        hash32"0xe632c3bfdf94f443732ebbc031ab8c5493f75380cc077c4be187d674c2e264b3"
+        hash32"0x762316283028cb0cbe111e12c2249833d97f64e46b8db7499b45cbe193fe115e"
 
