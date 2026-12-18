@@ -28,6 +28,7 @@ const
 type
   StoStateDesc = object
     reqRng: ItemKeyRange
+    stoRoot: StoreRoot
     state: WalkStoMissingIntvData                   # download state
 
 declareGauge nec_snap_storage_coverage, "" &
@@ -36,7 +37,7 @@ declareGauge nec_snap_storage_coverage, "" &
 proc storageDownloadMetricsUpdate*(ctx: SnapCtxRef, info: static[string])
 
 # ------------------------------------------------------------------------------
-# Private helpers for `downloadImpl()`
+# Private helpers
 # ------------------------------------------------------------------------------
 
 template accPath(w: StoStateDesc): untyped =
@@ -47,38 +48,15 @@ template ranges(w: StoStateDesc): untyped =
   # Getter, shortcut
   w.state.data.ranges
 
-proc getStoAccsAndRoots(
-    buddy: SnapPeerRef;
-    stoStatQ: openArray[StoStateDesc];
-    info: static[string];                           # Log message prefix
-      ): Result[(seq[ItemKey],seq[StoreRoot]),ErrorType] =
-  ## For the argument `stoStatQ[]`, collect
-  ## * account path keys (for storage query), and
-  ## * sub-MPT storage roots for verification.
-  ##
-  let
-    adb = buddy.ctx.pool.cacheDB
-    peer {.inject,used.} = $buddy.peer              # logging only
-  var
-    accKeys = newSeqOfCap[ItemKey](stoStatQ.len)
-    stoRoots = newSeqOfCap[StoreRoot](stoStatQ.len)
-  for w in stoStatQ:
-    let acc = adb.getFlatAcc(w.accPath, info).valueOr:
-      error info & ": Missing storage account", peer,
-        accPath=w.accPath.toStr, syncState=($buddy.syncState)
-      return err(ECacheError)                       # cannot do much, here
-    accKeys.add w.accPath.to(ItemKey)               # FIXME use `Hash32` instead
-    stoRoots.add StoreRoot(acc.account.storageRoot)
-
-  ok((accKeys, stoRoots))
+# ------------------------------------------------------------------------------
+# Private helpers for `downloadImpl()`
+# ------------------------------------------------------------------------------
 
 proc storeValidatedSlots(
     buddy: SnapPeerRef;                             # Snap peer
-    stoRoots: openArray[StoreRoot];                 # storage roots
     stoStatQ: var seq[StoStateDesc];                # to be modified
     qStart: int;                                    # first root/queue item
     data: StorageRangesData;                        # fetch result
-    ivReq: ItemKeyRange;                            # applies to last item
     info: static[string];                           # Log message prefix
       ): Result[int,ErrorType] =
   ## Process a storage slots reply message data from the fetch utility.
@@ -95,8 +73,9 @@ proc storeValidatedSlots(
   for n in 0 ..< data.slots.len:
     let
       slots = data.slots[n]
-      stoRoot = stoRoots[qStart + n]
+      stoRoot = stoStatQ[qStart + n].stoRoot
       accPath = stoStatQ[qStart + n].accPath
+      ivReq = stoStatQ[qStart + n].reqRng
 
     nSlots += slots.len                             # return code info
 
@@ -123,18 +102,19 @@ proc storeValidatedSlots(
     #
     # If there is a `proof[]` list, it was either because there was a
     # partial sub-MPT request in which case
-    # * stoRoots.len == stoStatQ.len == 1
+    # * stoStatQ.len == 1
     # * data.slots.len == 0,
     #
     # or the last entry of a fetch response was delivered as a partial result
     # in which case
-    # * data.slots.len + 1 <= stoRoots.len == stoStatQ.len.
+    # * data.slots.len + 1 <= stoStatQ.len.
     #
     # Note that the latter case includes the former.
     let
       topInx = data.slots.len
-      stoRoot = stoRoots[qStart + topInx]
+      stoRoot = stoStatQ[qStart + topInx].stoRoot
       accPath = stoStatQ[qStart + topInx].accPath
+      ivReq = stoStatQ[qStart + topInx].reqRng
 
     nSlots += data.partial.len                      # return code info
 
@@ -201,10 +181,16 @@ proc fetchAndLockStoList(
     if buddy.ctx.pool.sharedDownload.accUnproc.covered w.accPath.to(ItemKey):
       continue                                      # come back later
 
+    let acc = adb.getFlatAcc(w.accPath, info).valueOr:
+      error info & ": Missing storage account", peer=buddy.peer,
+        accPath=w.accPath.toStr, syncState=($buddy.syncState)
+      return err(ECacheError)                       # cannot do much, here
+
     if w.data.ranges.isFullRange():
       stoFullQ.add StoStateDesc(
-        reqRng: ItemKeyRangeMax,
-        state:  w)
+        reqRng:  ItemKeyRangeMax,
+        stoRoot: StoreRoot(acc.account.storageRoot),
+        state:   w)
       if fetchStorageBatchMax <= stoFullQ.len:      # add item unless seq-max
         break
     else:                                           # => partial MPT
@@ -214,8 +200,9 @@ proc fetchAndLockStoList(
           ", root=" & stateRoot.toStr &
           ", pivot=" & $buddy.ctx.pool.pivotNum
       stoPartQ.add StoStateDesc(
-        reqRng: reqRng,
-        state:  w)
+        reqRng:  reqRng,
+        stoRoot: StoreRoot(acc.account.storageRoot),
+        state:   w)
       break                                         # only a single item queue
 
   # Remove storage items from cache DB. So there is unique access for
@@ -287,9 +274,7 @@ template downloadImpl(
   var bodyRc = Result[int,ErrorType].err(EGeneric)
   block body:
     let
-      (accKeys, stoRoots) = buddy.getStoAccsAndRoots(stoStatQ, info).valueOr:
-        bodyRc = typeof(bodyRc).err(error)
-        break body
+      accKeys = stoStatQ.mapIt(it.accPath.to(ItemKey))
 
       # If the first entry is a full missing sub-MPT, then all queue entries
       # are the same. If the first entry is a partial sub-MPT, then the
@@ -311,8 +296,7 @@ template downloadImpl(
         break body                                  # error => return
 
       # Store and validate data
-      let n = buddy.storeValidatedSlots(
-           stoRoots, stoStatQ, start, data, ivReq, info).valueOr:
+      let n = buddy.storeValidatedSlots(stoStatQ, start, data, info).valueOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # exit => error
       nSlots += n                                   # update counter
