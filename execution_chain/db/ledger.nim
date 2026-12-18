@@ -1434,6 +1434,11 @@ func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] 
 func setPendingDelegation*(ledger: LedgerRef, address: Address, indicator: openArray[byte]) =
   ledger.savePoint.pendingDelegations[address] = @indicator
 
+func clearPendingDelegation*(ledger: LedgerRef, address: Address) =
+  ## Drop the indicator recorded for `address` in the current savepoint, where
+  ## an account being created records it.
+  ledger.savePoint.pendingDelegations.del(address)
+
 iterator writePendingDelegations*(ledger: LedgerRef): (Address, seq[byte]) =
   ## Write the pending EIP-7851 delegation indicators at the end of a
   ## top-level frame, yielding each one before it is written. The frame's own
