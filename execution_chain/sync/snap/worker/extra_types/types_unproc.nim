@@ -29,6 +29,11 @@ proc init*(udb: var UnprocItemKeys) =
   udb.borrowed = ItemKeyRangeSet.init()
   udb.syncedOk = false
 
+proc init*(udb: var UnprocItemKeys; initRngSet: ItemKeyRangeSet) =
+  udb.unprocessed = initRngSet
+  udb.borrowed = ItemKeyRangeSet.init()
+  udb.syncedOk = false
+
 proc init*(udb: var UnprocItemKeys; initRange: ItemKeyRange) =
   udb.init()
   discard udb.unprocessed.merge initRange
