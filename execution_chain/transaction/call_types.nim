@@ -18,7 +18,7 @@ import
   ../common/hardforks,
   ../evm/types,
   ../evm/internals,
-  ../core/[eip7702, eip8037],
+  ../core/[eip7702, eip8037, eip8141_hash],
   ../constants
 
 export types
@@ -104,9 +104,11 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
 
   for frame in tx.frames:
     if frame.mode == PROOF_MODE:
-      let proofLength = frame.data.len - PROOF_CLAIM_LENGTH
-      tokens += countTokensInData(frame.data.toOpenArray(0, PROOF_CLAIM_LENGTH-1))
-      tokens += proofLength * 4
+      # A proof is elided from the signature hash, so it is priced as if
+      # all non-zero.
+      let claimLength = claimEnd(frame.data)
+      tokens += countTokensInData(frame.data.toOpenArray(0, claimLength-1))
+      tokens += (frame.data.len - claimLength) * 4
     else:
       tokens += countTokensInData(frame.data)
     contentBytes += getEncodedLength(frame)

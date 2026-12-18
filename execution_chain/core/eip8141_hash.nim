@@ -22,6 +22,14 @@ export hashes
 type
   SignatureHash40* = array[40, byte]
 
+func claimEnd*(data: openArray[byte]): int =
+  ## The end of the claim `k || m || key || msg` that leads a proof frame's
+  ## data, as `claim_length(data)` but clamped to `data`: a transaction is
+  ## hashed before it is validated, so its claims may be malformed.
+  if data.len < CLAIM_LENGTHS_SIZE:
+    return data.len
+  min(data.len, CLAIM_LENGTHS_SIZE + data[0].int + data[1].int)
+
 proc appendFrame(w: var RlpWriter, frame: TransactionFrame) =
   w.startList(6)
   w.append(frame.mode)
@@ -33,10 +41,8 @@ proc appendFrame(w: var RlpWriter, frame: TransactionFrame) =
     w.append(frame.stateGasLimit)
   w.append(frame.value)
   if frame.mode == PROOF_MODE:
-    # [data[0:64], len(data[64:])], sliced as in the EIP: the transaction
-    # is hashed before it is validated, so its proof frames may be shorter
-    # than a claim.
-    let claimLength = min(frame.data.len, PROOF_CLAIM_LENGTH)
+    # [claim, len(proof)]
+    let claimLength = claimEnd(frame.data)
     w.startList(2)
     w.append(frame.data.toOpenArray(0, claimLength-1))
     w.append(uint64(frame.data.len - claimLength))
@@ -107,7 +113,7 @@ proc computeFrameTransactionHash*(tx: Transaction): Hash32 =
   let witnessHash = withKeccak256:
     for frame in tx.frames:
       if frame.mode == PROOF_MODE:
-        let proofStart = min(frame.data.len, PROOF_CLAIM_LENGTH)
+        let proofStart = claimEnd(frame.data)
         h.update(keccak256(frame.data.toOpenArray(proofStart, frame.data.len-1)).data)
   computeRlpHash(HashHolder(
     signatureHash: computeFrameSignatureHash(tx),

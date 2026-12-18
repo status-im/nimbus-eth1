@@ -28,7 +28,7 @@ const
   PROTOCOL_VERIFIER_SECP256K1   = 3000.GasInt
   PROTOCOL_VERIFIER_LEANSPHINCS = 21200.GasInt
 
-  SECP256K1_PROOF_LENGTH = 65
+  SECP256K1_INPUT_LENGTH = 2 + 32 + 32 + 65
 
 type
   ProtocolVerifier* = object
@@ -36,15 +36,22 @@ type
     verify*: proc(data: openArray[byte]): bool {.nimcall, gcsafe, raises: [].}
 
 proc secp256k1Verifier(data: openArray[byte]): bool =
-  if data.len != 64 + SECP256K1_PROOF_LENGTH:
+  ## Check whether the proof in `data`, the input `k || m || key || msg ||
+  ## proof`, is a secp256k1 signature of `msg` by the address `key`.
+  ##
+  ## The verifier accepts only a 32-byte `key`, the address left-padded,
+  ## and a 32-byte `msg`. The proof is `v || r || s`: `v` is the recovery
+  ## id, 0 or 1, and `r` and `s` must be canonical, with low `s` per
+  ## EIP-2, so each signature has one encoding.
+  if data.len != SECP256K1_INPUT_LENGTH or data[0] != 32 or data[1] != 32:
     return false
 
   const SECP256K1halfN = SECPK1_N div 2
 
   let
-    v = data[64]
-    r = UInt256.fromBytesBE(data.toOpenArray(65, 96))
-    s = UInt256.fromBytesBE(data.toOpenArray(97, 128))
+    v = data[66]
+    r = UInt256.fromBytesBE(data.toOpenArray(67, 98))
+    s = UInt256.fromBytesBE(data.toOpenArray(99, 130))
 
   if v != 0 and v != 1:
     return false
@@ -54,43 +61,43 @@ proc secp256k1Verifier(data: openArray[byte]): bool =
     return false
 
   var bytes {.noinit.}: array[65, byte]
-  assign(bytes.toOpenArray(0, 63), data.toOpenArray(65, 128))
+  assign(bytes.toOpenArray(0, 63), data.toOpenArray(67, 130))
   bytes[64] = v
 
   # `msg` is the 32-byte digest itself: recover from it without hashing it
   # again.
   let
-    pubkey = recoverPubkeyRaw(Hash32.copyFrom(data.toOpenArray(32, 63)), bytes).valueOr:
+    pubkey = recoverPubkeyRaw(Hash32.copyFrom(data.toOpenArray(34, 65)), bytes).valueOr:
       return false
     signer = Address.copyFrom(keccak256(pubkey).data, 12)
-    key = Bytes32.copyFrom(data.toOpenArray(0, 31))
+    key = Bytes32.copyFrom(data.toOpenArray(2, 33))
 
   key == signer.to(Bytes32)
 
 proc leansphincsVerifier(data: openArray[byte]): bool =
-  # Check whether the proof in `data`, the input `key || msg || proof`, is
-  # a leanSPHINCS signature of `msg` under the public key it carries, and
-  # whether `key` is the hash of that public key.
+  ## Check whether the proof in `data`, the input `k || m || key || msg ||
+  ## proof`, is a leanSPHINCS signature of `msg` by the public key `key`.
+  ##
+  ## The verifier accepts only a `key` that is a public key, the scheme's
+  ## `PK.seed || PK.root`, and a 32-byte `msg`. The proof is the signature.
+  ## The scheme signs messages longer than `msg`, so the signed message is
+  ## `msg` followed by zero bytes. Every string of the signature's length
+  ## encodes exactly one signature, and the scheme is strongly
+  ## unforgeable, so a valid signature cannot be altered without the
+  ## secret key.
 
-  # The proof is the public key, its 18-byte `PK.seed` followed by its
-  # 18-byte `PK.root`, then the signature. The scheme signs 36-byte
-  # messages, `msg` followed by four zero bytes. Every string of the
-  # signature's length encodes exactly one signature, and the scheme is
-  # strongly unforgeable, so a valid signature cannot be altered without
-  # the secret key.
+  const
+    msgLength = 32
+    pkEnd = 2 + LeanSphincsPublicKeySize
+    msgEnd = pkEnd + msgLength
 
-  const pkEnd = 64 + LeanSphincsPublicKeySize
-
-  if len(data) != pkEnd + LeanSphincsSignatureSize:
-    return false
-
-  template pk: untyped = data.toOpenArray(64, pkEnd - 1)
-  if Bytes32.copyFrom(data.toOpenArray(0, 31)) != Bytes32(keccak256(pk)):
+  if len(data) != msgEnd + LeanSphincsSignatureSize or
+     data[0].int != LeanSphincsPublicKeySize or data[1].int != msgLength:
     return false
 
   var msg: array[LeanSphincsMessageSize, byte]
-  assign(msg.toOpenArray(0, 31), data.toOpenArray(32, 63))
-  verifyRaw(pk, msg, data.toOpenArray(pkEnd, data.len-1))
+  assign(msg.toOpenArray(0, msgLength - 1), data.toOpenArray(pkEnd, msgEnd - 1))
+  verifyRaw(data.toOpenArray(2, pkEnd - 1), msg, data.toOpenArray(msgEnd, data.len-1))
 
 const
   secp256k1_pv = Opt.some(ProtocolVerifier(

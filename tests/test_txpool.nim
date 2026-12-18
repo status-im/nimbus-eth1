@@ -2009,6 +2009,26 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     xp.checkAddTx(tx, txErrorBasicValidation)
     check xp.vmState.processTransaction(tx, tx.sender).isErr
 
+  test "claim fields are 32 to 64 bytes long and the key is not zero":
+    proc validClaim(data: seq[byte]): bool =
+      var tx = frameTx(50_000)
+      tx.frames.insert(TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
+        gasLimit: 3_000,
+        data: data), 0)
+      validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+
+    let key = newSeqWith(65, 1'u8)
+    check validClaim(@[64'u8, 64] & key[0 ..< 64] & newSeq[byte](64))
+    for data in [
+        @[31'u8, 32] & key[0 ..< 31] & newSeq[byte](32),
+        @[65'u8, 32] & key & newSeq[byte](32),
+        @[32'u8, 65] & key[0 ..< 32] & newSeq[byte](65),
+        @[32'u8, 32] & newSeq[byte](64),
+        @[32'u8, 32] & key[0 ..< 32] & newSeq[byte](31)]:
+      check not validClaim(data)
+
   test "validation prefix at MAX_VERIFY_GAS is admitted, one gas over is rejected":
     let
       atCap = frameTx(MAX_VERIFY_GAS)

@@ -10,6 +10,7 @@
 {.push raises: [].}
 
 import
+  stew/assign2,
   eth/common/transactions,
   eth/common/receipts,
   eth/common/accounts,
@@ -29,12 +30,13 @@ from ../core/eip7702 import parseDelegationAddress, addressToDisabledDelegation
 from ../core/eip8037 import CREATE_ACCOUNT_STATE_GAS, AUTH_BASE_STATE_GAS
 
 proc provesSecp256k1Signature(vmState: BaseVMState, address: Address): bool =
+  # The 66-byte claim `0x2020 || leftpad32(address) || compute_sig_hash(tx)`
+  # under `SECP256K1_VERIFIER`.
   provesClaim(
     vmState.getTransaction()[],
     vmState.signatureHash,
     SECP256K1_VERIFIER_ADDRESS.to(Bytes32),
-    address.to(Bytes32),
-    vmState.signatureHash.signatureHash32.Bytes32
+    encodeClaim(address.to(Bytes32).data, vmState.signatureHash.signatureHash32.data)
   )
 
 proc provesDefaultCodeSignature(vmState: BaseVMState,
@@ -305,6 +307,20 @@ proc executeFrame(vmState: BaseVMState,
     0
 
 proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
+  ## Evaluate a proof frame's verifier, returning whether its claim holds.
+  ##
+  ## The input is the claim, as `resolve_claim` returns it with both length
+  ## bytes, followed by the proof. A protocol verifier is evaluated
+  ## natively: if the frame's gas does not cover the verifier's cost, the
+  ## claim fails without verification, and otherwise it holds if the
+  ## verifier accepts the input. A protocol verifier does not enter the
+  ## block access list. Any other verifier is called in the pure context;
+  ## its claim holds if the call succeeds, whatever it returns.
+  ##
+  ## The frame has its own access sets, holding only the precompiles and
+  ## the protocol verifiers, so a contract verifier is always charged cold
+  ## and nothing stays warm for later frames. A verifier that is a
+  ## precompile, has no code, or has a delegation indicator, fails.
   let
     tx = vmState.getTransaction()
     verifier = resolveFrameTarget(tx[], frame)
@@ -337,13 +353,17 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
     return false
 
   let
-    claim = resolveClaimBytes(frame, vmState.signatureHash)
+    claim = resolveClaim(frame.data, vmState.signatureHash)
     protocolVerifier = getProtocolVerifier(verifier)
+  var input = newSeqUninit[byte](frame.data.len)
+  assign(input.toOpenArray(0, claim.len - 1), claim)
+  assign(input.toOpenArray(claim.len, input.high),
+    frame.data.toOpenArray(claim.len, frame.data.high))
 
   if protocolVerifier.isSome:
     gasMeter.consumeGas(protocolVerifier[].gasCost, "verifyClaim 2").isOkOr:
       return false
-    return protocolVerifier[].verify(claim)
+    return protocolVerifier[].verify(input)
 
   if isPrecompile(vmState.fork, verifier):
     return false
@@ -373,7 +393,7 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
       flags:             {MsgFlags.Static}
     )
 
-  msg.borrowData(claim)
+  msg.borrowData(input)
   let
     evm = newComputation(vmState, false, msg, gasMeter, code)
 
