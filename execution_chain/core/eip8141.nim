@@ -95,7 +95,7 @@ func validateTxEip8141*(
     return err("invalid tx: num of frames must in the range of 1.." & $MAX_FRAMES)
 
   var
-    totalFrameGas = 0.u256
+    totalFrameStateGas = 0.GasInt
     totalFrameExecutionGas = 0.GasInt
     hasExpiryVerifierFrame = false
 
@@ -109,10 +109,13 @@ func validateTxEip8141*(
     if frame.mode != SENDER_MODE and frame.value.isZero.not:
       return err("invalid tx: only sender frame can have non zero value, got: " & $frame.value)
 
+    if GasInt.high - totalFrameExecutionGas < frame.gasLimit:
+      return err("invalid tx: total frame execution gas overflows")
     totalFrameExecutionGas += frame.gasLimit
-    totalFrameGas += frame.gasLimit.u256 + frame.stateGasLimit.u256
-    if totalFrameGas > uint64.high.u256:
-      return err("invalid tx: total frame gas overflows")
+
+    if GasInt.high - totalFrameStateGas < frame.stateGasLimit:
+      return err("invalid tx: total frame state gas overflows")
+    totalFrameStateGas += frame.stateGasLimit
 
     if frame.mode == PROOF_MODE:
       ? validateProofFrame(tx, frame, i)
@@ -161,7 +164,20 @@ func validateTxEip8141*(
       if frame.data.len != EXPIRY_DATA_LENGTH:
         return err("invalid tx: expiry verifier frame data must be an expiry timestamp")
 
-  let intrinsic = tx.intrinsicGas(fork, sender)
+  if GasInt.high - totalFrameExecutionGas < totalFrameStateGas:
+    return err("invalid tx: total frame gas overflows")
+
+  let
+    totalFrameGas = totalFrameExecutionGas + totalFrameStateGas
+    intrinsic = tx.intrinsicGas(fork, sender)
+
+  ## Later in prepareFrameProcessing, prevent standardGasLimit overflows
+  if high(GasInt) - intrinsic.execution < totalFrameGas:
+    return err("invalid tx: standardGasLimit overflows")
+
+  ## Later in prepareFrameProcessing, prevent maxGas overflows
+  if high(GasInt) - intrinsic.floorDataGas < totalFrameStateGas:
+    return err("invalid tx: maxGas overflows")
 
   # The sum below must not wrap
   if high(GasInt) - intrinsic.execution < totalFrameExecutionGas:

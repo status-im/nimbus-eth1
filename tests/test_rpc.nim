@@ -1719,6 +1719,46 @@ proc rpcMain*() =
       let outOfRange = TransactionArgs(frames: Opt.some(@[TransactionFrameObject(mode: Quantity(0x102))]))
       check toTransaction(vmState, outOfRange, 0).isErr
 
+    test "frame transaction gas sum wraps 1":
+      let
+        client = env.client
+        args = TransactionArgs(
+          `from`: Opt.some(address"0x1111111111111111111111111111111111111111"),
+          frames: Opt.some(@[TransactionFrameObject(
+            mode: Quantity(0),
+            flags: Quantity(0),
+            target: Opt.some(address"0x000000000000000000000000000000000000dead"),
+            executionGas: Quantity(0x7e5'u64),
+            stateGas: Quantity(0xffffffffffffc760'u64))]),
+        )
+
+      try:
+        let res = await client.eth_call(args, "latest")
+        discard res
+        check false
+      except RpcResponseError as exc:
+        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+
+    test "frame transaction gas sum wraps 2":
+      let
+        client = env.client
+        args = TransactionArgs(
+          `from`: Opt.some(address"0x1111111111111111111111111111111111111111"),
+          frames: Opt.some(@[TransactionFrameObject(
+            mode: Quantity(0),
+            flags: Quantity(0),
+            target: Opt.some(address"0x000000000000000000000000000000000000dead"),
+            executionGas: Quantity(0),
+            stateGas: Quantity(0xffffffffffffcf45'u64))]),
+        )
+
+      try:
+        let res = await client.eth_call(args, "latest")
+        discard res
+        check false
+      except RpcResponseError as exc:
+        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+
     env.close()
 
 rpcMain()

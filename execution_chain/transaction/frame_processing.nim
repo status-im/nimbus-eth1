@@ -613,6 +613,10 @@ func calculateFrameTransactionFees(vmState: BaseVMState,
     maxPriorityFee = mulCapped(tx.maxPriorityFeePerGas, maxGas, budgetLeft)
 
   vmState.frameCtx.maxCost = requiredMaxFee + maxPriorityFee
+
+  if maxGas.isZero:
+    # prevent divide by zero defect
+    return err("zero maxGas")
   ok(baseFeePerGas + maxPriorityFee div maxGas)
 
 proc prepareFrameProcessing(params: CallParams): Result[void, string] =
@@ -630,15 +634,15 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
 
   var
     totalFrameGas = 0.GasInt
-    totalFrameExecutionGas = 0.GasInt
     totalFrameStateGas = 0.GasInt
 
   for frame in tx.frames:
-    totalFrameExecutionGas += frame.gasLimit
     totalFrameStateGas += frame.stateGasLimit
-    totalFrameGas += frame.gasLimit + frame.stateGasLimit
+    totalFrameGas += frame.gasLimit
 
-  vmState.frameCtx.standardGasLimit = params.intrinsic.execution + totalFrameGas
+  # totalFrameGas, standardGasLimit, and maxGas will not wrap.
+  # They have been checked prior in validateTxEip8141
+  totalFrameGas += totalFrameStateGas
 
   let
     maxGas = max(
