@@ -47,10 +47,10 @@ procSuite "RLPx Hello":
     )
 
     # The listener's own Hello comes first, uncompressed
-    var hello = rlpFromBytes(await transport.recvMsg().wait(5.seconds))
+    var hello = rlpFromBytes(await transport.recvMsg(maxFrameSize).wait(5.seconds))
     check hello.read(uint64) == msgIdHello.uint64
 
-    let msg = await transport.recvMsg().wait(5.seconds)
+    let msg = await transport.recvMsg(maxFrameSize).wait(5.seconds)
     var rlp = rlpFromBytes(msg)
     check rlp.read(uint64) == msgIdDisconnect.uint64
 
