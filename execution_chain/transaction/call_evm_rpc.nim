@@ -68,18 +68,24 @@ proc rpcCallEvm*(
     tx = ? toTransaction(vmState, args, globalGasCap)
     intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
   ? tx.checkGasLimit(intrinsic)
-  let params = tx.callParams(args.sender, vmState, intrinsic)
+  var params = tx.callParams(args.sender, vmState, intrinsic)
+  params.skipExecutionGasCap = true
 
   ok(runComputation(params, CallResult))
 
 proc rpcCallEvm*(
-    args: TransactionArgs, header: Header, vmState: BaseVMState, globalGasCap: GasInt
+    args: TransactionArgs,
+    header: Header,
+    vmState: BaseVMState,
+    globalGasCap: GasInt,
+    skipExecutionGasCap: bool,
 ): Result[CallResult, string] =
   let
     tx = ? toTransaction(vmState, args, globalGasCap)
     intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
   ? tx.checkGasLimit(intrinsic)
-  let params = tx.callParams(args.sender, vmState, intrinsic)
+  var params = tx.callParams(args.sender, vmState, intrinsic)
+  params.skipExecutionGasCap = skipExecutionGasCap
   ok(runComputation(params, CallResult))
 
 proc rpcEstimateGas*(

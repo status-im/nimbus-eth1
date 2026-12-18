@@ -64,3 +64,13 @@ suite "trace_* .io conformance fixtures":
         for exchange in parseIoFile(path):
           let response = waitFor server.router.route(exchange.request)
           check parseJson(response) == parseJson(exchange.expected)
+
+suite "trace_callMany errors":
+  let (com, server) = setupEnv()
+  discard com
+
+  test "a call that cannot run fails the whole request":
+    let request = """{"jsonrpc":"2.0","id":1,"method":"trace_callMany","params":[[[{"to":"0x0000000000000000000000000000000000000001","gas":"0x1"},["trace"]]],"latest"]}"""
+    let response = parseJson(waitFor server.router.route(request))
+    check response.hasKey("error")
+    check not response.hasKey("result")

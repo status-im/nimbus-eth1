@@ -31,6 +31,8 @@ type
     isCreate*         : bool              # True if this is a contract creation.
     tx*               : ptr Transaction
     intrinsic*        : IntrinsicGas
+    skipExecutionGasCap*: bool          # RPC call: the whole gas limit is
+                                        # execution gas after Amsterdam.
 
   # Standard call result.
   CallResult* = object of RootObj
