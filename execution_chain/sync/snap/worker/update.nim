@@ -32,8 +32,8 @@ declareGauge nec_snap_download_window, "" &
 proc allDownloaded(ctx: SnapCtxRef; info: static[string]): Opt[void] =
   let adb = ctx.pool.cacheDB
 
-  if ctx.accUnproc.synced():                        # accounting cache active?
-    if 0 < ctx.accUnproc.chunks():                  # are there data?
+  if ctx.pool.sharedDownload.accUnproc.synced():    # accounting cache active?
+    if 0 < ctx.pool.sharedDownload.accUnproc.chunks(): # are there data?
       return err()                                  # .. yes
   elif not ?adb.hasAccMissingIntv(info):            # currently not downloading
     return err()                                    # record not allocated, yet
@@ -84,7 +84,7 @@ proc resumeNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   if ctx.pool.resetReq:
     info info & ": Previous session is unusable"
     return SnapClear
-  if ctx.accUnproc.synced():
+  if ctx.pool.sharedDownload.accUnproc.synced():
     info info & ": Resuming previous session"
     ctx.allDownloaded(info).isErrOr:
       return SnapStop
@@ -103,7 +103,7 @@ proc clearNext(ctx: SnapCtxRef; info: static[string]): SnapState =
 
 proc readyNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   ## State transition handler
-  if ctx.accUnproc.synced():
+  if ctx.pool.sharedDownload.accUnproc.synced():
     return SnapDownload
   SnapReady
 
