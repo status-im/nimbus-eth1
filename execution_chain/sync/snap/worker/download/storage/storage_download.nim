@@ -159,7 +159,6 @@ proc storeValidatedSlots(
 proc fetchAndLockStoList(
     buddy: SnapPeerRef;
     stateRoot: StateRoot;                           # for logging only
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): Result[seq[StoStateDesc],ErrorType] =
   ## Collect storage sub-MPT missing slot intervals records from the cache
@@ -205,7 +204,7 @@ proc fetchAndLockStoList(
         raiseAssert "Empty range unexpected" &
           ", peer=" & $buddy.peer &
           ", root=" & stateRoot.toStr &
-          ", pivot=" & $number
+          ", pivot=" & $buddy.ctx.pool.pivotNum
       stoPartQ.add StoStateDesc(
         reqRng: reqRng,
         state:  w)
@@ -267,7 +266,6 @@ proc saveStoUpdates(
 template downloadImpl(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     stoStatQ: var seq[StoStateDesc];                # to be modified
     info: static[string];                           # Log message prefix
       ): auto =
@@ -318,7 +316,6 @@ template downloadImpl(
 template queueAndDownload(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -328,17 +325,18 @@ template queueAndDownload(
     let
       peer {.inject,used.} = $buddy.peer            # logging only
       root {.inject,used.} = stateRoot.toStr        # logging only
+      pivot {.inject,used.} = buddy.ctx.pool.pivotNum
 
     # Collect some missing storage intervals from cache. If the function
     # `fetchAndLockStoList()` succeeds, it will return a non-empty list.
-    var stoStatQ = buddy.fetchAndLockStoList(stateRoot, number, info).valueOr:
+    var stoStatQ = buddy.fetchAndLockStoList(stateRoot, info).valueOr:
       bodyRc = typeof(bodyRc).err(error)            # maybe completed, already
       break body
 
     # Download a list of full sub-MPTs, or a single one with a sub-range.
     # The `downloadImpl()` directive below will store any success in the
     # `stoStatQ[]` list.
-    buddy.downloadImpl(stateRoot, number, stoStatQ, info).isOkOr:
+    buddy.downloadImpl(stateRoot, stoStatQ, info).isOkOr:
       buddy.saveStoUpdates(stoStatQ, info).isOkOr:  # restore by `stoStatQ[]`
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body                                  # oops, serious error
@@ -347,13 +345,13 @@ template queueAndDownload(
 
     # Save rest if there is any (i.e. partially completes storage tries)
     let nPartial {.inject,used.} = buddy.saveStoUpdates(stoStatQ, info).valueOr:
-      trace info & ": Storage processing failed", peer, root, pivot=number,
+      trace info & ": Storage processing failed", peer, root, pivot,
         syncState=($buddy.syncState), `error`=bodyRc.error
       bodyRc = typeof(bodyRc).err(error)
       break body
 
     debug info & ": Storage sub-MPTs saved", peer, root,
-      pivot=number, nComplete=(stoStatQ.len - nPartial), nPartial,
+      pivot, nComplete=(stoStatQ.len - nPartial), nPartial,
       syncState=($buddy.syncState)
 
     ctx.storageDownloadMetricsUpdate(info)          # update metrics
@@ -442,7 +440,6 @@ template storageDownloadCommit*(
 template storageDownload*(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -456,7 +453,7 @@ template storageDownload*(
   block body:
 
     while not buddy.ctrl.stopped:
-      buddy.queueAndDownload(stateRoot, number, info).isOkOr:
+      buddy.queueAndDownload(stateRoot, info).isOkOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # return error
 

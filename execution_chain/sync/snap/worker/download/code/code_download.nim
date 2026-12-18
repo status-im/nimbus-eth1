@@ -145,7 +145,6 @@ proc commitCodeUpdates(
 template downloadImpl(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     cdeQ: var seq[AccCodeItem];
     info: static[string];                           # Log message prefix
       ): auto =
@@ -188,7 +187,6 @@ template downloadImpl(
 template queueAndDownload(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -198,18 +196,19 @@ template queueAndDownload(
     let
       peer {.inject,used.} = $buddy.peer            # logging only
       root {.inject,used.} = stateRoot.toStr        # logging only
+      pivot  {.inject,used.} = buddy.ctx.pool.pivotNum
 
     # Collect some missing contract code addresses from cache DB
     var cdeQ = buddy.fetchAndLockCodeList(info).valueOr:
       bodyRc = typeof(bodyRc).err(error)
       break body
 
-    trace info & ": Requesting contract codes", peer, root, pivot=number,
+    trace info & ": Requesting contract codes", peer, root, pivot,
       nCode=cdeQ.len
 
     # Fetch data from network, validate and store it. The  `downloadImpl()`
     # directive will store any success in the `cdeQ[]` list.
-    buddy.downloadImpl(stateRoot, number, cdeQ, info).isOkOr:
+    buddy.downloadImpl(stateRoot, cdeQ, info).isOkOr:
       buddy.commitCodeUpdates(cdeQ, info).isOkOr:   # restore by `stoQ[]`
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body                                  # oops, serious error
@@ -218,11 +217,11 @@ template queueAndDownload(
 
     let nLeft = buddy.commitCodeUpdates(cdeQ, info).valueOr:
       trace info & ": Contract code processing failed", peer, root,
-        pivot=number, syncState=($buddy.syncState), `error`=bodyRc.error
+        pivot, syncState=($buddy.syncState), `error`=bodyRc.error
       bodyRc = typeof(bodyRc).err(error)
       break body
 
-    debug info & ": Contract codes saved", peer, root, pivot=number,
+    debug info & ": Contract codes saved", peer, root, pivot,
       nCodes=(cdeQ.len-nLeft), nUnprocessed=nLeft, syncState=($buddy.syncState)
 
     bodyRc = typeof(bodyRc).ok()
@@ -288,7 +287,6 @@ template codeDownloadCommit*(
 template codeDownload*(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -297,7 +295,7 @@ template codeDownload*(
   block body:
 
     while not buddy.ctrl.stopped:
-      buddy.queueAndDownload(stateRoot, number, info).isOkOr:
+      buddy.queueAndDownload(stateRoot, info).isOkOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # return error
 

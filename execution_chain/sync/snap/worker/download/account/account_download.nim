@@ -72,7 +72,6 @@ proc accountDownloadCommit*(
 template accountDownload*(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -91,6 +90,7 @@ template accountDownload*(
 
       peer {.inject,used.} = $buddy.peer            # logging only
       root {.inject,used.} = stateRoot.toStr        # logging ony
+      pivot {.inject,used.} = buddy.ctx.pool.pivotNum
 
       ivReq {.inject.} =
         ctx.pool.sharedDownload.accUnproc.fetchLeast(
@@ -109,7 +109,7 @@ template accountDownload*(
 
       mpt = stateRoot.validate(ivReq.minPt, data.accounts, data.proof).valueOr:
         buddy.ctrl.zombie = true                    # peer not useful
-        debug info & ": Accounts validation failed", peer, root, pivot=number,
+        debug info & ": Accounts validation failed", peer, root, pivot,
           ivReq=ivReq.flStr, nAccounts, nProof, syncState=($buddy.syncState)
         # Accounts registry roll back
         ctx.pool.sharedDownload.accUnproc.commit(ivReq, ivReq)
@@ -133,7 +133,7 @@ template accountDownload*(
       # Check whether this account was marked for re-fetch while storage
       # data or contract code records already exist on the cache DB.
       if adb.getFlatAcc(w.accHash, info).isSome():
-        trace info & ": Updating account record", peer, root, pivot=number,
+        trace info & ": Updating account record", peer, root, pivot,
           accPath=w.accHash.toStr, storageRoot=acc.storageRoot.toStr,
           codeHash=acc.codeHash.toStr, syncState=($buddy.syncState)
 
@@ -172,7 +172,7 @@ template accountDownload*(
     # Update metrics
     ctx.accountDownloadMetricsUpdate()
 
-    debug info & ": Accounts saved", peer, root, pivot=number,
+    debug info & ": Accounts saved", peer, root, pivot,
       ivResp=(ivReq.minPt,limit).flStr, nAccounts, nProof, refreshOnly,
       syncState=($buddy.syncState)
 

@@ -63,12 +63,12 @@ proc delAccount(
 proc getStateRoot(
     buddy: SnapPeerRef;
     info: static[string];
-      ): Opt[(StateRoot,BlockNumber)] =
+      ): Opt[StateRoot] =
   let
     adb = buddy.ctx.pool.cacheDB
     accState = ?adb.getAccMissingIntv(info)
     stateHdr = ?adb.getHeader(accState.number, info)
-  ok((StateRoot stateHdr.stateRoot, accState.number))
+  ok(StateRoot stateHdr.stateRoot)
 
 proc getLastBalNum(ctx: SnapCtxRef): BlockNumber =
   ## Return `BlockNumber(0)` unless found. No error logging here.
@@ -340,7 +340,7 @@ template downloadState*(
     let
       ctx = buddy.ctx
 
-      (stateRoot, number {.inject.}) = buddy.getStateRoot(info).valueOr:
+      stateRoot = buddy.getStateRoot(info).valueOr:
         trace info & ": Not ready yet for downloading", peer,
           syncState=($buddy.syncState), nSyncPeers=ctx.nSyncPeers()
         bodyRc = typeof(bodyRc).err(EGeneric)
@@ -365,7 +365,7 @@ template downloadState*(
     while buddy.ctrl.running and doEntity != 0:
 
       if doEntity.testBit(0):
-        let rc = buddy.accountDownload(stateRoot, number, info)
+        let rc = buddy.accountDownload(stateRoot, info)
         if rc.isOk:
           didSomething = true                       # logging only
 
@@ -388,7 +388,7 @@ template downloadState*(
       if doEntity.testBit(1):
         if buddy.ctrl.stopped:
           break
-        let rc = buddy.storageDownload(stateRoot, number, info)
+        let rc = buddy.storageDownload(stateRoot, info)
         if rc.isOk:
           didSomething = true                       # logging only
         elif rc.error == ECompleted:
@@ -400,7 +400,7 @@ template downloadState*(
       if doEntity.testBit(2):
         if buddy.ctrl.stopped:
           break
-        let rc = buddy.codeDownload(stateRoot, number, info)
+        let rc = buddy.codeDownload(stateRoot, info)
         if rc.isOk:
           didSomething = true                       # logging only
         elif rc.error == ECompleted:
