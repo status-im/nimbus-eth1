@@ -868,24 +868,29 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
       return api.com.getEthConfigObject(api.chain, currentFork, nextFork, lastFork)
 
-    proc eth_getBlockAccessList(quantityTag: BlockTag): BlockAccessList {.raises: [ValueError].} =
+    proc eth_getBlockAccessList(
+      quantityTag: BlockTag
+    ): Opt[BlockAccessList] {.raises: [RpcResponseError].} =
       ## Returns the block access list by block number, tag or block hash.
-      ##
+      ## The result is null for an unknown block or the `pending` tag.
+
+      if quantityTag.kind == bidAlias and quantityTag.alias.toLowerAscii == "pending":
+        return Opt.none(BlockAccessList)
 
       let header = api.chain.headerFromTag(quantityTag).valueOr:
-        raise newException(ValueError, error)
+        return Opt.none(BlockAccessList)
 
       if not api.com.isAmsterdamOrLater(header.timestamp):
-        raise newException(ValueError, "Resource not found")
+        raise resourceNotFound()
 
       let bal = api.chain.getBlockAccessList(header.computeRlpHash()).valueOr:
         if header.number <= api.chain.resolvedFinNumber:
           # This block is finalized so if the bal is missing it means it was pruned.
-          raise newException(ValueError, "Pruned history unavailable")
+          raise prunedHistory()
         else:
-          raise newException(ValueError, "Resource not found")
+          raise resourceNotFound()
 
-      bal
+      Opt.some(bal)
 
     proc eth_feeHistory(
       blockCount: Quantity, newestBlock: BlockTag, rewardPercentiles: Opt[seq[float64]]

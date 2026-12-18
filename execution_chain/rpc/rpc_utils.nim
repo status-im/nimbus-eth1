@@ -56,6 +56,12 @@ func prunedHistory*(): ref RpcResponseError =
     msg: "Pruned history unavailable",
   )
 
+func resourceNotFound*(): ref RpcResponseError =
+  (ref RpcResponseError)(
+    code: -32001,
+    msg: "Resource not found",
+  )
+
 proc calculateMedianGasPrice*(chain: ForkedChainRef): Result[GasInt, string] =
   const minGasPrice = 30_000_000_000.GasInt
   let blk = ?chain.latestBlock

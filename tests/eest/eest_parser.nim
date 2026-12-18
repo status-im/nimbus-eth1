@@ -100,6 +100,7 @@ type
     network*: string
     genesisBlockHeader*: GenesisHeader
     pre*: GenesisAlloc
+    postStateHash*: Opt[Hash32]
     lastblockhash*: Hash32
     config*: EnvConfig
 
