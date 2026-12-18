@@ -248,8 +248,9 @@ proc peerQuota(wire: EthWireRef, peerId: NodeId): PeerGossipQuota =
 
 proc rememberRejected(wire: EthWireRef, txHash: Hash32, error: TxError) =
   ## Already known transactions are in the pool, an invalid blob may come
-  ## from a peer sending a wrong sidecar for a valid transaction.
-  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob}:
+  ## from a peer sending a wrong sidecar for a valid transaction, and a blob
+  ## transaction may arrive before the one filling its nonce gap.
+  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob, txErrorNonceGap}:
     wire.rejectedTxs.put(txHash, Moment.now())
 
 proc recentlyRejected(wire: EthWireRef, txHash: Hash32): bool =

@@ -63,7 +63,8 @@ export
   PosPayloadAttr,
   TxError,
   TxItemRef,
-  MAX_TXS_PER_ACCOUNT
+  MAX_TXS_PER_ACCOUNT,
+  MAX_BLOB_TXS_PER_ACCOUNT
 
 # ------------------------------------------------------------------------------
 # TxItemRef public getters
