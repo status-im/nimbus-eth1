@@ -27,6 +27,7 @@ const
 
 type
   StoStateDesc = object
+    reqRng: ItemKeyRange
     state: WalkStoMissingIntvData                   # download state
 
 declareGauge nec_snap_storage_coverage, "" &
@@ -157,6 +158,8 @@ proc storeValidatedSlots(
 
 proc fetchAndLockStoList(
     buddy: SnapPeerRef;
+    stateRoot: StateRoot;                           # for logging only
+    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): Result[seq[StoStateDesc],ErrorType] =
   ## Collect storage sub-MPT missing slot intervals records from the cache
@@ -192,11 +195,20 @@ proc fetchAndLockStoList(
       continue                                      # come back later
 
     if w.data.ranges.isFullRange():
-      stoFullQ.add StoStateDesc(state: w)
+      stoFullQ.add StoStateDesc(
+        reqRng: ItemKeyRangeMax,
+        state:  w)
       if fetchStorageBatchMax <= stoFullQ.len:      # add item unless seq-max
         break
     else:                                           # => partial MPT
-      stoPartQ.add StoStateDesc(state: w)
+      let reqRng = w.data.ranges.ge().valueOr:      # download partial sub-MPT
+        raiseAssert "Empty range unexpected" &
+          ", peer=" & $buddy.peer &
+          ", root=" & stateRoot.toStr &
+          ", pivot=" & $number
+      stoPartQ.add StoStateDesc(
+        reqRng: reqRng,
+        state:  w)
       break                                         # only a single item queue
 
   # Remove storage items from cache DB. So there is unique access for
@@ -257,7 +269,6 @@ template downloadImpl(
     stateRoot: StateRoot;
     number: BlockNumber;                            # for logging only
     stoStatQ: var seq[StoStateDesc];                # to be modified
-    ivReq: ItemKeyRange;                            # Interval to fetch
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -268,8 +279,11 @@ template downloadImpl(
       (accKeys, stoRoots) = buddy.getStoAccsAndRoots(stoStatQ, info).valueOr:
         bodyRc = typeof(bodyRc).err(error)
         break body
-      peer {.inject,used.} = $buddy.peer            # logging only
-      root {.inject,used.} = stateRoot.toStr        # logging only
+
+      # If the first entry is a full missing sub-MPT, then all queue entries
+      # are the same. If the first entry is a partial sub-MPT, then the
+      # `stoStatQ[]` is a single enrty list.
+      ivReq = stoStatQ[0].reqRng
 
     # Fetch storage slots from list `accKeys[]`
     var start = 0
@@ -317,27 +331,14 @@ template queueAndDownload(
 
     # Collect some missing storage intervals from cache. If the function
     # `fetchAndLockStoList()` succeeds, it will return a non-empty list.
-    var stoStatQ = buddy.fetchAndLockStoList(info).valueOr:
+    var stoStatQ = buddy.fetchAndLockStoList(stateRoot, number, info).valueOr:
       bodyRc = typeof(bodyRc).err(error)            # maybe completed, already
       break body
-
-    let
-      reqRef = stoStatQ[0].ranges
-      ivReq =
-        # If the first entry is a fully missing sub-MPT, then all queue enties
-        # are fully missing sub-MPTs (no partial storage sub-MPT.)
-        if reqRef.isFullRange():
-          ItemKeyRangeMax                           # sort of `don't care` entry
-        else:
-          reqRef.ge().valueOr:                      # download partial sub-MPT
-            raiseAssert "Empty range unexpected, peer=" & peer &
-              ", root=" & root &
-              ", pivot=" & $number
 
     # Download a list of full sub-MPTs, or a single one with a sub-range.
     # The `downloadImpl()` directive below will store any success in the
     # `stoStatQ[]` list.
-    buddy.downloadImpl(stateRoot, number, stoStatQ, ivReq, info).isOkOr:
+    buddy.downloadImpl(stateRoot, number, stoStatQ, info).isOkOr:
       buddy.saveStoUpdates(stoStatQ, info).isOkOr:  # restore by `stoStatQ[]`
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body                                  # oops, serious error
