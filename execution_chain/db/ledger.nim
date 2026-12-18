@@ -1421,12 +1421,6 @@ func copyAccessList*(ledger: LedgerRef): ac_access_list.AccessList =
 func restoreAccessList*(ledger: LedgerRef, accessList: sink ac_access_list.AccessList) =
   ledger.savePoint.accessList = move(accessList)
 
-func copySelfDestruct*(ledger: LedgerRef): HashSet[Address] =
-  ledger.savePoint.selfDestruct
-
-func restoreSelfDestruct*(ledger: LedgerRef, selfDestruct: sink HashSet[Address]) =
-  ledger.savePoint.selfDestruct = move(selfDestruct)
-
 func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] =
   ## The indicator recorded for `address` by EIP-7851 and not yet written,
   ## from the innermost savepoint that has one.
