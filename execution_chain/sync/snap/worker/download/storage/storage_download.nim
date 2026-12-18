@@ -160,18 +160,18 @@ proc storeValidatedSlots(
 
     # Handle shared download registered ranges first
     if stoStatQ[qStart + topInx].sharedDownload:
+      doAssert ctx.pool.sharedDownload.stoUnproc.borrowed.chunks() != 0
       let limit = if mpt.rightMost: high(ItemKey)
                   else: min(data.partial[^1].slotHash.to(ItemKey), ivReq.maxPt)
       # Update missing intervals registry
       if limit < ivReq.maxPt:
-        ctx.pool.sharedDownload.accUnproc.commit(ivReq, limit+1, ivReq.maxPt)
+        ctx.pool.sharedDownload.stoUnproc.commit(ivReq, limit+1, ivReq.maxPt)
       else:
-        debug info & ": Shared storage sub-MPT commit", peer,
-          ivReq=ivReq.flStr
-        ctx.pool.sharedDownload.accUnproc.commit(ivReq)
+        debug info & ": Shared storage sub-MPT commit", peer, ivReq=ivReq.flStr
+        ctx.pool.sharedDownload.stoUnproc.commit(ivReq)
 
       # Check whether this registry is exhaused. If so, disable the registry.
-      if ctx.pool.sharedDownload.accUnproc.chunks() == 0:
+      if ctx.pool.sharedDownload.stoUnproc.chunks() == 0:
         ctx.pool.sharedDownload.stoAccount = Opt.none(Hash32)
         debug info & ": Shared storage sub-MPT completed", peer,
           accPath=accPath.toStr, stoRoot=stoRoot.toStr, stoMptCov="100%",
