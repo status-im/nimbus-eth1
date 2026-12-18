@@ -194,7 +194,7 @@ func getSignature(c: Computation): EvmResult[SigRes]  =
 
 proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
   ? c.gasMeter.consumeGas(
-    GasECRecover,
+    if fork >= FkBogota: GasECRecover8151 else: GasECRecover,
     reason="ECRecover Precompile")
 
   let
