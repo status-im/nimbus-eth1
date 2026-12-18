@@ -34,7 +34,7 @@ proc provesSecp256k1Signature(vmState: BaseVMState, address: Address): bool =
     vmState.signatureHash,
     SECP256K1_VERIFIER_ADDRESS.to(Bytes32),
     address.to(Bytes32),
-    vmState.signatureHash.Bytes32
+    vmState.signatureHash.signatureHash32.Bytes32
   )
 
 proc provesDefaultCodeSignature(vmState: BaseVMState,
@@ -655,7 +655,7 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
     tx                : params.tx,
   )
 
-  vmState.frameCtx.signatureHash = computeFrameSignatureHash(params.tx[])
+  vmState.frameCtx.signatureHash = computeFrameSignatureHash40(params.tx[])
   ok()
 
 proc processFrameTransaction*(params: CallParams): Result[GasSettlement, string] =

@@ -13,10 +13,14 @@
 
 import
   eth/common/[hashes, transactions_rlp],
-  eth/rlp/[hash_writer, length_writer, writer],
+  eth/rlp/[hash_writer, length_writer, two_pass_writer, writer],
+  nimcrypto/keccak as nckeccak,
   ../constants
 
 export hashes
+
+type
+  SignatureHash40* = array[40, byte]
 
 proc appendFrame(w: var RlpWriter, frame: TransactionFrame) =
   w.startList(6)
@@ -58,13 +62,33 @@ proc encodeFrameTransaction(w: var RlpWriter, tx: Transaction) =
     w.append(tx.maxPriorityFeePerGas)
   w.append(tx.versionedHashes)
 
-proc computeFrameSignatureHash*(tx: Transaction): Hash32 =
+proc computeFrameSignatureHash40*(tx: Transaction): SignatureHash40 =
+  ## shake256(0x06 || rlp(elided_tx), 40)
   var tracker: DynamicRlpLengthTracker
   tracker.initLengthTracker()
   tracker.encodeFrameTransaction(tx)
-  var writer = initHashWriter(tracker)
+  var writer = initTwoPassWriter(tracker)
   writer.encodeFrameTransaction(tx)
-  writer.finish
+  # TODO: nim-eth's keccak has no SHAKE256, so nimcrypto's is used here. Add
+  # a one-shot `shake256Xkcp(input, output)` next to `keccak256Xkcp` in
+  # nim-eth's `keccak_xkcp.nim`, with the 0x1F padding and a squeeze of
+  # `output.len` bytes, and use it instead, so that all hashing goes through
+  # the same `keccakF`.
+  var ctx: nckeccak.shake256
+  ctx.init()
+  ctx.update(writer.finish)
+  ctx.xof()
+  var sigHash: SignatureHash40
+  discard ctx.output(sigHash)
+  sigHash
+
+func signatureHash32*(sigHash: SignatureHash40): Hash32 =
+  ## The canonical 32-byte signature hash, the first 32 bytes of the 40-byte
+  ## signature hash.
+  Hash32.copyFrom(sigHash.toOpenArray(0, 31))
+
+proc computeFrameSignatureHash*(tx: Transaction): Hash32 =
+  computeFrameSignatureHash40(tx).signatureHash32
 
 type
   HashHolder = object

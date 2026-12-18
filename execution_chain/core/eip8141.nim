@@ -42,13 +42,13 @@ type
     msg*: Bytes32
     proof*: seq[byte]
 
-func resolveClaim*(frame: TransactionFrame, signatureHash: Hash32): ResolvedClaim =
+func resolveClaim*(frame: TransactionFrame, signatureHash: SignatureHash40): ResolvedClaim =
   # Split a [`PROOF`][p] frame's data into its `key`, `msg` and proof,
   # substituting the canonical signature hash for a zero `msg`.
   if zeroMsg(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)):
     ResolvedClaim(
       key: Bytes32.copyFrom(frame.data.toOpenArray(0, 31)),
-      msg: Bytes32.copyFrom(signatureHash.data),
+      msg: Bytes32.copyFrom(signatureHash.toOpenArray(0, 31)),
       proof: @(frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1)),
     )
   else:
@@ -58,11 +58,11 @@ func resolveClaim*(frame: TransactionFrame, signatureHash: Hash32): ResolvedClai
       proof: @(frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1)),
     )
 
-func resolveClaimBytes*(frame: TransactionFrame, signatureHash: Hash32): seq[byte] =
+func resolveClaimBytes*(frame: TransactionFrame, signatureHash: SignatureHash40): seq[byte] =
   if zeroMsg(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)):
     result = newSeq[byte](frame.data.len)
     assign(result.toOpenArray(0, 31), frame.data.toOpenArray(0, 31))
-    assign(result.toOpenArray(32, PROOF_CLAIM_LENGTH-1), signatureHash.data)
+    assign(result.toOpenArray(32, PROOF_CLAIM_LENGTH-1), signatureHash.toOpenArray(0, 31))
     assign(result.toOpenArray(PROOF_CLAIM_LENGTH, result.len-1),
       frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1))
   else:
@@ -195,7 +195,7 @@ func resolveFrameTarget*(tx: Transaction, frame: TransactionFrame): Address =
   frame.target.value
 
 func provesClaim*(tx: Transaction,
-                  signatureHash: Hash32,
+                  signatureHash: SignatureHash40,
                   verifier: Bytes32,
                   key: Bytes32,
                   msg: Bytes32): bool =

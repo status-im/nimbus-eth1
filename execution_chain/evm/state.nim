@@ -388,7 +388,7 @@ template getMaxCost*(vmState: BaseVMState): UInt256 =
 template getTransaction*(vmState: BaseVMState): ptr Transaction =
   vmState.txCtx.tx
 
-template signatureHash*(vmState: BaseVMState): Hash32 =
+template signatureHash*(vmState: BaseVMState): array[40, byte] =
   vmState.frameCtx.signatureHash
 
 template senderApproved*(vmState: BaseVMState): bool =
