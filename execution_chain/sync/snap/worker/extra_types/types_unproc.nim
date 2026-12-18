@@ -90,7 +90,14 @@ proc commit*(
       ) =
   ## Commit back all of processed range, i.e. remove it from the borrowed set
   ##
-  doAssert udb.borrowed.reduce(iv) == iv.len
+  let reduced = udb.borrowed.reduce(iv)
+  if reduced == iv.len:
+    return
+  raiseAssert "commit problem" &
+    ", reduced=" & $reduced &
+    ", iv.len=" & $iv.len &
+    ", delta=" & $(iv.len - reduced)
+  #doAssert udb.borrowed.reduce(iv) == iv.len
 
 proc commit*(
     udb: UnprocItemKeys;
