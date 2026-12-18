@@ -14,7 +14,7 @@ import
   stew/byteutils, ../execution_chain/common/common,
   ../execution_chain/[evm/state, constants],
   ../execution_chain/db/ledger,
-  ../execution_chain/evm/[computation, memory, stack, types],
+  ../execution_chain/evm/[computation, interpreter_dispatch, memory, stack, types],
   ../execution_chain/evm/interpreter/op_handlers/oph_eip8141 {.all.}
 
 proc opEnvMain*() =
@@ -604,5 +604,26 @@ proc opEnvMain*() =
       check txParam(0x07)
       check not txParam(0x08)
       check txParam(0x09)
+
+    test "SELFDESTRUCT reverts in a frame transaction before reading the stack":
+      const target = address"0x0000000000000000000000000000000000001234"
+      var tx = Transaction(txType: TxEip8141, frames: @[TransactionFrame(mode: SENDER_MODE)])
+
+      proc run(frameTx: bool): (bool, bool, GasInt) =
+        # SELFDESTRUCT with an empty stack, in a static call
+        let vmState = initVMEnv("Bogota")
+        defer: vmState.dispose()
+        if frameTx:
+          vmState.txCtx.tx = tx.addr
+          vmState.enableFrame()
+        let cpt = newComputation(vmState, false,
+          Message(kind: CallKind.Call, gas: 100_000, currentTarget: target,
+            codeAddress: target, flags: {MsgFlags.Static}),
+          CodeBytesRef.init(@[0xff'u8]))
+        cpt.execCallOrCreate()
+        (cpt.isSuccess, cpt.isError and cpt.error.burnsGas, cpt.gasMeter.executionGasLeft)
+
+      check run(frameTx = true) == (false, false, 100_000.GasInt)
+      check run(frameTx = false)[1]
 
 opEnvMain()

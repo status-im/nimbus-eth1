@@ -523,7 +523,6 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
     var
       # TODO: Optimize without copying?
       accessListSnapshot = ledger.copyAccessList()
-      selfDestructSnapshot = ledger.copySelfDestruct()
 
     let
       refundCounter = executeFrame(vmState, frame)
@@ -531,7 +530,6 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
 
     if receipt.status == FRAME_STATUS_FAILURE:
       ledger.restoreAccessList(accessListSnapshot)
-      ledger.restoreSelfDestruct(selfDestructSnapshot)
       if frame.mode == VERIFY_MODE:
         breakLoopErr("VERIFY frame failed: " & vmState.frameCtx.error)
 

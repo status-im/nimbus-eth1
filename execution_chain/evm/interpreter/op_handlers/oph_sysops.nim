@@ -156,6 +156,14 @@ proc selfDestructEIP2929Op(cpt: VmCpt): EvmResultVoid =
 
 proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
   ## selfDestructEIP2929 (auto generated comment)
+
+  # EIP-8141: "In a frame transaction, executing `SELFDESTRUCT` (`0xFF`) at
+  # any call depth reverts the current EVM call frame with empty return
+  # data, before it reads the stack or charges gas."
+  if cpt.vmState.frameEnabled:
+    cpt.setError(StatusCode.Revert, "SELFDESTRUCT in a frame transaction", false)
+    return ok()
+
   ? cpt.checkInStaticContext()
 
   let beneficiary = ? cpt.stack.popAddress()
