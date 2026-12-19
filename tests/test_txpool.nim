@@ -1996,6 +1996,12 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(payer),
         gasLimit: senderGas)
 
+  test "a frame transaction's intrinsic cost starts at 9000":
+    # FRAME_TX_INTRINSIC_COST and FRAME_TX_PER_FRAME_COST for one frame
+    # without data or value
+    let tx = frameTx(50_000)
+    check tx.intrinsicGas(Bogota, tx.sender).execution == GasInt(9_000 + 475)
+
   test "a proof frame shorter than its claim is rejected before its intrinsic gas is computed":
     let shortProof = TransactionFrame(
       mode: PROOF_MODE,
