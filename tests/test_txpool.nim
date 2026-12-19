@@ -2002,6 +2002,23 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     let tx = frameTx(50_000)
     check tx.intrinsicGas(Bogota, tx.sender).execution == GasInt(9_000 + 475)
 
+  test "a protocol verifier's proof costs 48 gas per byte in the floor":
+    proc floorWithProof(verifier: Address): GasInt =
+      # A secp256k1 claim and its 65-byte proof
+      var tx = frameTx(50_000)
+      tx.frames.insert(TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(verifier),
+        gasLimit: 3_000,
+        data: @[32'u8, 32] & newSeqWith(32, 1'u8) & newSeq[byte](32 + 65)), 0)
+      tx.intrinsicGas(Bogota, tx.sender).floorDataGas
+
+    let
+      protocolVerifier = address"0x00000000000000000000000000000000000081a1"
+      contractVerifier = address"0x0000000000000000000000000000000000001234"
+    check floorWithProof(contractVerifier) - floorWithProof(protocolVerifier) ==
+      GasInt(65 * (64 - 48))
+
   test "a proof frame shorter than its claim is rejected before its intrinsic gas is computed":
     let shortProof = TransactionFrame(
       mode: PROOF_MODE,
