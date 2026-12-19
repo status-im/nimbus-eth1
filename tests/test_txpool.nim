@@ -2067,3 +2067,104 @@ suite "TxPool EIP-8141 nonce":
 
     check LedgerRef.init(env.chain.latestTxFrame).getBalance(payer) ==
       balance - tx.maxFeePerGas
+
+suite "TxPool EIP-7851 ECDSA-disabled delegation":
+  proc initBogotaEnv(): TestEnv =
+    let
+      params = initParams()
+      sender = TxSender.new(params, 30)
+
+    initState(sender, params, Amsterdam)
+    params.config.bogotaTime = Opt.some(0.EthTime)
+    params.genesis.alloc[VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS] =
+      GenesisAccount(code: @[0x00'u8])
+    params.genesis.alloc[BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS] =
+      GenesisAccount(code: @[0x00'u8])
+    initEnv(sender, params)
+
+  test "addTx rejects ECDSA tx from 0xef0101 sender":
+    let
+      env = initBogotaEnv()
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(0)
+      delegate = address"000000000000000000000000000000000000dEaD"
+      tc = BaseTx(txType: Opt.some(TxEip1559), gasLimit: 75000)
+
+    xp.vmState.ledger.setCode(acc.address, @(addressToDisabledDelegation(delegate)))
+
+    let ecdsaTx = mx.makeTx(tc, acc, 0)
+    xp.checkAddTx(ecdsaTx, txErrorTxInvalid)
+
+  test "removeNewBlockTxs evicts parked ECDSA txs after sender transitions to 0xef0101":
+    let
+      env = initBogotaEnv()
+      xp = env.xp
+      mx = env.sender
+      victim = mx.getAccount(1)
+      sponsor = mx.getAccount(2)
+      delegate = address"000000000000000000000000000000000000dEaD"
+      tc = BaseTx(txType: Opt.some(TxEip1559), gasLimit: 75000)
+      parked0 = mx.makeTx(tc, victim, 0)
+      parked1 = mx.makeTx(tc, victim, 1)
+      sponsorTx = mx.makeTx(tc, sponsor, 0)
+
+    xp.checkAddTx(parked0)
+    xp.checkAddTx(parked1)
+    xp.checkAddTx(sponsorTx)
+
+    let
+      sponsorItem = xp.getItem(computeTxHash(sponsorTx.tx)).expect("ok")
+      bundle = checkAssembleBlock(xp, 1, Opt.some(@[sponsorItem]))
+
+    checkImportBlock(xp, bundle)
+    xp.followLatest()
+    xp.vmState.ledger.setCode(victim.address, @(addressToDisabledDelegation(delegate)))
+
+    xp.removeNewBlockTxs(bundle.blk)
+
+    check not xp.contains(computeTxHash(parked0.tx))
+    check not xp.contains(computeTxHash(parked1.tx))
+    check xp.len == 0
+
+  test "removeNewBlockTxs preserves EIP-8141 frame tx for 0xef0101 sender":
+    let
+      env = initBogotaEnv()
+      xp = env.xp
+      mx = env.sender
+      victim = mx.getAccount(3)
+      sponsor = mx.getAccount(4)
+      delegate = address"000000000000000000000000000000000000dEaD"
+      tc = BaseTx(txType: Opt.some(TxEip1559), gasLimit: 75000)
+      parkedEcdsa = mx.makeTx(tc, victim, 0)
+      frameTx = Transaction(
+        txType: TxEip8141,
+        chainId: env.com.chainId,
+        nonce: 1,
+        maxFeePerGas: 10.gwei.u256,
+        maxPriorityFeePerGas: 1.gwei.u256,
+        sender: victim.address,
+        frames: @[TransactionFrame(
+          mode: VERIFY_MODE,
+          flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,
+          target: Opt.some(victim.address),
+          gasLimit: 50_000)])
+      sponsorTx = mx.makeTx(tc, sponsor, 0)
+
+    xp.checkAddTx(parkedEcdsa)
+    xp.checkAddTx(frameTx)
+    xp.checkAddTx(sponsorTx)
+
+    let
+      sponsorItem = xp.getItem(computeTxHash(sponsorTx.tx)).expect("ok")
+      bundle = checkAssembleBlock(xp, 1, Opt.some(@[sponsorItem]))
+
+    checkImportBlock(xp, bundle)
+    xp.followLatest()
+    xp.vmState.ledger.setCode(victim.address, @(addressToDisabledDelegation(delegate)))
+
+    xp.removeNewBlockTxs(bundle.blk)
+
+    check not xp.contains(computeTxHash(parkedEcdsa.tx))
+    check xp.contains(computeTxHash(frameTx))
+    check xp.len == 1
