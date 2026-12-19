@@ -37,8 +37,9 @@ const defaultPeerSendTimeout* = 20.seconds
 # TODO Rework the disconnect-and-raise flow to not do both raising
 #      and disconnection - this results in convoluted control flow and redundant
 #      disconnect calls
-proc initFuture[T](loc: var Future[T]) =
-  loc = newFuture[T]()
+
+template initFuture(loc: untyped) =
+  loc = typeof(loc).init()
 
 template raisePeerDisconnected(r: DisconnectionReason, msg: string) =
   var e = newException(PeerDisconnected, msg)
