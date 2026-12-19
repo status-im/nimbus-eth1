@@ -191,6 +191,7 @@ proc persistBlock*(p: var Persister, blk: Block): Result[void, string] =
     let
       preStateLedger = LedgerRef.init(parentTxFrame)
       witness = Witness.build(preStateLedger, vmState.ledger, p.parent, header)
+    preStateLedger.dispose()
 
     # Convert the witness to ExecutionWitness format and verify against the pre-stateroot.
     if vmState.com.statelessWitnessValidation:

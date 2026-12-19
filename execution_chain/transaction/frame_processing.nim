@@ -72,27 +72,30 @@ func gasAccountCheck(ledger: LedgerRef; address: Address): GasInt =
 
 proc resolveDelegatedCodeAddress(vmState: BaseVMState,
                                  msg: Message,
-                                 gasMeter: var GasMeter): EvmResult[CodeBytesRef] =
+                                 gasMeter: var GasMeter,
+                                 code: var CodeBytes): EvmResultVoid =
   # Avoid accessing ledger if it's a precompile address
   if isPrecompile(vmState.fork, msg.codeAddress):
     if vmState.balTrackerEnabled:
       vmState.balTracker.trackAddressAccess(msg.codeAddress)
     msg.flags.incl MsgFlags.Precompile
-    return ok(CodeBytesRef(nil))
+    return ok()
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(msg.codeAddress)
 
   let
     ledger = vmState.ledger
-    code = ledger.getCode(msg.codeAddress)
+    recipientCode {.cursor.} = ledger.getCode(msg.codeAddress)
 
   if msg.codeAddress in PROTOCOL_VERIFIERS:
-    return ok(code)
+    code = recipientCode.share()
+    return ok()
 
   let
-    delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
-      return ok(code)
+    delegateTo = parseDelegationAddress(recipientCode, vmState.fork).valueOr:
+      code = recipientCode.share()
+      return ok()
     accessGas = ledger.gasAccountCheck(delegateTo)
 
   ? gasMeter.consumeGas(accessGas, "resolveDelegatedCodeAddress")
@@ -101,7 +104,8 @@ proc resolveDelegatedCodeAddress(vmState: BaseVMState,
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(delegateTo)
-  ok(vmState.readOnlyLedger.getCode(delegateTo))
+  code = vmState.readOnlyLedger.getCode(delegateTo).share()
+  ok()
 
 proc createEVMFromFrame(vmState: BaseVMState,
                         frame: TransactionFrame,
@@ -129,8 +133,9 @@ proc createEVMFromFrame(vmState: BaseVMState,
     )
 
   msg.borrowData(frame.data)
+  var code: CodeBytes
+  ? resolveDelegatedCodeAddress(vmState, msg, gasMeter, code)
   let
-    code = ? resolveDelegatedCodeAddress(vmState, msg, gasMeter)
     evm = newComputation(vmState, false, msg, gasMeter, code)
 
   vmState.captureStart(evm, vmState.txCtx.origin, resolvedTarget,
@@ -352,7 +357,7 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
     vmState.balTracker.trackAddressAccess(verifier)
 
   let
-    code = ledger.getCode(verifier)
+    code {.cursor.} = ledger.getCode(verifier)
 
   if code.len == 0:
     return false
@@ -375,7 +380,7 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
 
   msg.borrowData(claim)
   let
-    evm = newComputation(vmState, false, msg, gasMeter, code)
+    evm = newComputation(vmState, false, msg, gasMeter, code.share())
 
   execCallOrCreate(evm)
   evm.dispose()

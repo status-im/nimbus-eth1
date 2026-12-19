@@ -306,7 +306,7 @@ proc verifyAsmResult(vmState: BaseVMState, boa: Assembler, asmResult: DebugCallR
   let com = vmState.com
   if boa.debug:
     echo "Decompile: ", boa.title
-    var c = CodeStream.init(CodeBytesRef.init(boa.code))
+    var c = CodeStream.init(boa.code)
     let opcodes = c.decompile()
     for op in opcodes:
       echo &"[{op[0]}]\t{op[1]}\t{op[2]}"

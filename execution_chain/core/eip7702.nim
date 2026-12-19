@@ -54,7 +54,7 @@ func addressToDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
   assign(result.toOpenArray(0, 2), EIP7702_DELEGATION_PREFIX)
   assign(result.toOpenArray(3, 22), auth.data)
 
-func parseDelegationAddress*(code: CodeBytesRef, fork: EVMFork): Opt[Address] =
+func parseDelegationAddress*(code: CodeBytes, fork: EVMFork): Opt[Address] =
   if not isDelegation(code.bytes(), fork):
     return Opt.none(Address)
 

@@ -206,7 +206,9 @@ proc staticCallParams(c: Computation, res: var LocalParams): EvmResult[void] =
   res.updateStackAndParams(c)
   ok()
 
-proc loadCallCode(c: Computation, flags: set[MsgFlags]): CodeBytesRef =
+let noCode = CodeBytes()
+
+proc loadCallCode(c: Computation, flags: set[MsgFlags]): lent CodeBytes =
   ## Load the (delegated) execution code for a call child frame. Must run
   ## after the opcode gas charge but before the depth/balance early exits,
   ## so the read hits the witness even when the call fails early (spec order).
@@ -219,11 +221,11 @@ proc loadCallCode(c: Computation, flags: set[MsgFlags]): CodeBytesRef =
   if MsgFlags.Precompile in flags:
     if c.vmState.collectWitness or c.vmState.stateless:
       discard c.vmState.readOnlyLedger.getCode(c.msg.delegateTo)
-    return CodeBytesRef(nil)
+    return noCode
 
   c.vmState.readOnlyLedger.getCode(c.msg.delegateTo)
 
-proc execSubCall(c: Computation; childMsg: Message; code: CodeBytesRef;
+proc execSubCall(c: Computation; childMsg: Message; code: CodeBytes;
                  memPos, memLen: int, newAccountCharged = false) =
   ## Call new VM -- helper for `Call`-like operations
 
@@ -231,7 +233,7 @@ proc execSubCall(c: Computation; childMsg: Message; code: CodeBytesRef;
   # <memPos> and <memLen> are provided by value and need not be captured
   var
     child = newComputation(
-      c.vmState, keepStack = false, childMsg, code)
+      c.vmState, keepStack = false, childMsg, code.share())
 
   c.chainTo(child):
     if child.shouldBurnGas:
@@ -326,7 +328,7 @@ proc callOp(cpt: VmCpt): EvmResultVoid =
 
   cpt.returnData.setLen(0)
 
-  let code = cpt.loadCallCode(p.flags)
+  let code {.cursor.} = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
     cpt.gasMeter.returnGas(childGasLimit)
@@ -402,7 +404,7 @@ proc callCodeOp(cpt: VmCpt): EvmResultVoid =
 
   cpt.returnData.setLen(0)
 
-  let code = cpt.loadCallCode(p.flags)
+  let code {.cursor.} = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
     cpt.gasMeter.returnGas(childGasLimit)
@@ -473,7 +475,7 @@ proc delegateCallOp(cpt: VmCpt): EvmResultVoid =
 
   cpt.returnData.setLen(0)
 
-  let code = cpt.loadCallCode(p.flags)
+  let code {.cursor.} = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
     cpt.gasMeter.returnGas(childGasLimit)
@@ -546,7 +548,7 @@ proc staticCallOp(cpt: VmCpt): EvmResultVoid =
 
   cpt.returnData.setLen(0)
 
-  let code = cpt.loadCallCode(p.flags)
+  let code {.cursor.} = cpt.loadCallCode(p.flags)
 
   if cpt.msg.depth >= MaxCallDepth:
     cpt.gasMeter.returnGas(childGasLimit)

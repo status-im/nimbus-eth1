@@ -457,7 +457,8 @@ proc recordTransaction(tracker: BlockAccessListTrackerRef) =
     if e.nonceWritten:
       builder[].addNonceChange(index, id, e.postNonce)
     if e.codeWritten:
-      builder[].addCodeChange(index, id, tracker.ledger.getCode(e.address).bytes)
+      let code {.cursor.} = tracker.ledger.getCode(e.address)
+      builder[].addCodeChange(index, id, code.bytes)
 
   for e in tracker.storage:
     let id = LocalAccountId(first + int(e.account))

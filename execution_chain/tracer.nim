@@ -106,7 +106,7 @@ proc captureAccount(
   jaccount["nonce"] = %(conversions.`$`(nonce.Web3Quantity))
   jaccount["balance"] = %("0x" & balance.toHex)
 
-  let code = ledger.getCode(address)
+  let code {.cursor.} = ledger.getCode(address)
   jaccount["codeHash"] = %(codeHash.to0xHex)
   jaccount["code"] = %("0x" & code.bytes.toHex(true))
   jaccount["storageRoot"] = %(storageRoot.to0xHex)
@@ -183,6 +183,8 @@ proc traceTransactionImpl(
   let
     cx = stateCtx
     ldgBefore = LedgerRef.init(com.ledger.baseTxFrame(), storeSlotHash = true)
+  defer:
+    ldgBefore.dispose()
 
   for idx, acc in tracedAccountsPairs(tracerInst):
     before.captureAccount(ldgBefore, acc, internalTxName & $idx)
@@ -221,6 +223,8 @@ proc dumpBlockStateImpl(
     before = newJArray()
     after = newJArray()
     stateBefore = LedgerRef.init(com.ledger.baseTxFrame(), storeSlotHash = true)
+  defer:
+    stateBefore.dispose()
 
   for idx, tx in blk.transactions:
     let sender = tx.recoverSenderCached().expect("valid signature")

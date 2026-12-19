@@ -21,7 +21,7 @@ import
   ../concurrency/maybe_owned,
   ../constants,
   ../block_access_list/[bal_overlay, bal_utils],
-  ./[access_list as ac_access_list, core_db, storage_types],
+  ./[access_list as ac_access_list, code_cache, core_db, storage_types],
   ./aristo/[aristo_blobify, aristo_desc]
 
 logScope:
@@ -74,7 +74,7 @@ type
       ## Modification for what needs to be persisted, ie moved to original on
       ## perstist
 
-    code: CodeBytesRef
+    code: CodeBytes
 
     overlayStorage: Table[UInt256, UInt256]
       ## Storage overlay for the current transaction, ie top-level savepoint
@@ -84,7 +84,7 @@ type
       ## values are persisted, this value gets updated meaning that it might
       ## be different from what was loaded from the database
 
-    originalCode: CodeBytesRef
+    originalCode: CodeBytes
 
     txStorage: Table[UInt256, UInt256]
       ## Storage cache as read from txFrame - together with `heldStorage`,
@@ -121,7 +121,7 @@ type
     of Nonce: nonce: AccountNonce
     of Code:
       codeHash: Hash32
-      code: CodeBytesRef
+      code: CodeBytes
     of Storage:
       slot: UInt256
       value: UInt256
@@ -150,7 +150,7 @@ type
       ## call - if a transaction is persisted, they are either written to the
       ## txFrame or collected in `held` to be batch-saved later.
     ripemdTouched: bool
-    code: LruCache[Hash32, CodeBytesRef]
+    code: CodeCache
       ## The code cache provides two main benefits:
       ##
       ## * duplicate code is shared in memory beween accounts
@@ -170,7 +170,7 @@ type
       ## Pending updates to accounts and storage that are collected and
       ## coalesced in memory before writing them to `txFrame`
 
-    heldCode: Table[Hash32, CodeBytesRef]
+    heldCode: Table[Hash32, CodeBytes]
       ## Code writes collected by `persist` when collecting, flushed to the
       ## database by `storeHeldCode` once the block is accepted.
 
@@ -218,9 +218,9 @@ type
       ## entries in reverse); `commit` leaves the entries in place.
     selfDestruct: HashSet[Address]
     accessList: ac_access_list.AccessList
-    pendingCode: Table[Hash32, CodeBytesRef]
+    pendingCode: Table[Hash32, CodeBytes]
       ## Executed initcode awaiting successful commit of all enclosing frames.
-    writtenCode: Table[Hash32, CodeBytesRef]
+    writtenCode: Table[Hash32, CodeBytes]
       ## Code set in this savepoint, by code hash (stateless execution and
       ## witness collection only). Reads of that hash later in the block are
       ## served from it, so the witness omits that code.
@@ -238,6 +238,8 @@ const
     ## proof of absence we can't tell if the account/slot exists. Covers an
     ## incomplete witness (stateless) or a not-yet-fetched trie (verified proxy).
 
+let emptyCode = CodeBytes.init(default(array[0, byte]))
+
 template txFrame*(ledger: LedgerRef): CoreDbTxRef =
   ledger.txFrameRef.get()
 
@@ -250,6 +252,39 @@ func borrowTxFrame*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
 template addJournal(ledger: LedgerRef, entry: JournalEntry) =
   ledger.journal.add entry
 
+proc clearJournal(ledger: LedgerRef) =
+  for entry in ledger.journal.mitems():
+    if entry.kind == Code:
+      entry.code.dispose()
+  ledger.journal.setLen(0)
+
+proc mergeAndDiscard(tgt, src: var CodeBytes) =
+  tgt.dispose()
+  tgt = move(src)
+
+proc put(codes: var Table[Hash32, CodeBytes], codeHash: Hash32, code: sink CodeBytes) =
+  codes.withValue(codeHash, v):
+    v[].dispose()
+  codes[codeHash] = code
+
+proc dispose(codes: var Table[Hash32, CodeBytes]) =
+  for code in codes.mvalues():
+    code.dispose()
+  codes.clear()
+
+proc dispose(savePoint: LedgerSpRef) =
+  savePoint.pendingCode.dispose()
+  savePoint.writtenCode.dispose()
+
+proc disposeCode(acc: AccountRef) =
+  acc.code.dispose()
+  acc.originalCode.dispose()
+
+proc dispose(accounts: var Table[Address, AccountRef]) =
+  for acc in accounts.values():
+    acc.disposeCode()
+  accounts.reset()
+
 proc applyOverlay(ledger: LedgerRef, address: Address, acc: AccountRef) =
   var overlayAcc = ledger.balOverlay.expect("bal overlay enabled").getAccount(address)
   if overlayAcc.balance.isSome():
@@ -258,7 +293,7 @@ proc applyOverlay(ledger: LedgerRef, address: Address, acc: AccountRef) =
     acc.statement.nonce = overlayAcc.nonce[]
   if overlayAcc.code.isSome():
     acc.statement.codeHash = keccak256(overlayAcc.code[])
-    acc.code = CodeBytesRef.init(move(overlayAcc.code[]))
+    acc.code = CodeBytes.init(overlayAcc.code[])
     acc.flags.incl CodeChanged
 
 func isEmpty(statement: CoreDbAccount): bool =
@@ -354,10 +389,11 @@ proc getAccount(ledger: LedgerRef, address: Address, shouldCreate = true): Accou
     # If the account from the overlay is empty, it was self destructed
     # and so we treat it as such.
     if result.statement.isEmpty():
+      result.disposeCode()
       result = nil
     else:
       result.originalStatement = result.statement
-      result.originalCode = result.code
+      result.originalCode = result.code.share()
 
   if result.isNil:
     if not shouldCreate:
@@ -440,33 +476,35 @@ proc destruct(acc: AccountRef) =
   acc.flags.excl {CodeChanged, StorageChanged, StatementChanged}
   acc.overlayStorage.reset() # free memory
   acc.txStorage.reset()
-  acc.originalCode.reset()
-  acc.code.reset()
+  acc.disposeCode()
 
-func writtenCode(ledger: LedgerRef, codeHash: Hash32): Opt[CodeBytesRef] =
+func writtenCode(ledger: LedgerRef, codeHash: Hash32): ptr CodeBytes =
   ## Code set earlier in the block in a save point that is still active. A
   ## reverted write is dropped with its save point.
   var sp = ledger.savePoint
   while sp != nil:
     sp.writtenCode.withValue(codeHash, code):
-      return Opt.some(code[])
+      return code
     sp = sp.parentSavePoint
-  Opt.none(CodeBytesRef)
+  nil
 
-proc cachedCode(ledger: LedgerRef, codeHash: Hash32): Opt[CodeBytesRef] =
+proc cachedCode(ledger: LedgerRef, codeHash: Hash32): CodeBytes =
   ## Code from the cache, or code held back from the database
-  let code = ledger.code.get(codeHash) or ledger.writtenCode(codeHash)
-  if code.isSome():
-    return code
+  var code = ledger.code.get(codeHash)
+  if not code.isNil():
+    return move(code)
+  let written = ledger.writtenCode(codeHash)
+  if not written.isNil():
+    return written[].share()
   ledger.heldCode.withValue(codeHash, held):
-    return Opt.some(held[])
-  Opt.none(CodeBytesRef)
+    return held[].share()
+  CodeBytes()
 
 proc persistCode(acc: AccountRef, ledger: LedgerRef, hold: bool) =
   if acc.code.len != 0 and not acc.code.persisted:
     if hold:
       # Defer the write until the block is accepted, see `storeHeldCode`
-      ledger.heldCode[acc.statement.codeHash] = acc.code
+      ledger.heldCode.put(acc.statement.codeHash, acc.code.share())
       return
     let rc = ledger.txFrame.persistCodeByHash(
       acc.statement.codeHash, acc.code.bytes(), acc.code.storedJumpdests())
@@ -639,7 +677,8 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   # for the same account (which is earlier in the journal), so the account is
   # still cached when its fields are restored.
   while ledger.journal.len > savePoint.journalIndex:
-    let entry = ledger.journal.pop()
+    var entry = move(ledger.journal[^1])
+    ledger.journal.setLen(ledger.journal.len - 1)
     # The account is always cached for a non-`Create` entry: its `Create` entry
     # (if any) is earlier in the journal and is replayed after this one.
     let acc =
@@ -655,7 +694,9 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
 
     case entry.kind:
     of Create:
-      ledger.cache.del(entry.address)
+      var created: AccountRef
+      if ledger.cache.pop(entry.address, created):
+        created.disposeCode()
     of Balance:
       acc.statement.balance = entry.balance
       acc.flags = entry.flags
@@ -664,7 +705,8 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
       acc.flags = entry.flags
     of Code:
       acc.statement.codeHash = entry.codeHash
-      acc.code = entry.code
+      acc.code.dispose()
+      acc.code = move(entry.code)
       acc.flags = entry.flags
     of Storage:
       acc.overlayStorage[entry.slot] = entry.value
@@ -677,6 +719,7 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
 
   ledger.savePoint = savePoint.parentSavePoint
 
+  savePoint.dispose()
   reset(savePoint[]) # Release memory
 
 proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
@@ -692,9 +735,9 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   ledger.savePoint.pendingDelegations.mergeAndReset(savePoint.pendingDelegations)
 
   if ledger.savePoint.parentSavePoint.isNil:
-    for codeHash, code in savePoint.pendingCode:
+    for codeHash, code in savePoint.pendingCode.mpairs():
       ledger.code.put(codeHash, code)
-    savePoint.pendingCode.clear()
+    savePoint.pendingCode.dispose()
   else:
     ledger.savePoint.pendingCode.mergeAndReset(savePoint.pendingCode)
 
@@ -704,17 +747,25 @@ proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   # Clear memory associated with the given savepoint - ledger cannot be used
   # after this call, except to dispose of more savepoints
   ledger.savePoint = savePoint.parentSavePoint
+  savePoint.dispose()
   reset(savePoint[])
   ledger.dirty.reset()
-  ledger.cache.reset()
-  ledger.cache2.reset()
+  ledger.cache.dispose()
+  ledger.cache2.dispose()
+  ledger.clearJournal()
   ledger.journal.reset()
+
+proc dispose*(ledger: LedgerRef) =
+  while not ledger.savePoint.isNil():
+    ledger.dispose(ledger.savePoint)
+  ledger.heldCode.dispose()
+  ledger.code.dispose()
 
 proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef, storeSlotHash: bool, collectWitness = false, stateless = false): LedgerRef =
   new result
   result.txFrame = db
   result.storeSlotHash = storeSlotHash
-  result.code = typeof(result.code).init(codeLruSize)
+  result.code.init(codeLruSize)
   result.slots = typeof(result.slots).init(slotsLruSize)
   result.collectWitness = collectWitness
   result.txFrame.collectWitness = collectWitness
@@ -732,9 +783,9 @@ proc reinit*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
   ledger.fatalError = Opt.none(string)
   ledger.balOverlay = Opt.none(BlockAccessListOverlay)
   ledger.heldAccounts.reset()
-  ledger.heldCode.reset()
+  ledger.heldCode.dispose()
   ledger.witnessKeys.clear()
-  ledger.savePoint.writtenCode.clear()
+  ledger.savePoint.writtenCode.dispose()
 
 proc getCodeHash*(ledger: LedgerRef, address: Address): Hash32 =
   const noCodeHash = default(Hash32)
@@ -763,71 +814,71 @@ proc recordCodeRead(ledger: LedgerRef, address: Address, codeHash: Hash32) =
   ## block.
   ## We overwrite any existing false entry so codeTouched is set to true
   ## even if the account was previously accessed without touching the code.
-  if ledger.collectWitness and ledger.writtenCode(codeHash).isNone():
+  if ledger.collectWitness and ledger.writtenCode(codeHash).isNil():
     ledger.witnessKeys[(address, Opt.none(UInt256))] = true
 
-proc loadCode(ledger: LedgerRef, codeHash: Hash32): Result[CodeBytesRef, string] =
-  var
-    jumpdests: seq[byte]
-    rc = ledger.txFrame.getCodeByHash(codeHash, jumpdests)
-  if rc.isErr:
-    return err(rc.error)
+proc loadCode(ledger: LedgerRef, codeHash: Hash32): Result[CodeBytes, string] =
+  var loaded {.threadvar.}: CodeBytes
+  let onCode = proc(code, jumpdests: openArray[byte]) {.nimcall.} =
+    loaded =
+      if jumpdests.len > 0:
+        CodeBytes.init(code, jumpdests, persisted = true)
+      else:
+        CodeBytes.init(code, persisted = true)
+  if ledger.txFrame.getCodeRecord(codeHash, onCode):
+    return ok(move(loaded))
 
+  var jumpdests: seq[byte]
+  let code = ?ledger.txFrame.getCodeByHash(codeHash, jumpdests)
   if jumpdests.len > 0:
-    ok(CodeBytesRef.init(move(rc.value), move(jumpdests), persisted = true))
+    ok(CodeBytes.init(code, jumpdests, persisted = true))
   else:
-    ok(CodeBytesRef.init(move(rc.value), persisted = true))
+    ok(CodeBytes.init(code, persisted = true))
 
-proc getCode*(ledger: LedgerRef,
-              address: Address,
-              returnHash: static[bool] = false): auto =
+proc getCode*(ledger: LedgerRef, address: Address): lent CodeBytes =
   let acc = ledger.getAccount(address, false)
   if acc.isNil or acc.statement.codeHash == EMPTY_CODE_HASH:
-    when returnHash:
-      return (EMPTY_CODE_HASH, CodeBytesRef())
-    else:
-      return CodeBytesRef()
+    return emptyCode
 
   ledger.recordCodeRead(address, acc.statement.codeHash)
 
   if acc.code.isNil:
-    acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
-      let rc = ledger.loadCode(acc.statement.codeHash)
-      if rc.isErr:
-        # A non-empty code hash with no code in the database: record a fatalError
-        # but still return empty code so the async EVM continues.
-        warn "getCodeByHash failed", codeHash = acc.statement.codeHash, error = rc.error
-        ledger.fatalError = Opt.some("getCode(): failed to fetch code from database")
-        CodeBytesRef()
-      else:
-        ledger.code.put(acc.statement.codeHash, rc.value)
-        rc.value
+    acc.code = ledger.cachedCode(acc.statement.codeHash)
+  if acc.code.isNil:
+    var rc = ledger.loadCode(acc.statement.codeHash)
+    if rc.isErr:
+      # A non-empty code hash with no code in the database: record a fatalError
+      # but still return empty code so the async EVM continues.
+      warn "getCodeByHash failed", codeHash = acc.statement.codeHash, error = rc.error
+      ledger.fatalError = Opt.some("getCode(): failed to fetch code from database")
+      acc.code = emptyCode.share()
+    else:
+      acc.code = move(rc.value)
+      ledger.code.put(acc.statement.codeHash, acc.code)
 
-  when returnHash:
-    (acc.statement.codeHash, acc.code)
-  else:
-    acc.code
+  acc.code
 
-proc getOriginalCode*(ledger: LedgerRef, address: Address): CodeBytesRef =
+proc getOriginalCode*(ledger: LedgerRef, address: Address): lent CodeBytes =
   let acc = ledger.getAccount(address, false)
   if acc.isNil:
-    return CodeBytesRef()
+    return emptyCode
 
   let codeHash = acc.originalStatement.codeHash
   if codeHash == EMPTY_CODE_HASH:
-    return CodeBytesRef()
+    return emptyCode
 
   ledger.recordCodeRead(address, codeHash)
 
   if acc.originalCode.isNil:
-    acc.originalCode = ledger.cachedCode(codeHash).valueOr:
-      let rc = ledger.loadCode(codeHash)
-      if rc.isErr:
-        warn "getCodeByHash failed", codeHash, error = rc.error
-        CodeBytesRef()
-      else:
-        ledger.code.put(codeHash, rc.value)
-        rc.value
+    acc.originalCode = ledger.cachedCode(codeHash)
+  if acc.originalCode.isNil:
+    var rc = ledger.loadCode(codeHash)
+    if rc.isErr:
+      warn "getCodeByHash failed", codeHash, error = rc.error
+      acc.originalCode = emptyCode.share()
+    else:
+      acc.originalCode = move(rc.value)
+      ledger.code.put(codeHash, acc.originalCode)
 
   acc.originalCode
 
@@ -840,7 +891,8 @@ proc getCodeSize*(ledger: LedgerRef, address: Address): int =
   ledger.recordCodeRead(address, acc.statement.codeHash)
 
   if acc.code.isNil:
-    acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
+    acc.code = ledger.cachedCode(acc.statement.codeHash)
+    if acc.code.isNil:
       # On a cache miss, we don't fetch the code - instead, we fetch just the
       # length - should the code itself be needed, it will typically remain
       # cached and easily accessible in the database layer - this is to prevent
@@ -990,15 +1042,15 @@ proc incNonce*(ledger: LedgerRef, address: Address) =
   acc.flags.incl StatementChanged
   acc.statement.nonce += 1
 
-func peekCode*(ledger: LedgerRef, codeHash: Hash32): Opt[CodeBytesRef] =
+template peekCode*(ledger: LedgerRef, codeHash: Hash32): CodeBytes =
   ## Reuse executed code without updating cache membership or recency.
   ledger.code.peek(codeHash)
 
-proc cacheCodeOnCommit*(ledger: LedgerRef, codeHash: Hash32, code: CodeBytesRef) =
+proc cacheCodeOnCommit*(ledger: LedgerRef, codeHash: Hash32, code: sink CodeBytes) =
   ## Stage successfully executed initcode in the current call frame. A rollback
   ## discards it; committing the outermost savepoint admits it to the code LRU.
   doAssert not ledger.savePoint.parentSavePoint.isNil
-  ledger.savePoint.pendingCode[codeHash] = code
+  ledger.savePoint.pendingCode.put(codeHash, code)
 
 proc setCode*(ledger: LedgerRef, address: Address, code: seq[byte]) =
   let acc = ledger.getAccount(address)
@@ -1008,7 +1060,7 @@ proc setCode*(ledger: LedgerRef, address: Address, code: seq[byte]) =
       kind: Code,
       address: address,
       codeHash: acc.statement.codeHash,
-      code: acc.code,
+      code: move(acc.code),
       flags: acc.flags,
     )
     let acc = ledger.makeDirty(address, acc)
@@ -1017,15 +1069,16 @@ proc setCode*(ledger: LedgerRef, address: Address, code: seq[byte]) =
 
     if code.len == 0:
       acc.flags.excl CodeChanged
-      acc.code = nil # EMPTY_CODE_HASH
-      return
+      return # EMPTY_CODE_HASH
 
     # Try to reuse cache entry if it exists, but don't save the code - it's not
     # a given that it will be executed within LRU range
     acc.flags.incl CodeChanged
-    acc.code = ledger.cachedCode(codeHash).valueOr(CodeBytesRef.init(code))
+    acc.code = ledger.cachedCode(codeHash)
+    if acc.code.isNil:
+      acc.code = CodeBytes.init(code)
     if (ledger.collectWitness or ledger.stateless):
-      ledger.savePoint.writtenCode[codeHash] = acc.code
+      ledger.savePoint.writtenCode.put(codeHash, acc.code.share())
 
 proc setStorage*(ledger: LedgerRef, address: Address, slot, value: UInt256) =
   let acc = ledger.getAccount(address)
@@ -1095,7 +1148,7 @@ proc applyBlockAccessList*(ledger: LedgerRef, bal: BlockAccessList, txCount: int
           kind: Code,
           address: address,
           codeHash: acc.statement.codeHash,
-          code: acc.code,
+          code: acc.code.share(),
           flags: acc.flags,
         )
 
@@ -1198,7 +1251,7 @@ template clearCollapsedSiblings*(ledger: LedgerRef) =
   ledger.txFrame.clearCollapsedSiblings()
 
 template clearWrittenCode*(ledger: LedgerRef) =
-  ledger.savePoint.writtenCode.clear()
+  ledger.savePoint.writtenCode.dispose()
 
 proc getBlockHash*(ledger: LedgerRef, blockNumber: BlockNumber): Hash32 =
   # Range checks must be done earlier, any miss here treated as an error:
@@ -1254,7 +1307,7 @@ proc persist*(
           acc.overlayStorage.reset()
           acc.statement.codeHash = EMPTY_CODE_HASH
           acc.statement.nonce = 0
-          acc.code = nil
+          acc.code.dispose()
           # Make sure storage gets cleared
           doAssert NewlyCreated in acc.flags,
             "SELFDESTRUCT only valid in newly created contracts"
@@ -1273,7 +1326,8 @@ proc persist*(
     if exists:
       if CodeChanged in acc.flags:
         acc.persistCode(ledger, useDiff)
-        acc.originalCode = acc.code
+        acc.originalCode.dispose()
+        acc.originalCode = acc.code.share()
 
       let clearStorage = {IsNew, NewlyCreated} * acc.flags != {}
       if clearStorage:
@@ -1323,12 +1377,12 @@ proc persist*(
     # scheme with little overhead
     # TODO https://github.com/nim-lang/Nim/issues/23759
     swap(ledger.cache, ledger.cache2)
-    ledger.cache.reset()
+    ledger.cache.dispose()
 
   ledger.dirty.reset()
   # The top-level save point is never rolled back, so its journal entries are
   # permanent (already committed to the frame): discard them.
-  ledger.journal.setLen(0)
+  ledger.clearJournal()
   ledger.savePoint.selfDestruct.clear()
   ledger.savePoint.accessList.clear() # EIP2929
 
@@ -1343,12 +1397,12 @@ proc persist*(
 
 proc storeHeldCode*(ledger: LedgerRef): Result[void, string] =
   ## Write the code `holdCode` kept back, once its block is accepted.
-  for codeHash, code in ledger.heldCode:
+  for codeHash, code in ledger.heldCode.mpairs():
     if not code.persisted:
       ledger.txFrame.persistCodeByHash(codeHash, code.bytes(), code.storedJumpdests()).isOkOr:
         return err("storeHeldCode(): " & error)
       code.persisted = true
-  ledger.heldCode.clear()
+  ledger.heldCode.dispose()
   ok()
 
 iterator addresses*(ledger: LedgerRef): Address =
@@ -1461,7 +1515,7 @@ proc getStorageRoot*(ledger: ReadOnlyLedger, address: Address): Hash32 = getStor
 proc getBalance*(ledger: ReadOnlyLedger, address: Address): UInt256 = getBalance(distinctBase ledger, address)
 proc getStorage*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): UInt256 = getStorage(distinctBase ledger, address, slot)
 proc getNonce*(ledger: ReadOnlyLedger, address: Address): AccountNonce = getNonce(distinctBase ledger, address)
-proc getCode*(ledger: ReadOnlyLedger, address: Address): CodeBytesRef = getCode(distinctBase ledger, address)
+template getCode*(ledger: ReadOnlyLedger, address: Address): lent CodeBytes = getCode(distinctBase ledger, address)
 proc getCodeSize*(ledger: ReadOnlyLedger, address: Address): int = getCodeSize(distinctBase ledger, address)
 proc contractCollision*(ledger: ReadOnlyLedger, address: Address): bool = contractCollision(distinctBase ledger, address)
 proc accountExists*(ledger: ReadOnlyLedger, address: Address): bool = accountExists(distinctBase ledger, address)

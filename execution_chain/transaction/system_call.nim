@@ -28,8 +28,8 @@ type
     to*:       addresses.Address    # Recipient.
     input*:    seq[byte]            # Input data.
 
-proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, string] =
-  var code = vmState.ledger.getCode(msg.currentTarget)
+proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytes, string] =
+  let code {.cursor.} = vmState.ledger.getCode(msg.currentTarget)
   if vmState.fork >= FkPrague:
     if msg.currentTarget == WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS or
        msg.currentTarget == CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS:
@@ -55,17 +55,17 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
         return err("No code found for validator or builder PQ registration requests contract")
 
     if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
-      return ok(code)
+      return ok(code.share())
 
     msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
-      return ok(code)
+      return ok(code.share())
 
     msg.flags.incl MsgFlags.Delegated
     if vmState.balTrackerEnabled:
       vmState.balTracker.trackAddressAccess(msg.delegateTo)
-    code = vmState.ledger.getCode(msg.delegateTo)
+    return ok(vmState.ledger.getCode(msg.delegateTo).share())
 
-  ok(code)
+  ok(code.share())
 
 proc setupComputation(params: SysCallParams): Result[Computation, string] =
   let

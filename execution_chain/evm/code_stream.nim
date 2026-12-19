@@ -10,20 +10,17 @@ import stint, stew/byteutils, ./interpreter/op_codes, ./code_bytes
 export code_bytes
 
 type CodeStream* = object
-  code: CodeBytesRef
+  code: CodeBytes
   pc*: int
 
-func init*(T: type CodeStream, code: CodeBytesRef): T =
+func init*(T: type CodeStream, code: sink CodeBytes): T =
   T(code: code)
 
-template init*(T: type CodeStream, bytes: seq[byte]): CodeStream =
-  CodeStream(code: CodeBytesRef.init(bytes))
-
 func init*(T: type CodeStream, code: openArray[byte]): T =
-  T(code: CodeBytesRef.init(code))
+  T(code: CodeBytes.init(code))
 
 func init*(T: type CodeStream, code: openArray[char]): T =
-  T(code: CodeBytesRef.init(code))
+  T(code: CodeBytes.init(code))
 
 template read*(c: var CodeStream, size: int): openArray[byte] =
   let
@@ -43,10 +40,11 @@ func readTruncatedVmWord(c: var CodeStream, n: int): UInt256 {.noinline.} =
   var buf: array[32, byte]
   let
     pos = c.pc
-    bytes {.cursor.} = c.code.bytes
-  for i in 0 ..< bytes.len - pos:
+    codeLen = c.code.len
+    bytes = c.code.codePtr
+  for i in 0 ..< codeLen - pos:
     buf[i] = bytes[pos + i]
-  c.pc = bytes.len
+  c.pc = codeLen
   UInt256.fromBytesBE(buf.toOpenArray(0, n - 1))
 
 template readVmWord*(c: var CodeStream, n: static int): UInt256 =
@@ -55,9 +53,9 @@ template readVmWord*(c: var CodeStream, n: static int): UInt256 =
   block:
     let
       pos = c.pc
-      bytes {.cursor.} = c.code.bytes
+      bytes = c.code.codePtr
       last = pos + n
-    if likely(last <= bytes.len):
+    if likely(last <= c.code.len):
       c.pc = last
       when n <= 8:
         # Values of up to 8 bytes fit a single limb - folding the bytes
@@ -82,10 +80,9 @@ template next*(c: var CodeStream): Op =
   # and must be kept small for performance
   let
     pc = c.pc
-    bytes {.cursor.} = c.code.bytes
-  if pc < bytes.len:
+  if pc < c.code.len:
     {.push checks: off.}
-    let op = Op(bytes[pc])
+    let op = Op(c.code.codePtr[pc])
     c.pc = pc + 1
     {.pop.}
     op
@@ -99,10 +96,9 @@ iterator items*(c: var CodeStream): Op =
     nextOpcode = c.next()
 
 func `[]`*(c: CodeStream, offset: int): Op =
-  let bytes {.cursor.} = c.code.bytes
-  if offset >= 0 and offset < bytes.len:
+  if offset >= 0 and offset < c.code.len:
     {.push checks: off.}
-    let op = Op(bytes[offset])
+    let op = Op(c.code.codePtr[offset])
     {.pop.}
     op
   else:
@@ -117,18 +113,23 @@ func updatePc*(c: var CodeStream, value: int) =
 func isValidJumpdest*(c: CodeStream, position: int): bool =
   c.code.isValidJumpdest(position)
 
-func bytes*(c: CodeStream): lent seq[byte] =
+template bytes*(c: CodeStream): openArray[byte] =
   c.code.bytes()
 
+template share*(c: CodeStream): CodeBytes =
+  c.code.share()
+
+template dispose*(c: var CodeStream) =
+  c.code.dispose()
+
 func atEnd*(c: CodeStream): bool =
-  c.pc >= c.code.bytes.len
+  c.pc >= c.code.len
 
 func getImmediateByte*(c: var CodeStream): int =
   var x = 0
-  let bytes {.cursor.} = c.code.bytes
-  if c.pc < c.code.bytes.len:
+  if c.pc < c.code.len:
     {.push checks: off.}
-    x = int(bytes[c.pc])
+    x = int(c.code.codePtr[c.pc])
     {.pop.}
     inc c.pc
   x

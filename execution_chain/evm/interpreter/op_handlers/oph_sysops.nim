@@ -208,7 +208,7 @@ proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
   let
     delegateAddress = ? cpt.stack.popAddress()
     authority = cpt.msg.currentTarget
-    code = cpt.getCode(authority)
+    code {.cursor.} = cpt.getCode(authority)
 
   if code.parseDelegationAddress(cpt.fork).isNone:
     return err(opErr(SelfDelegateWithoutDelegation))
@@ -219,7 +219,7 @@ proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
     ledger = cpt.vmState.ledger
     indicator = @(addressToDisabledDelegation(delegateAddress))
     current = ledger.getPendingDelegation(authority).valueOr:
-      code.bytes()
+      @(code.bytes())
 
   if current != indicator:
     ? cpt.gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS,

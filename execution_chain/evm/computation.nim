@@ -120,7 +120,7 @@ template getCodeHash*(c: Computation, address: Address): Hash32 =
 template selfDestruct*(c: Computation, address: Address) =
   c.execSelfDestruct(address)
 
-template getCode*(c: Computation, address: Address): CodeBytesRef =
+template getCode*(c: Computation, address: Address): lent CodeBytes =
   if c.balTrackerEnabled:
     c.vmState.balTracker.trackAddressAccess(address)
   c.vmState.readOnlyLedger.getCode(address)
@@ -155,7 +155,7 @@ func creditStateGasRefund*(c: Computation, amount: GasInt, slot = Opt.none(UInt2
   else:
     c.gasMeter.creditStateGasRefund(amount)
 
-func setCode*(c: Computation, code = CodeBytesRef(nil)) =
+func setCode*(c: Computation, code: sink CodeBytes = CodeBytes()) =
   # If we call setCode when c.stack already set to something,
   # it means c.code has been set before.
   # If we set it once again, they will become orphaned,
@@ -175,7 +175,7 @@ func isPureContext*(c: Computation): bool =
 func newComputation*(vmState: BaseVMState,
                      keepStack: bool,
                      message: Message,
-                     code = CodeBytesRef(nil)): Computation =
+                     code: sink CodeBytes = CodeBytes()): Computation =
   new result
   result.vmState = vmState
   result.msg = message
@@ -188,7 +188,7 @@ func newComputation*(vmState: BaseVMState,
                      keepStack: bool,
                      message: Message,
                      gasMeter: GasMeter,
-                     code = CodeBytesRef(nil)): Computation =
+                     code: sink CodeBytes = CodeBytes()): Computation =
   new result
   result.vmState = vmState
   result.msg = message
@@ -245,6 +245,7 @@ proc dispose*(c: Computation) =
     c.stack = nil
 
   c.memory.dispose()
+  c.code.dispose()
   c.msg.clearData()
 
   assert c.transientAddressHash.isHashOf(c.msg.currentTarget)

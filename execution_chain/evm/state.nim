@@ -119,6 +119,8 @@ proc dispose*(vmState: BaseVMState) =
   if not vmState.balTracker.isNil():
     vmState.balTracker.dispose()
     vmState.balTracker = nil
+  if not vmState.ledger.isNil():
+    vmState.ledger.dispose()
 
 proc reinit*(self:     BaseVMState;     ## Object descriptor
              parent:   Header;     ## parent header, account sync pos.

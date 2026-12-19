@@ -41,7 +41,7 @@ proc validateAuthorization(auth: Authorization, vmState: BaseVMState): Opt[addre
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(authority)
   let
-    code = ledger.getCode(authority)
+    code {.cursor.} = ledger.getCode(authority)
   if code.len > 0:
     if not isDelegation(code, vmState.fork):
       return Opt.none(addresses.Address)
@@ -119,7 +119,7 @@ proc setDelegation*(params: CallParams, c: Computation): EvmResultVoid =
       writtenAccounts.incl authority
 
     let
-      code = ledger.getOriginalCode(authority)
+      code {.cursor.} = ledger.getOriginalCode(authority)
       delegatedBeforeTx = isDelegation(code, vmState.fork)
 
     let authCode =

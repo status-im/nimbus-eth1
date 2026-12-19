@@ -176,7 +176,7 @@ proc extCodeCopyOp(cpt: VmCpt): EvmResultVoid =
       cpt.gasCosts[ExtCodeCopy].m_handler(cpt.memory.len, memPos, len),
       reason = "ExtCodeCopy fee")
 
-  let code = cpt.getCode(address)
+  let code {.cursor.} = cpt.getCode(address)
   cpt.memory.writePadded(code.bytes, memPos, codePos, len)
   ok()
 
@@ -195,7 +195,7 @@ proc extCodeCopyEIP2929Op(cpt: VmCpt): EvmResultVoid =
   cpt.stack.lsShrink(4)
   ? cpt.opcodeGasCost(ExtCodeCopy, gasCost, reason = "ExtCodeCopy EIP2929")
 
-  let code = cpt.getCode(address)
+  let code {.cursor.} = cpt.getCode(address)
   cpt.memory.writePadded(code.bytes(), memPos, codePos, len)
   ok()
 
@@ -213,7 +213,7 @@ proc extCodeCopyEIP8038Op(cpt: VmCpt): EvmResultVoid =
   cpt.stack.lsShrink(4)
   ? cpt.opcodeGasCost(ExtCodeCopy, gasCost, reason = "ExtCodeCopy EIP8038")
 
-  let code = cpt.getCode(address)
+  let code {.cursor.} = cpt.getCode(address)
   cpt.memory.writePadded(code.bytes(), memPos, codePos, len)
   ok()
 

@@ -225,7 +225,7 @@ proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
       c.vmState.balTracker.trackAddressAccess(address)
 
     let
-      code = ledger.getCode(address)
+      code {.cursor.} = ledger.getCode(address)
 
     # OPERATION
     # Only empty code and the exact EIP-7702 designation keep the address

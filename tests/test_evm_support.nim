@@ -26,7 +26,8 @@ import
   ../execution_chain/constants,
   ../execution_chain/core/pow/header,
   ../execution_chain/core/executor/process_transaction,
-  ../execution_chain/db/ledger,
+  ../execution_chain/concurrency/shared_types,
+  ../execution_chain/db/[code_cache, ledger],
   ../execution_chain/transaction/call_evm,
   ../execution_chain/utils/utils
 
@@ -394,8 +395,8 @@ proc runCodeStreamTests() =
     test "precomputed jumpdest bitmap is used as is":
       let
         bytes = @[0x00'u8, 0x5b, 0x60, 0x5b]
-        code = CodeBytesRef.init(bytes, jumpdestBitmap(bytes))
-        forged = CodeBytesRef.init(bytes, @[0b0101'u8])
+        code = CodeBytes.init(bytes, jumpdestBitmap(bytes))
+        forged = CodeBytes.init(bytes, @[0b0101'u8])
       check(not code.isValidJumpdest(0))
       check(code.isValidJumpdest(1))
       check(not code.isValidJumpdest(3))
@@ -405,12 +406,12 @@ proc runCodeStreamTests() =
       check(not forged.isValidJumpdest(4))
 
     test "empty code has no jump destinations":
-      let code = CodeBytesRef.init(newSeq[byte](), newSeq[byte]())
+      let code = CodeBytes.init(newSeq[byte](), newSeq[byte]())
       check(jumpdestBitmap([]).len == 0)
       check(not code.isValidJumpdest(0))
 
     test "code bytes accessors":
-      let code = CodeBytesRef.init(@[0x60'u8, 0x01, 0x5b, 0x00])
+      let code = CodeBytes.init(@[0x60'u8, 0x01, 0x5b, 0x00])
       check(code.len == 4)
       check(code == [0x60'u8, 0x01, 0x5b, 0x00])
       check(not (code == [0x60'u8, 0x01]))
@@ -631,7 +632,7 @@ proc runFactory(vm: BaseVMState, code, initcode: seq[byte], gas = 1_000_000.GasI
     currentTarget: factoryAddress,
     codeAddress: factoryAddress)
   msg.borrowData(initcode)
-  result = newComputation(vm, keepStack = true, msg, CodeBytesRef.init(code))
+  result = newComputation(vm, keepStack = true, msg, CodeBytes.init(code))
   result.execCallOrCreate()
 
 const workerAddress = address"0000000000000000000000000000000000003000"
@@ -772,7 +773,8 @@ proc runTransientStorageFrameTests() =
 proc runCreateCacheTests() =
   privateAccess(LedgerRef)
   privateAccess(LedgerSpRef)
-  privateAccess(CodeBytesRef)
+  privateAccess(CodeBytes)
+  privateAccess(typeof(default(CodeBytes).p[]))
 
   # Jump over a PUSH containing a fake JUMPDEST, then deploy one STOP byte.
   let initcode = hexToSeqByte("600656605b005b60016000f3")
@@ -785,6 +787,10 @@ proc runCreateCacheTests() =
         let vm = initVMEnv("Cancun")
         let ledger = vm.ledger
         ledger.setNonce(factoryAddress, 1)
+        ledger.code.dispose()
+        reset(ledger.code)
+        ledger.code.init(2)
+        let otherHash {.used.} = keccak256([0xfe.byte])
 
       teardown:
         vm.dispose()
@@ -795,35 +801,36 @@ proc runCreateCacheTests() =
         require cold.isSuccess
         require cold.finalStack.len == 1
         check cold.finalStack[0] != 0.u256
-        check ledger.peekCode(codeHash).isNone
+        check ledger.peekCode(codeHash).isNil
         require outer.pendingCode.hasKey(codeHash)
-        let executed = outer.pendingCode[codeHash]
+        let executed = outer.pendingCode[codeHash].share()
         check:
-          executed.jumpdests.len > 0
+          executed.p.jumpdests.len > 0
           not executed.isValidJumpdest(4) # PUSH data, despite being 0x5b
           not executed.persisted
 
         let expectedAddress =
           generateSafeAddress(factoryAddress, ZERO_CONTRACTSALT, initcode)
         check cold.finalStack[0] == UInt256.fromBytesBE(expectedAddress.data)
-        check ledger.getCode(expectedAddress) == [0x00.byte]
+        check @(ledger.getCode(expectedAddress).bytes) == [0x00.byte]
 
         ledger.commit(outer)
-        check ledger.peekCode(codeHash).get == executed
+        check ledger.peekCode(codeHash).p == executed.p
 
-        let other = CodeBytesRef.init(@[0xfe.byte])
-        ledger.code.put(keccak256(other.bytes), other)
-        let order = toSeq(ledger.code.keys)
+        let other = CodeBytes.init(@[0xfe.byte])
+        ledger.code.put(otherHash, other)
         let next = ledger.beginSavePoint()
         let warm = vm.runFactory(factoryCode(op, salt = 1), initcode)
         require warm.isSuccess
         check warm.finalStack[0] != 0.u256
         check warm.gasMeter.executionGasUsed == cold.gasMeter.executionGasUsed
-        check toSeq(ledger.code.keys) == order
         require next.pendingCode.hasKey(codeHash)
-        check next.pendingCode[codeHash] == executed
+        check next.pendingCode[codeHash].p == executed.p
         ledger.commit(next)
-        check toSeq(ledger.code.keys)[0] == codeHash
+        ledger.code.put(keccak256([0xfd.byte]), other)
+        check:
+          not ledger.peekCode(codeHash).isNil
+          ledger.peekCode(otherHash).isNil
 
       test "successful execution followed by transaction rollback does not admit code":
         let outer = ledger.beginSavePoint()
@@ -831,7 +838,7 @@ proc runCreateCacheTests() =
         require c.isSuccess
         require outer.pendingCode.hasKey(codeHash)
         ledger.rollback(outer)
-        check ledger.peekCode(codeHash).isNone
+        check ledger.peekCode(codeHash).isNil
 
       test "transaction inclusion and prefetch rollbacks leave initcode uncached":
         vm.blockCtx.gasLimit = 2_000_000
@@ -843,20 +850,20 @@ proc runCreateCacheTests() =
 
         vm.prefetchTransaction(tx, factoryCaller)
         check vm.status # execution succeeded before prefetch rolled it back
-        check ledger.peekCode(codeHash).isNone
+        check ledger.peekCode(codeHash).isNil
 
         vm.cumulativeGasUsed = vm.blockCtx.gasLimit - 1
         let rejected = vm.processTransaction(tx, factoryCaller, persist = false)
         check rejected.isErr
         check vm.status # execution succeeded before the gas-limit check
-        check ledger.peekCode(codeHash).isNone
+        check ledger.peekCode(codeHash).isNil
 
         vm.cumulativeGasUsed = 0
         let accepted = vm.processTransaction(tx, factoryCaller)
         require accepted.isOk
         check vm.status
-        require ledger.peekCode(codeHash).isSome
-        check not ledger.peekCode(codeHash).get.persisted
+        require not ledger.peekCode(codeHash).isNil
+        check not ledger.peekCode(codeHash).persisted
 
       test "failed creation stays excluded even when the caller succeeds":
         for badCode in [
@@ -870,28 +877,30 @@ proc runCreateCacheTests() =
           let c = vm.runFactory(factoryCode(op), failedInitcode)
           require c.isSuccess
           check c.finalStack == @[0.u256]
-          check ledger.peekCode(keccak256(failedInitcode)).isNone
+          check ledger.peekCode(keccak256(failedInitcode)).isNil
 
       test "code deposit out of gas does not admit initcode":
         let c = vm.runFactory(factoryCode(op), initcode, gas = 32_100)
         require c.isSuccess
         check c.finalStack == @[0.u256]
-        check ledger.peekCode(codeHash).isNone
+        check ledger.peekCode(codeHash).isNil
 
       test "outer revert neither admits new code nor refreshes cached code":
         let c = vm.runFactory(factoryCode(op, revertAfter = true), initcode)
         check c.isError
-        check ledger.peekCode(codeHash).isNone
+        check ledger.peekCode(codeHash).isNil
 
-        let cached = CodeBytesRef.init(initcode)
+        let cached = CodeBytes.init(initcode)
         ledger.code.put(codeHash, cached)
-        let other = CodeBytesRef.init(@[0xfe.byte])
-        ledger.code.put(keccak256(other.bytes), other)
-        let order = toSeq(ledger.code.keys)
+        let other = CodeBytes.init(@[0xfe.byte])
+        ledger.code.put(otherHash, other)
         let warm = vm.runFactory(factoryCode(op, revertAfter = true), initcode)
         check warm.isError
-        check cached.jumpdests.len > 0 # the cached instance was executed
-        check toSeq(ledger.code.keys) == order
+        check cached.p.jumpdests.len > 0 # the cached instance was executed
+        ledger.code.put(keccak256([0xfd.byte]), other)
+        check:
+          ledger.peekCode(codeHash).isNil
+          not ledger.peekCode(otherHash).isNil
 
       test "reverted enclosing CALL excludes creation from a successful transaction":
         let innerAddress = address"0000000000000000000000000000000000003000"
@@ -902,14 +911,14 @@ proc runCreateCacheTests() =
         let c = vm.runFactory(caller, initcode)
         require c.isSuccess
         check c.finalStack == @[0.u256]
-        check ledger.peekCode(codeHash).isNone
+        check ledger.peekCode(codeHash).isNil
 
   test "CREATE neither looks up nor caches its initcode":
     let vm = initVMEnv("Cancun")
     defer: vm.dispose()
     let ledger = vm.ledger
     ledger.setNonce(factoryAddress, 1)
-    let cached = CodeBytesRef.init(initcode)
+    let cached = CodeBytes.init(initcode)
     ledger.code.put(codeHash, cached)
     let outer = ledger.beginSavePoint()
     let c = vm.runFactory(factoryCode(Create), initcode)
@@ -917,11 +926,11 @@ proc runCreateCacheTests() =
     require c.finalStack.len == 1
     check:
       c.finalStack[0] == UInt256.fromBytesBE(generateAddress(factoryAddress, 1).data)
-      ledger.getCode(generateAddress(factoryAddress, 1)) == [0x00.byte]
-      cached.jumpdests.len == 0
+      @(ledger.getCode(generateAddress(factoryAddress, 1)).bytes) == [0x00.byte]
+      cached.p.jumpdests.len == 0
       outer.pendingCode.len == 0
     ledger.commit(outer)
-    check ledger.peekCode(codeHash).get == cached
+    check ledger.peekCode(codeHash).p == cached.p
 
   test "top-level deployment initcode is not admitted":
     let vmState = initVMEnv("Cancun")
@@ -929,7 +938,7 @@ proc runCreateCacheTests() =
     let tx = Transaction(gasLimit: 1_000_000, payload: initcode)
     let res = txCallEvm(tx, factoryCaller, vmState, IntrinsicGas(), CallResult)
     check res.error.len == 0
-    check vmState.ledger.peekCode(codeHash).isNone
+    check vmState.ledger.peekCode(codeHash).isNil
 
 proc evmSupportMain() =
   runStackTests()

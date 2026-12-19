@@ -9,14 +9,14 @@
 # according to those terms.
 
 import
-  std/[strformat, strutils, importutils, sequtils, tables],
+  std/[atomics, strformat, strutils, importutils, tables],
   eth/common/[keys, transaction_utils],
   stew/[byteutils, endians2],
   minilru,
   results,
   chronos,
   ../execution_chain/conf,
-  ../execution_chain/db/storage_types,
+  ../execution_chain/db/[code_cache, storage_types],
   ../execution_chain/common/common,
   ../execution_chain/core/chain,
   ../execution_chain/core/tx_pool,
@@ -364,6 +364,8 @@ proc runLedgerTransactionTests(noisy = true) =
 proc runLedgerBasicOperationsTests() =
   privateAccess(LedgerRef)
   privateAccess(LedgerSpRef)
+  privateAccess(CodeBytes)
+  privateAccess(typeof(default(CodeBytes).p[]))
   suite "Ledger basic operations tests":
     setup:
       const emptyAcc {.used.} = Account.init()
@@ -378,59 +380,142 @@ proc runLedgerBasicOperationsTests() =
     test "initcode cache admission waits for the outermost commit":
       let
         codeHash = keccak256(code)
-        executed = CodeBytesRef.init(code)
+        executed = CodeBytes.init(code)
         outer = ledger.beginSavePoint()
         inner = ledger.beginSavePoint()
-      ledger.cacheCodeOnCommit(codeHash, executed)
-      check ledger.peekCode(codeHash).isNone
+      ledger.cacheCodeOnCommit(codeHash, executed.share())
+      check ledger.peekCode(codeHash).isNil
       ledger.commit(inner)
-      check ledger.peekCode(codeHash).isNone
+      check ledger.peekCode(codeHash).isNil
       ledger.commit(outer)
       check:
-        ledger.peekCode(codeHash).get == executed
+        ledger.peekCode(codeHash).p == executed.p
         not executed.persisted
         inner.pendingCode.len == 0
         outer.pendingCode.len == 0
         ledger.savePoint.pendingCode.len == 0
 
     test "initcode cache peek and rollback preserve LRU entries and order":
-      ledger.code = typeof(ledger.code).init(2)
+      ledger.code.dispose()
+      reset(ledger.code)
+      ledger.code.init(2)
       let
         codeHash = keccak256(code)
-        executed = CodeBytesRef.init(code)
-        other = CodeBytesRef.init(@[0x00.byte])
+        executed = CodeBytes.init(code)
+        other = CodeBytes.init(@[0x00.byte])
         otherHash = keccak256(other.bytes)
       ledger.code.put(codeHash, executed)
       ledger.code.put(otherHash, other)
-      let before = toSeq(ledger.code.keys)
-      check ledger.peekCode(codeHash).get == executed
+      check ledger.peekCode(codeHash).p == executed.p
       let
         outer = ledger.beginSavePoint()
         inner = ledger.beginSavePoint()
-      ledger.cacheCodeOnCommit(codeHash, executed)
-      ledger.cacheCodeOnCommit(keccak256([0xfe.byte]), CodeBytesRef.init(@[0xfe.byte]))
+      ledger.cacheCodeOnCommit(codeHash, executed.share())
+      ledger.cacheCodeOnCommit(keccak256([0xfe.byte]), CodeBytes.init(@[0xfe.byte]))
       ledger.commit(inner)
       ledger.rollback(outer)
       check:
-        toSeq(ledger.code.keys) == before
-        ledger.code.len == 2
+        not ledger.peekCode(codeHash).isNil
+        not ledger.peekCode(otherHash).isNil
         outer.pendingCode.len == 0
 
       let successful = ledger.beginSavePoint()
-      ledger.cacheCodeOnCommit(codeHash, executed)
-      check toSeq(ledger.code.keys) == before
+      ledger.cacheCodeOnCommit(codeHash, executed.share())
       ledger.commit(successful)
-      check toSeq(ledger.code.keys) == @[codeHash, otherHash]
+      ledger.code.put(keccak256([0xfd.byte]), other)
+      check:
+        not ledger.peekCode(codeHash).isNil
+        ledger.peekCode(otherHash).isNil
+
+    test "peeked and rolled back initcode is evicted first":
+      ledger.code.dispose()
+      reset(ledger.code)
+      ledger.code.init(2)
+      let
+        codeHash = keccak256(code)
+        executed = CodeBytes.init(code)
+        other = CodeBytes.init([0x00.byte])
+        otherHash = keccak256(other.bytes)
+      ledger.code.put(codeHash, executed)
+      ledger.code.put(otherHash, other)
+      check ledger.peekCode(codeHash).p == executed.p
+      let outer = ledger.beginSavePoint()
+      ledger.cacheCodeOnCommit(codeHash, executed.share())
+      ledger.rollback(outer)
+      ledger.code.put(keccak256([0xfd.byte]), other)
+      check:
+        ledger.peekCode(codeHash).isNil
+        not ledger.peekCode(otherHash).isNil
+
+    test "code cache releases replaced, evicted and remaining code":
+      let
+        first = CodeBytes.init([0x01.byte])
+        second = CodeBytes.init([0x02.byte])
+        hash1 = keccak256([0x01.byte])
+        hash2 = keccak256([0x02.byte])
+      template refs(c: CodeBytes): int = c.p.refs.load()
+
+      var disabled: CodeCache
+      disabled.put(hash1, first)
+      check:
+        disabled.get(hash1).isNil
+        first.refs == 1
+
+      var cache: CodeCache
+      cache.init(1)
+      cache.put(hash1, first)
+      cache.put(hash1, first)
+      check first.refs == 2
+      cache.put(hash2, second)
+      check:
+        first.refs == 1
+        second.refs == 2
+      var hit = cache.get(hash2)
+      check second.refs == 3
+      hit.dispose()
+      hit.dispose()
+      cache.dispose()
+      check second.refs == 1
+
+    test "disposing the ledger releases all code":
+      template refs(c: CodeBytes): int = c.p.refs.load()
+      let addr2 = address"0x00000000000000000000000000000000000000aa"
+      ledger.setCode(address, code)
+      ledger.persist(clearEmptyAccounts = false)
+      let
+        held = ledger.getCode(address).share()
+        original = ledger.getOriginalCode(address).share()
+      let committed = ledger.beginSavePoint()
+      ledger.setCode(address, @[0x01.byte])
+      ledger.setCode(addr2, code)
+      ledger.commit(committed)
+      let reverted = ledger.beginSavePoint()
+      ledger.setCode(address, @[0x02.byte])
+      ledger.cacheCodeOnCommit(keccak256(code), held.share())
+      ledger.rollback(reverted)
+      check @(ledger.getCode(address).bytes) == [0x01.byte]
+      let current = ledger.getCode(address).share()
+      ledger.persist(clearEmptyAccounts = false, clearCache = true)
+      ledger.persist(clearEmptyAccounts = false, clearCache = true)
+      check current.refs == 1
+      let reloaded = ledger.getCode(address).share()
+      check reloaded.refs == 3
+      discard ledger.beginSavePoint()
+      ledger.cacheCodeOnCommit(keccak256(code), held.share())
+      ledger.dispose()
+      check:
+        reloaded.refs == 1
+        held.refs == (if held.p == original.p: 2 else: 1)
 
     test "rolled back child initcode is excluded from a successful parent":
       let
         codeHash = keccak256(code)
         outer = ledger.beginSavePoint()
         inner = ledger.beginSavePoint()
-      ledger.cacheCodeOnCommit(codeHash, CodeBytesRef.init(code))
+      ledger.cacheCodeOnCommit(codeHash, CodeBytes.init(code))
       ledger.rollback(inner)
       ledger.commit(outer)
-      check ledger.peekCode(codeHash).isNone
+      check ledger.peekCode(codeHash).isNil
 
     test "accountExists and isAccountEmpty":
       check ledger.accountExists(address) == false
@@ -474,7 +559,7 @@ proc runLedgerBasicOperationsTests() =
       check ledger.getNonce(addr1) == 2
 
       ledger.setCode(addr1, code)
-      check ledger.getCode(addr1) == code
+      check @(ledger.getCode(addr1).bytes) == code
 
       ledger.setStorage(addr1, 1.u256, 10.u256)
       check ledger.getStorage(addr1, 1.u256) == 10.u256
@@ -500,7 +585,7 @@ proc runLedgerBasicOperationsTests() =
       check ac2.getCodeHash(addr2) == default(Hash32) # All-zeroes for non-existant account
       check ac2.getBalance(addr2) == emptyAcc.balance
       check ac2.getNonce(addr2) == emptyAcc.nonce
-      check ac2.getCode(addr2) == []
+      check ac2.getCode(addr2).len == 0
       check ac2.getCodeSize(addr2) == 0
       check ac2.getCommittedStorage(addr2, 1.u256) == 0.u256
       check ac2.getStorage(addr2, 1.u256) == 0.u256
@@ -518,7 +603,7 @@ proc runLedgerBasicOperationsTests() =
       var addr2 = initAddr(2)
       ledger.setCode(addr2, code)
       ledger.persist(clearEmptyAccounts = false)
-      check ledger.getCode(addr2) == code
+      check @(ledger.getCode(addr2).bytes) == code
       let val = memDB.baseTxFrame().getCodeByHash(keccak256(code)).valueOr: EmptyBlob
       check val == code
 
@@ -554,8 +639,8 @@ proc runLedgerBasicOperationsTests() =
       ledger.persist(clearEmptyAccounts = false)
       check:
         ledger.getCodeSize(bob) == code.len
-        ledger.getCode(bob) == code
-        ledger.getOriginalCode(bob) == code
+        @(ledger.getCode(bob).bytes) == code
+        @(ledger.getOriginalCode(bob).bytes) == code
         ledger.fatalError.isNone
 
     test "accessList operations":
@@ -1028,12 +1113,12 @@ suite "Ledger pending EIP-7851 delegations":
       txSp = ledger.beginSavePoint()
       frameSp = ledger.beginSavePoint()
     ledger.setPendingDelegation(authority, newIndicator)
-    check ledger.getCode(authority) == oldIndicator
+    check @(ledger.getCode(authority).bytes) == oldIndicator
     ledger.commit(frameSp)
     ledger.writePending()
-    check ledger.getCode(authority) == newIndicator
+    check @(ledger.getCode(authority).bytes) == newIndicator
     ledger.commit(txSp)
-    check ledger.getCode(authority) == newIndicator
+    check @(ledger.getCode(authority).bytes) == newIndicator
 
   test "rolling back the transaction undoes the written indicator":
     let
@@ -1043,7 +1128,7 @@ suite "Ledger pending EIP-7851 delegations":
     ledger.commit(frameSp)
     ledger.writePending()
     ledger.rollback(txSp)
-    check ledger.getCode(authority) == oldIndicator
+    check @(ledger.getCode(authority).bytes) == oldIndicator
 
   test "a reverted frame leaves no pending indicator":
     let
@@ -1053,7 +1138,7 @@ suite "Ledger pending EIP-7851 delegations":
     ledger.rollback(frameSp)
     ledger.writePending()
     ledger.commit(txSp)
-    check ledger.getCode(authority) == oldIndicator
+    check @(ledger.getCode(authority).bytes) == oldIndicator
 
 # ------------------------------------------------------------------------------
 # Main function(s)

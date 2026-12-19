@@ -470,7 +470,7 @@ proc validateTransaction*(
   # `eth_call` and `eth_estimateGas`
   # EOA = Externally Owned Account
   let
-    code = ledger.getCode(sender)
+    code {.cursor.} = ledger.getCode(sender)
     delegated = code.isDelegation(vmState.fork)
   if code.len > 0 and not (delegated and vmState.hardFork >= Prague):
     return err(&"invalid tx: sender is not an EOA. sender={sender.toHex}, codeLen={code.len}")

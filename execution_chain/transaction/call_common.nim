@@ -65,7 +65,7 @@ proc setupComputation(params: CallParams, keepStack: bool, vmState: BaseVMState,
     var
       code = if params.isCreate:
               msg.currentTarget = generateContractAddress(vmState, params.sender)
-              CodeBytesRef.initCopy(params.tx.payload)
+              CodeBytes.init(params.tx.payload)
             else:
               msg.borrowData(params.tx.payload)
               getRecipientCode(vmState, msg)
@@ -73,7 +73,8 @@ proc setupComputation(params: CallParams, keepStack: bool, vmState: BaseVMState,
     if MsgFlags.Delegated in msg.flags:
       # If the `call.to` has a delegation, also warm its target.
       vmState.ledger.accessList(msg.delegateTo)
-      code = vmState.readOnlyLedger.getCode(msg.delegateTo)
+      code.dispose()
+      code = vmState.readOnlyLedger.getCode(msg.delegateTo).share()
 
     return newComputation(vmState, keepStack, msg, code)
 
@@ -268,7 +269,7 @@ proc prepareDispatch(params: CallParams, c: Computation): EvmResultVoid =
       if params.isCreate:
         if ledger.originalAccountEmpty(c.msg.currentTarget):
           ? c.chargeStateGas(CREATE_ACCOUNT_STATE_GAS, "prepareDispatch create new account")
-        CodeBytesRef.initCopy(tx.payload)
+        CodeBytes.init(tx.payload)
       else:
         if tx.value.isZero.not and ledger.isAccountEmpty(c.msg.currentTarget):
           ? c.chargeStateGas(CREATE_ACCOUNT_STATE_GAS, "prepareDispatch call new account")
@@ -276,6 +277,7 @@ proc prepareDispatch(params: CallParams, c: Computation): EvmResultVoid =
         getRecipientCode(vmState, c.msg)
 
   if MsgFlags.Delegated in c.msg.flags:
+    code.dispose()
     # The delegated account access must be charged before its code is read,
     # or an OOG here would wrongly add the target account to the witness.
     let delegatedGas = c.gasEip8038AccountCheck(c.msg.delegateTo)
@@ -283,7 +285,7 @@ proc prepareDispatch(params: CallParams, c: Computation): EvmResultVoid =
 
     if vmState.balTrackerEnabled:
       vmState.balTracker.trackAddressAccess(c.msg.delegateTo)
-    code = vmState.readOnlyLedger.getCode(c.msg.delegateTo)
+    code = vmState.readOnlyLedger.getCode(c.msg.delegateTo).share()
 
   c.setCode(code)
   ok()

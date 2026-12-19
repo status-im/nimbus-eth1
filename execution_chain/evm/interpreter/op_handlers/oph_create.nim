@@ -20,6 +20,7 @@ import
   ../../../common/evmforks,
   ../../../utils/utils,
   ../../../core/eip8037,
+  ../../code_stream,
   ../../computation,
   ../../memory,
   ../../stack,
@@ -63,7 +64,7 @@ proc postExecutionCreate(c: Computation, child: Computation, newAccountCharged: 
       c.returnData = move(child.output)
 
 proc execSubCreate(c: Computation; childMsg: Message;
-                   codeHash: Opt[Hash32]; code: CodeBytesRef): EvmResultVoid =
+                   codeHash: Opt[Hash32]; code: sink CodeBytes): EvmResultVoid =
   ## Create new VM -- helper for `Create`-like operations
 
   # need to provide explicit <c> and <child> for capturing in chainTo proc()
@@ -99,12 +100,15 @@ proc execSubCreate(c: Computation; childMsg: Message;
   child.gasMeter.stateGasLeft = c.gasMeter.stateGasLeft
   c.gasMeter.stateGasLeft = 0.GasInt
 
+  var initcode = if codeHash.isSome: child.code.share() else: CodeBytes()
+
   c.chainTo(child):
     if child.isSuccess and codeHash.isSome:
       # Code validation/deposit has finished, but an enclosing call or the
       # transaction itself can still revert. Preserve the executed jump filter
       # in the caller's savepoint until all of those frames commit.
-      c.vmState.ledger.cacheCodeOnCommit(codeHash.get, code)
+      c.vmState.ledger.cacheCodeOnCommit(codeHash.get, move(initcode))
+    initcode.dispose()
     postExecutionCreate(c, child, newAccountCharged)
     ok()
 
@@ -167,7 +171,7 @@ proc createOp(cpt: VmCpt): EvmResultVoid =
       return ok()
 
   var
-    code = CodeBytesRef.init(cpt.memory.read(memPos, memLen))
+    code = CodeBytes.init(cpt.memory.read(memPos, memLen))
     childMsg = Message(
       kind:          CallKind.Create,
       depth:         cpt.msg.depth + 1,
@@ -237,8 +241,7 @@ proc create2Op(cpt: VmCpt): EvmResultVoid =
 
   var
     codeHash = keccak256(cpt.memory.read(memPos, memLen))
-    code = cpt.vmState.ledger.peekCode(codeHash).valueOr:
-      CodeBytesRef.init(cpt.memory.read(memPos, memLen))
+    code = cpt.vmState.ledger.peekCode(codeHash)
     childMsg = Message(
       kind:          CallKind.Create2,
       depth:         cpt.msg.depth + 1,
@@ -249,6 +252,8 @@ proc create2Op(cpt: VmCpt): EvmResultVoid =
                        salt,
                        codeHash),
       )
+  if code.isNil:
+    code = CodeBytes.init(cpt.memory.read(memPos, memLen))
   cpt.execSubCreate(childMsg, Opt.some(codeHash), code)
 
 # ------------------------------------------------------------------------------

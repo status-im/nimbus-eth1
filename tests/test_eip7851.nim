@@ -63,7 +63,7 @@ suite "EIP-7851 SETSELFDELEGATE":
     defer: vmState.dispose()
     let res = vmState.callAuthority()
     check not res.isError
-    check vmState.ledger.getCode(authority).bytes() ==
+    check @(vmState.ledger.getCode(authority).bytes) ==
       @(addressToDisabledDelegation(delegate))
     check vmState.ledger.getStorage(authority, 0.u256) == 0.u256
 
@@ -90,13 +90,13 @@ suite "EIP-7851 SETSELFDELEGATE":
       push20(zeroAddress) & @[SetSelfDelegateOp])
     defer: vmState.dispose()
     check vmState.callAuthority().isError
-    check vmState.ledger.getCode(authority).bytes() == @(addressToDelegation(wallet))
+    check @(vmState.ledger.getCode(authority).bytes) == @(addressToDelegation(wallet))
 
   test "an account without a delegation indicator halts":
     let vmState = setup(selfDelegate, @[])
     defer: vmState.dispose()
     check vmState.callAuthority().isError
-    check vmState.ledger.getCode(authority).bytes() == selfDelegate
+    check @(vmState.ledger.getCode(authority).bytes) == selfDelegate
 
 suite "EIP-8141 set-delegate operation":
   let
