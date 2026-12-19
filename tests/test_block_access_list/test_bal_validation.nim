@@ -314,6 +314,21 @@ suite "Block access list validation":
     let bal = builder.buildBlockAccessList()
     check bal.validate(bal[].computeBlockAccessListHash(), FkAmsterdam).isErr()
 
+  test "From Bogota the size limit allows 12000 more items":
+    proc withItems(items: int): BlockAccessListRef =
+      # One address and its storage reads
+      let bal = new BlockAccessList
+      bal[].add AccountChanges(
+        address: address1, storageReads: newSeq[StorageKey](items - 1))
+      bal
+
+    const gasLimit = 2_000_000.GasInt # 1000 items at 2000 gas each
+    check:
+      withItems(1000).checkBalSize(gasLimit, FkAmsterdam).isOk()
+      withItems(1001).checkBalSize(gasLimit, FkAmsterdam).isErr()
+      withItems(13000).checkBalSize(gasLimit, FkBogota).isOk()
+      withItems(13001).checkBalSize(gasLimit, FkBogota).isErr()
+
 when ENABLE_BENCHMARKS:
   import std/times
 
