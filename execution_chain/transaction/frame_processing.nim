@@ -643,6 +643,7 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
   # totalFrameGas, standardGasLimit, and maxGas will not wrap.
   # They have been checked prior in validateTxEip8141
   totalFrameGas += totalFrameStateGas
+  vmState.frameCtx.standardGasLimit = params.intrinsic.execution + totalFrameGas
 
   let
     maxGas = max(
