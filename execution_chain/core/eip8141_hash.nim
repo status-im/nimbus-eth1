@@ -59,7 +59,7 @@ proc encodeFrameTransaction(w: var RlpWriter, tx: Transaction) =
   w.append(tx.versionedHashes)
 
 proc computeFrameSignatureHash*(tx: Transaction): Hash32 =
-  var tracker: DynamicRlpLengthTracker
+  var tracker: DynamicRlpLengthTracker[RlpHashWriter]
   tracker.initLengthTracker()
   tracker.encodeFrameTransaction(tx)
   var writer = initHashWriter(tracker)

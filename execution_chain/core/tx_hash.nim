@@ -27,7 +27,7 @@ proc computeTxHash*(tx: Transaction): Hash32 =
     # encoding.
     return computeFrameTransactionHash(tx)
 
-  withTracker(tx):
+  withTracker(RlpHashWriter, tx):
     var writer = initHashWriter(tracker)
     writer.append(tx)
     return writer.finish()
