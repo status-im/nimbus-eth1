@@ -433,12 +433,8 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     return err(txErrorChainIdMismatch)
 
   let (size, id) = getEncodedLengthAndTxHash(ptx.tx)
-  if ptx.tx.txType == TxEip4844:
-    if size > BLOB_TX_MAX_SIZE:
-      return err(txErrorOversized)
-  else:
-    if size > TX_MAX_SIZE:
-      return err(txErrorOversized)
+  if size > TX_MAX_SIZE:
+    return err(txErrorOversized)
 
   if xp.alreadyKnown(id):
     debug "Transaction already known", txHash = id
