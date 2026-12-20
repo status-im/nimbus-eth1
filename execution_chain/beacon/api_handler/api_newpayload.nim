@@ -349,8 +349,7 @@ proc newPayload*(ben: BeaconEngineRef,
       parent = header.parentHash.short,
       head   = chain.latestNumber
     let
-      txFrame = chain.latestTxFrame()
-      blockHash = latestValidHash(txFrame, parent, ttd)
+      blockHash = latestValidHash(parent)
     return acceptedStatus(blockHash)
 
   trace "Importing block without sethead",
@@ -364,8 +363,7 @@ proc newPayload*(ben: BeaconEngineRef,
       error = error.msg
     ben.setInvalidAncestor(header, blockHash)
     let
-      txFrame = chain.latestTxFrame()
-      blockHash = latestValidHash(txFrame, parent, ttd)
+      blockHash = latestValidHash(parent)
     return invalidStatus(blockHash, error.msg)
 
   ben.txPool.removeNewBlockTxs(blk, Opt.some(blockHash))

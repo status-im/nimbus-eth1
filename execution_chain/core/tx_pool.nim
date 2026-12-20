@@ -65,7 +65,8 @@ export
   TxError,
   TxItemRef,
   MAX_TXS_PER_ACCOUNT,
-  tx_hash
+  tx_hash,
+  MAX_BLOB_TXS_PER_ACCOUNT
 
 # ------------------------------------------------------------------------------
 # TxItemRef public getters

@@ -60,11 +60,10 @@
 {.push raises:[].}
 
 import
-  std/sequtils,
   pkg/[chronicles, chronos, metrics, stew/endians2],
   pkg/eth/[common, rlp],
   ../../common,
-  ../../db/[core_db, kvt, kvt_cf, storage_types],
+  ../../db/[core_db, storage_types],
   ../../db/kvt/[kvt_utils],
   ../../utils/simple_eta,
   ./forked_chain,
@@ -131,14 +130,12 @@ type
 
   HeaderChainRef* = ref object
     ## Module descriptor
-    chain: ForkedChainRef       # descriptor will resolve into that in future
+    chain: ForkedChainRef       # also provides access to database
     session: HccSession         # additional session variables
     consHead: Header            # for logging, metrics etc.
     finHash: Hash32             # for logging, metrics etc.
     notify: HeaderChainNotifyCB # client app notification
-    kvt: KvtDbRef               # metadata and temporary headers storage with
-                                # it's own column family
-                                # isolated from ordinary headers storage.
+
 const
   MsgPfx = "Header Cache: "
     ## Message prefix used when logging or raising an exception
@@ -155,12 +152,15 @@ const
 
   HccDbInfoKey = 0.beaconHeaderKey
 
-  MinBnKey = beaconHeaderKey(low BlockNumber)
-  MaxBnKey = beaconHeaderKey(high BlockNumber)
-    ## Used for deleteing the full key range
+  MinBnKey = [beaconHeader.ord.byte]
+  LimBnKey = [(MinBnKey[0] + 1).byte]
+    ## Used for deleting the full key range. Note that the Rocks DB delete
+    ## routine will consider a `[minKey,maxKey)` interval to be deleted as
+    ## half open. So `maxKey` is a misnomer and should read `LimKey` through
+    ## the documentation.
 
-  MinHashKey = genericHashKey(zeroHash32)
-  MaxHashKey = genericHashKey(Hash32.copyFrom 0xffu8.repeat(32))
+  MinHashKey = [beaconHash.ord.byte]
+  LimHashKey = [(MinHashKey[0] + 1).byte]
     ## Ditto
 
 # ------------------------------------------------------------------------------
@@ -194,63 +194,68 @@ func decodePayload(data: seq[byte]; T: type): T =
 # Private cache helpers: database related
 # ------------------------------------------------------------------------------
 
-proc putInfo(db: KvtDbRef; state: HccDbInfo) =
+template tx(hc: HeaderChainRef): untyped =
+  hc.chain.com.db.baseTxFrame()
+
+proc putInfo(hc: HeaderChainRef, state: HccDbInfo) =
   var data = encodePayload(state)
-  db.put(HccDbInfoKey.toOpenArray, data).isOkOr:
+  hc.tx.put(HccDbInfoKey.toOpenArray, data).isOkOr:
     raiseAssert MsgPfx & "put(info) failed: " & $error
 
-proc getInfo(db: KvtDbRef): Opt[HccDbInfo] =
-  let data = db.get(HccDbInfoKey.toOpenArray).valueOr:
+proc getInfo(hc: HeaderChainRef): Opt[HccDbInfo] =
+  let data = hc.tx.get(HccDbInfoKey.toOpenArray).valueOr:
     return err()
   # Ignore state decode error, might be from an earlier state version release
   try:
-    return ok rlp.decode(data, HccDbInfo) # catch/accept rlp error
+    return ok rlp.decode(data, HccDbInfo)           # catch/accept rlp error
   except RlpError:
     discard
   err()
 
-proc putHeader(db: KvtDbRef; h: Header) =
+proc putHeader(hc: HeaderChainRef, h: Header) =
   ## Store the argument `header` indexed by block number, and the hash lookup
   ## of the parent header.
   var data = encodePayload(h)
-  db.put(beaconHeaderKey(h.number).toOpenArray, data).isOkOr:
+  let tx = hc.chain.com.db.baseTxFrame()
+  tx.put(beaconHeaderKey(h.number).toOpenArray, data).isOkOr:
     raiseAssert MsgPfx & "put(header) failed: " & $error
 
   let parNumData = (h.number-1).toBytesBE
-  db.put(genericHashKey(h.parentHash).toOpenArray, parNumData).isOkOr:
+  tx.put(beaconHashKey(h.parentHash).toOpenArray, parNumData).isOkOr:
     raiseAssert MsgPfx & "put(number-1) failed: " & $error
 
 
-proc getNumber(db: KvtDbRef, hash: Hash32): Opt[BlockNumber] =
-  let number = db.get(genericHashKey(hash).toOpenArray).valueOr:
+proc getNumber(hc: HeaderChainRef, hash: Hash32): Opt[BlockNumber] =
+  let number = hc.tx.get(beaconHashKey(hash).toOpenArray).valueOr:
     return err()
   ok(uint64.fromBytesBE(number))
 
-proc getHeader(db: KvtDbRef; bn: BlockNumber): Opt[Header] =
+proc getHeader(hc: HeaderChainRef, bn: BlockNumber): Opt[Header] =
   ## Retrieve some header from cache
-  let data = db.get(beaconHeaderKey(bn).toOpenArray).valueOr:
+  let data = hc.tx.get(beaconHeaderKey(bn).toOpenArray).valueOr:
     return err()
   ok decodePayload(data, Header)
 
-proc getHeader(db: KvtDbRef; hash: Hash32): Opt[Header] =
+proc getHeader(hc: HeaderChainRef, hash: Hash32): Opt[Header] =
   ## Variant of `getHeader()`
-  db.getHeader ?db.getNumber(hash)
+  hc.getHeader ?hc.getNumber(hash)
 
 # ----------------------
 
 proc persistInfo(hc: HeaderChainRef) =
   ## Persist info record
-  hc.kvt.putInfo HccDbInfo(
+  hc.putInfo HccDbInfo(
     least: hc.session.ante.number,
     last:  hc.session.head.number)
 
 proc persistClear(hc: HeaderChainRef) =
   ## Clear persistent cache database
-  hc.kvt.getInfo.isErrOr:
+  hc.getInfo.isErrOr:
+    let kvt = hc.tx.kvt
     # This also clears the info record stored at `MinBnKey`
-    hc.kvt.delRangeBe(MinBnKey.toOpenArray, MaxBnKey.toOpenArray).isOkOr:
+    kvt.delRangeBe(MinBnKey, LimBnKey).isOkOr:
       info "Error cleaning up cached block numbers", `error`=error
-    hc.kvt.delRangeBe(MinHashKey.toOpenArray, MaxHashKey.toOpenArray).isOkOr:
+    kvt.delRangeBe(MinHashKey, LimHashKey).isOkOr:
       info "Error cleaning up cached hashes", `error`=error
 
 # ------------------------------------------------------------------------------
@@ -325,7 +330,7 @@ proc resolveFinHash(hc: HeaderChainRef, f: Hash32) =
     v.number
 
   let number = (
-    hc.chain.quarantine.getHeader(f).map(toNumber) or hc.kvt.getNumber(f) or
+    hc.chain.quarantine.getHeader(f).map(toNumber) or hc.getNumber(f) or
     hc.chain.headerByHash(f).map(toNumber)
   ).valueOr:
     hc.chain.pendingFCU = f
@@ -358,7 +363,7 @@ proc headUpdateFromCL(hc: HeaderChainRef; h: Header; f: Hash32) =
       head:     h,
       headHash: h.computeBlockHash())
 
-    hc.kvt.putHeader(h)
+    hc.putHeader(h)
     metrics.set(nec_sync_dangling, h.number.float64)
 
     # Update `FC` module
@@ -449,8 +454,8 @@ proc init*(T: type HeaderChainRef; c: ForkedChainRef): T =
   ## using the cache, `start()` needs to be called so that the client app gets
   ## informed when and how the API is fully functional.
   ##
-  let hc = T(chain: c, kvt: c.com.db.kvtBackend().synchronizerKvt())
-  hc.persistClear()                  # clear database
+  let hc = T(chain: c)
+  hc.persistClear()                                 # clear database
   hc
 
 proc destroy*(hc: HeaderChainRef) =
@@ -473,19 +478,19 @@ proc getHash*(hc: HeaderChainRef; bn: BlockNumber): Opt[Hash32] =
     else:
       return err()
   # Use parent hash of child entry
-  let hdr = hc.kvt.getHeader(bn+1).valueOr:
+  let hdr = hc.getHeader(bn+1).valueOr:
     return err()
   ok(hdr.parentHash)
 
 proc get*(hc: HeaderChainRef; bn: BlockNumber): Opt[Header] =
   ## Retrieve some stashed header.
-  var hdr = hc.kvt.getHeader(bn).valueOr:
+  var hdr = hc.getHeader(bn).valueOr:
     return err()
   ok(move hdr)
 
 proc get*(hc: HeaderChainRef; hash: Hash32): Opt[Header] =
   ## Retrieve some stashed header.
-  var hdr = hc.kvt.getHeader(hash).valueOr:
+  var hdr = hc.getHeader(hash).valueOr:
     if hash == hc.session.headHash:
       return ok(hc.session.head)
     return err()
@@ -633,7 +638,7 @@ proc put*(
 
     # Store on database
     for n in offset .. revTopInx:
-      hc.kvt.putHeader(rev[n])
+      hc.putHeader(rev[n])
 
     # Set new antecedent `ante` and save to disk (if any)
     hc.session.ante = rev[revTopInx]
@@ -686,7 +691,7 @@ proc commit*(hc: HeaderChainRef): Result[void,string] =
     let finHash = hc.chain.latestFinalized.hash
     hc.session.ante =
       if hc.session.head.number <= finNum: hc.session.head
-      else: hc.kvt.getHeader(finHash).expect "valid header"
+      else: hc.getHeader(finHash).expect "valid header"
     hc.session.mode = locked                          # update internal state
     metrics.set(nec_sync_dangling, hc.session.ante.number.float64)
     return ok()

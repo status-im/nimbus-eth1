@@ -52,7 +52,6 @@ type
     status*: PayloadExecutionStatus
     latestValidHash*: Opt[Hash32]
     validationError*: Opt[string]
-    inclusionListSatisfied*: Opt[bool]
     witness*: Opt[seq[byte]] # no formal spec for this yet
 
   ForkchoiceState* = object
@@ -73,12 +72,12 @@ type
     executionRequests*: Opt[seq[seq[byte]]]
 
   Version* {.pure.} = enum
-    V1
-    V2
-    V3
-    V4
-    V5
-    V6
+    V1 = 1
+    V2 = 2
+    V3 = 3
+    V4 = 4
+    V5 = 5
+    V6 = 6
 
 func version*(payload: ExecutionPayload): Version =
   if payload.blockAccessList.isSome or payload.slotNumber.isSome:

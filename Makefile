@@ -105,6 +105,8 @@ endif
 	eest_benchmark_fixtures \
 	eest_benchmark_build \
 	eest_benchmark_test \
+	eest_benchmark_engine_build \
+	eest_benchmark_engine_test \
 	eest_zkevm_benchmark_fixtures \
 	eest_zkevm_benchmark_build \
 	eest_zkevm_benchmark_test \
@@ -174,7 +176,7 @@ ifeq ($(USE_JEMALLOC),1)
 JEMALLOC_USERS := nimbus nimbus_execution_client test test-evm \
 	eest_engine eest_blockchain eest_txpool \
 	eest_engine_build eest_blockchain_build eest_txpool_build eest_stateless_execution_build \
-	eest_benchmark_build eest_zkevm_benchmark_build eest_full_build eest_tool_build
+	eest_benchmark_build eest_benchmark_engine_build eest_zkevm_benchmark_build eest_full_build eest_tool_build
 $(JEMALLOC_USERS): private NIM_PARAMS += -d:use_jemalloc --passL:$(CURDIR)/build/jemalloc/$(OS_PLATFORM)/lib/libjemalloc_pic.a --passL:-Wl,-u,malloc
 $(JEMALLOC_USERS): | jemalloc
 endif
@@ -483,7 +485,7 @@ eest_engine eest_blockchain eest_txpool: | build deps rocksdb
 
 # EEST test binary targets - build the test binary for each category (no fixtures,
 # so the fixture download can run in parallel with the build)
-eest_engine_build eest_blockchain_build eest_txpool_build eest_stateless_execution_build eest_benchmark_build eest_zkevm_benchmark_build: | build deps rocksdb
+eest_engine_build eest_blockchain_build eest_txpool_build eest_stateless_execution_build eest_benchmark_build eest_benchmark_engine_build eest_zkevm_benchmark_build: | build deps rocksdb
 	+ echo -e $(BUILD_MSG) "build/$(patsubst %_build,%_test,$@)" && \
 		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
 		$(patsubst %_build,%_test,$@) "tests/eest/$(patsubst %_build,%_test,$@).nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
@@ -517,6 +519,9 @@ eest_stateless_execution_test: eest_stateless_execution_build | build deps eest
 
 eest_benchmark_test: eest_benchmark_build | build deps eest_benchmark_fixtures
 	build/eest_benchmark_test
+
+eest_benchmark_engine_test: eest_benchmark_engine_build | build deps eest_benchmark_fixtures
+	build/eest_benchmark_engine_test
 
 eest_zkevm_benchmark_test: eest_zkevm_benchmark_build | build deps eest_zkevm_benchmark_fixtures
 	build/eest_zkevm_benchmark_test

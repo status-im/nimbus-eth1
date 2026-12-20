@@ -650,8 +650,11 @@ suite "TxPool test suite":
 
       xp.checkImportBlock(txPerblock, 0)
 
-    let syncCurrent = lastNumber + numBlocks
+    # headerByNumber can only find the number if the
+    # fcu head is set ahead of the wanted number
+    chain.forkChoice(chain.latestHash, zeroHash32, zeroHash32).expect("ok")
     let
+      syncCurrent = lastNumber + numBlocks
       head = chain.headerByNumber(syncCurrent).expect("block header exists")
       sdb = LedgerRef.init(chain.latestTxFrame)
       expected = u256(txPerblock * numBlocks) * amount
@@ -907,6 +910,87 @@ suite "TxPool test suite":
     xp.checkImportBlock(1, 2)
     xp.checkImportBlock(1, 1)
     xp.checkImportBlock(1, 0)
+
+  test "blob tx size limit excludes the sidecar":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(0)
+    var tc = BaseTx(
+      txType: Opt.some(TxEip4844),
+      recipient: Opt.some(recipient),
+      gasLimit: 3_000_000)
+
+    tc.payload = newSeq[byte](TX_MAX_SIZE - 1024)
+    let fits = mx.makeTx(tc, acc, 0)
+    tc.payload = newSeq[byte](TX_MAX_SIZE)
+    let tooBig = mx.makeTx(tc, acc, 0)
+
+    check getEncodedLength(fits) > TX_MAX_SIZE # with the sidecar
+    xp.checkAddTx(tooBig, txErrorOversized)
+    xp.checkAddTx(fits)
+
+  test "blob txs must not leave a nonce gap":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(0)
+      blobTx = BaseTx(
+        txType: Opt.some(TxEip4844),
+        recipient: Opt.some(recipient),
+        gasLimit: 75000)
+
+    xp.checkAddTx(mx.makeTx(blobTx, acc, 1), txErrorNonceGap)
+    xp.checkAddTx(mx.makeTx(BaseTx(gasLimit: 75000), acc, 0))
+    xp.checkAddTx(mx.makeTx(blobTx, acc, 1))
+    xp.checkAddTx(mx.makeTx(blobTx, acc, 3), txErrorNonceGap)
+
+  test "blob txs per sender are limited":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(0)
+      blobTx = BaseTx(
+        txType: Opt.some(TxEip4844),
+        recipient: Opt.some(recipient),
+        gasLimit: 75000)
+
+    for n in 0 ..< MAX_BLOB_TXS_PER_ACCOUNT:
+      xp.checkAddTx(mx.makeTx(blobTx, acc, AccountNonce(n)))
+
+    const next = AccountNonce(MAX_BLOB_TXS_PER_ACCOUNT)
+    xp.checkAddTx(mx.makeTx(blobTx, acc, next), txErrorSenderMaxTxs)
+
+    # Other txs are not limited by it, and a blob tx can still be replaced
+    xp.checkAddTx(mx.makeTx(BaseTx(gasLimit: 75000), acc, next))
+    var ptx = mx.makeTx(blobTx, acc, 0)
+    ptx.tx = mx.customizeTransaction(acc, ptx.tx, CustomTx(
+      blobGas: Opt.some(ptx.tx.maxFeePerBlobGas * 2.u256),
+      gasTipCap: Opt.some(ptx.tx.maxPriorityFeePerGas * 2.u256),
+      gasPriceOrGasFeeCap: Opt.some(ptx.tx.maxFeePerGas * 2.u256)))
+    xp.checkAddTxSupersede(ptx)
+
+  test "mined blob txs not yet removed do not count against the limit":
+    let
+      env = initEnv(Cancun)
+      xp = env.xp
+      mx = env.sender
+      acc = mx.getAccount(0)
+      blobTx = BaseTx(
+        txType: Opt.some(TxEip4844),
+        recipient: Opt.some(recipient),
+        gasLimit: 75000)
+
+    for n in 0 ..< MAX_BLOB_TXS_PER_ACCOUNT:
+      xp.checkAddTx(mx.makeTx(blobTx, acc, AccountNonce(n)))
+
+    # Each tx has a block's worth of blobs: the block takes nonce 0, which
+    # stays in the pool as the block's txs are not removed
+    xp.checkImportBlock(1)
+    xp.checkAddTx(mx.makeTx(blobTx, acc, AccountNonce(MAX_BLOB_TXS_PER_ACCOUNT)))
 
   test "EIP-7702 transaction invalid zero auth":
     let

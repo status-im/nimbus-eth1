@@ -29,6 +29,7 @@ import
   ../../execution_chain/beacon/beacon_engine,
   ../../execution_chain/common/common,
   ../../execution_api/engine_client,
+  ./eest_block_timing,
   ./eest_rpc_env
 
 proc sendNewPayload(env: RpcTestEnv, version: uint64, param: PayloadParam): Result[PayloadStatus, string] =
@@ -81,12 +82,22 @@ proc sendFCU(env: RpcTestEnv, version: uint64, param: PayloadParam): Result[Fork
   else:
     err("Unsupported FCU version: " & $version)
 
-proc runTest(env: RpcTestEnv, unit: EngineUnitEnv): Result[void, string] =
+template isValid(res: Result[PayloadStatus, string]): bool =
+  res.isOk and res.value.status == PayloadExecutionStatus.valid
+
+proc runTest(
+    env: RpcTestEnv, unit: EngineUnitEnv, timings: BlockTimingsRef = nil
+): Result[void, string] =
   if not env.client.isSome:
     return err("Client is not initialized")
 
   for enp in unit.engineNewPayloads:
-    let res = env.sendNewPayload(enp.newPayloadVersion.uint64, enp.params)
+    let res =
+      if timings.isNil():
+        env.sendNewPayload(enp.newPayloadVersion.uint64, enp.params)
+      else:
+        timings.timeBlock(enp.params.payload.gasUsed.uint64, isValid):
+          env.sendNewPayload(enp.newPayloadVersion.uint64, enp.params)
     if res.isErr:
       if enp.errorCode.isSome:
         if enp.errorCode.value in res.error:
@@ -109,19 +120,37 @@ proc runTest(env: RpcTestEnv, unit: EngineUnitEnv): Result[void, string] =
       if enp.validationError.isSome:
         return err("Expect validation error: " & enp.validationError.value & ", but got none")
 
+    if enp.validationError.isNone and status.status != PayloadExecutionStatus.valid:
+      return err("Expect newPayload status VALID, but got " & $status.status)
+
     let y = env.sendFCU(enp.forkchoiceUpdatedVersion.uint64, enp.params).valueOr:
       return err(error)
 
-    # Test pass if the last block hash equal
-    discard y
+    if enp.validationError.isNone and y.payloadStatus.status != PayloadExecutionStatus.valid:
+      return err("Expect forkchoiceUpdated status VALID, but got " & $y.payloadStatus.status)
 
   let header = env.chain.latestHeader()
   if unit.lastblockhash != header.computeRlpHash:
     return err("last block hash mismatch")
 
+  if unit.postStateHash.isSome:
+    let stateRoot = env.chain.latestTxFrame().getStateRoot().valueOr:
+      return err("Latest stateRoot is not readable")
+    if stateRoot != unit.postStateHash.get:
+      return err(
+        "Latest stateRoot mismatch, got: " & $stateRoot & " expected: " &
+          $unit.postStateHash.get
+      )
+
   ok()
 
-proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = false, skipFiles: seq[string] = @[]) =
+proc processFile*(
+    filePath: string,
+    statelessEnabled = false,
+    parallelEnabled = false,
+    skipFiles: seq[string] = @[],
+    timings: BlockTimingsRef = nil,
+) =
   let fixture = parseFixture(filePath, EngineFixture)
   let fileName = filePath.splitPath().tail
 
@@ -137,8 +166,10 @@ proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = 
         check testUnit.genesisBlockHeader.hash == header.computeRlpHash
         let env = prepareRpcEnv(testUnit, header, statelessEnabled, parallelEnabled)
 
-        let testResult = env.runTest(testUnit)
+        let testResult = env.runTest(testUnit, timings)
         check testResult == Result[void, string].ok()
+        if not timings.isNil():
+          timings.endTest(testName, testResult.isOk)
 
         env.close()
 

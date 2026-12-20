@@ -56,6 +56,12 @@ func prunedHistory*(): ref RpcResponseError =
     msg: "Pruned history unavailable",
   )
 
+func resourceNotFound*(): ref RpcResponseError =
+  (ref RpcResponseError)(
+    code: -32001,
+    msg: "Resource not found",
+  )
+
 proc calculateMedianGasPrice*(chain: ForkedChainRef): Result[GasInt, string] =
   const minGasPrice = 30_000_000_000.GasInt
   let blk = ?chain.latestBlock
@@ -527,7 +533,7 @@ proc headerFromTag*(chain: ForkedChainRef, blockTag: BlockTag): Result[Header, s
     of "latest", "pending":
       # No pending block is assembled outside of payload building, so resolve
       # "pending" to the head like erigon does instead of rejecting it.
-      ok(chain.latestHeader)
+      ok(chain.headHeader)
     of "finalized":
       ok(chain.finalizedHeader)
     of "safe":
@@ -548,7 +554,7 @@ proc blockFromTag*(chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = fal
     let tag = blockTag.alias.toLowerAscii
     case tag
     of "latest", "pending":
-      chain.latestBlock
+      chain.headBlock
     of "finalized":
       chain.finalizedBlock
     of "safe":
