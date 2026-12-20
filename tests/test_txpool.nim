@@ -11,7 +11,7 @@
 {.push raises: [].}
 
 import
-  std/[math, times, importutils, sequtils],
+  std/[math, times, importutils, sequtils, tables],
   eth/common/keys,
   results,
   unittest2,
@@ -2231,4 +2231,54 @@ suite "TxPool EIP-7851 ECDSA-disabled delegation":
 
     check not xp.contains(computeTxHash(parkedEcdsa.tx))
     check xp.contains(computeTxHash(frameTx))
+    check xp.len == 1
+
+  test "removeEcdsaDisabledTxs skips TxEip8141-only contract senders without code lookup":
+    let
+      env = initBogotaEnv()
+      xp = env.xp
+      mx = env.sender
+      frameSender = mx.getAccount(5)
+      victim = mx.getAccount(6)
+      sponsor = mx.getAccount(7)
+      delegate = address"000000000000000000000000000000000000dEaD"
+      tc = BaseTx(txType: Opt.some(TxEip1559), gasLimit: 75000)
+      frameOnlyTx = Transaction(
+        txType: TxEip8141,
+        chainId: env.com.chainId,
+        nonce: 0,
+        maxFeePerGas: 10.gwei.u256,
+        maxPriorityFeePerGas: 1.gwei.u256,
+        sender: frameSender.address,
+        frames: @[TransactionFrame(
+          mode: VERIFY_MODE,
+          flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,
+          target: Opt.some(frameSender.address),
+          gasLimit: 50_000)])
+      parkedEcdsa = mx.makeTx(tc, victim, 0)
+      sponsorTx = mx.makeTx(tc, sponsor, 0)
+
+    xp.checkAddTx(frameOnlyTx)
+    xp.checkAddTx(parkedEcdsa)
+    xp.checkAddTx(sponsorTx)
+
+    let
+      sponsorItem = xp.getItem(computeTxHash(sponsorTx.tx)).expect("ok")
+      bundle = checkAssembleBlock(xp, 1, Opt.some(@[sponsorItem]))
+
+    checkImportBlock(xp, bundle)
+    xp.followLatest()
+    xp.vmState.ledger.setCode(frameSender.address, @[0x60'u8, 0x00, 0x60, 0x00, 0xf3])
+    xp.vmState.ledger.setCode(victim.address, @(addressToDisabledDelegation(delegate)))
+    xp.vmState.ledger.clearWrittenCode()
+    xp.vmState.ledger.clearWitnessKeys()
+    xp.vmState.ledger.collectWitness = true
+
+    xp.removeNewBlockTxs(bundle.blk)
+
+    let witnessKeys = xp.vmState.ledger.getWitnessKeys()
+    check not witnessKeys.contains((frameSender.address, Opt.none(UInt256)))
+    check witnessKeys.getOrDefault((victim.address, Opt.none(UInt256))) == true
+    check xp.contains(computeTxHash(frameOnlyTx))
+    check not xp.contains(computeTxHash(parkedEcdsa.tx))
     check xp.len == 1

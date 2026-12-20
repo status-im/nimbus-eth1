@@ -416,15 +416,24 @@ proc removeEcdsaDisabledTxs*(xp: TxPoolRef) =
   ## Evict parked ECDSA transactions from senders whose code has transitioned
   ## to an EIP-7851 ECDSA-disabled delegation (0xef0101 || delegate).
   ## EIP-8141 frame transactions do not rely on ECDSA sender authentication
-  ## and are preserved.
+  ## and are preserved; senders with only TxEip8141 txs are skipped without
+  ## reading their account code.
   if xp.chain.latestHash != xp.vmState.blockCtx.parentHash:
     xp.followLatest()
 
-  if xp.hardFork < Bogota or xp.senderTab.len == 0:
+  if xp.hardFork < Bogota or xp.idTab.len == 0:
+    return
+
+  var ecdsaSenders: HashSet[Address]
+  for _, item in xp.idTab:
+    if item.tx.txType != TxEip8141:
+      ecdsaSenders.incl(item.sender)
+
+  if ecdsaSenders.len == 0:
     return
 
   var disabledSenders: HashSet[Address]
-  for sender in xp.senderTab.keys:
+  for sender in ecdsaSenders:
     if isEcdsaDisabledDelegation(xp.vmState.ledger.getCode(sender)):
       disabledSenders.incl(sender)
 
