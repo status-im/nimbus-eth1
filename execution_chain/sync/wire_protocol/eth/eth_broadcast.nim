@@ -306,13 +306,13 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
       ## import. Indices rather than copies of the transactions.
     inPool, rejected = 0
   for txIndex, tx in packet.transactions:
-    if tx.txType == TxEip4844:
+    if tx.isBlobCarrying:
       # Disallow blob transaction broadcast
       debug "Protocol Breach: Peer broadcast blob transaction",
         remote=peer.remote, clientId=peer.clientId
       await peer.disconnect(BreachOfProtocol, notifyRemote = true)
       return
-    let txHash = computeRlpHash(tx)
+    let txHash = computeTxHash(tx)
     if txHash in wire.txPool:
       inc inPool
       wire.markSeen(txHash, peerId)
@@ -328,23 +328,11 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
   if fresh.len == 0:
     return
 
-  wire.reqisterAction("TxPool consume incoming transactions"):
-    for tx in packet.transactions:
-      if tx.isBlobCarrying:
-        # Disallow blob transaction broadcast
-        debug "Protocol Breach: Peer broadcast blob transaction",
-          remote=peer.remote, clientId=peer.clientId
-        await peer.disconnect(BreachOfProtocol, notifyRemote = true)
-        return
-
-      # Mark the sender before addTx: the pool's onAddedTx callback fires
-      # synchronously inside addTx and the sender must already be excluded
-      # from the rebroadcast.
-      wire.markSeen(computeTxHash(tx), peer.id)
-
-      wire.txPool.addTx(tx).isOkOr:
-        await sleepAsync(ZeroDuration)
-        continue
+  for (txIndex, txHash) in fresh:
+    # Mark the sender before addTx: the pool's onAddedTx callback fires
+    # synchronously inside addTx and the sender must already be excluded
+    # from the rebroadcast.
+    wire.markSeen(txHash, peerId)
 
     let (res, usec) = wire.timedAddTx(packet.transactions[txIndex])
     awaitBucket(wire.peerQuota(peerId).importTime, usec,
