@@ -19,7 +19,7 @@ import
   ./evm_errors,
   ./code_bytes,
   ./eip7708,
-  ../core/eip8037,
+  ../core/[eip8037],
   ../common/[evmforks],
   ../utils/[utils, mergeutils],
   ../common/common,
@@ -166,6 +166,12 @@ func setCode*(c: Computation, code = CodeBytesRef(nil)) =
     c.memory = EvmMemory.init()
     c.stack = EvmStack.init()
 
+func isPureContext*(c: Computation): bool =
+  if not c.vmState.frameEnabled:
+    return false
+  let frame = c.vmState.getFrame(c.vmState.getCurrentFrameIndex)
+  frame.mode == PROOF_MODE
+
 func newComputation*(vmState: BaseVMState,
                      keepStack: bool,
                      message: Message,
@@ -304,18 +310,10 @@ proc accountDeployable*(c: Computation): bool =
   true
 
 proc writeContract*(c: Computation) =
-  let fork = c.fork
-  if fork >= FkBogota:
-    let codeHash = c.vmState.readOnlyLedger.getCodeHash(c.msg.currentTarget)
-    if codeHash != EMPTY_CODE_HASH:
-      # Code adopted through `SETCODEFROM` stays; the returned bytes
-      # are neither validated nor deposited, and cost nothing.
-      return
-
   # In each check below, they are guarded by `len > 0`.  This includes writing
   # out the code, because the account already has zero-length code to handle
   # nested calls (this is specified).  May as well simplify other branches.
-  let len = c.output.len
+  let (len, fork) = (c.output.len, c.fork)
   if len == 0:
     return
 
@@ -408,17 +406,15 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
         c.vmState.balTracker.trackAddBalanceChange(beneficiary, localBalance)
       ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
 
-      if c.fork < FkBogota:
-        # EIP - 4758 Deactivate Self Destruct and change it into Send All
-        newContract = if c.fork >= FkAmsterdam:
-                        ledger.selfDestruct8246(c.msg.currentTarget)
-                      else:
-                        ledger.selfDestruct6780(c.msg.currentTarget)
-        if c.balTrackerEnabled and newContract:
-          c.vmState.balTracker.trackInTransactionSelfDestruct(c.msg.currentTarget)
+      newContract = if c.fork >= FkAmsterdam:
+                      ledger.selfDestruct8246(c.msg.currentTarget)
+                    else:
+                      ledger.selfDestruct6780(c.msg.currentTarget)
+      if c.balTrackerEnabled and newContract:
+        c.vmState.balTracker.trackInTransactionSelfDestruct(c.msg.currentTarget)
 
       if c.fork >= FkAmsterdam:
-        c.emitSelfDestructLog(beneficiary, localBalance)
+        c.emitSelfDestructLog(beneficiary, localBalance, newContract)
     else:
       # Transfer to beneficiary
       ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())

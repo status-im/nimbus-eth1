@@ -14,7 +14,8 @@ import
   eth/trie/[ordered_trie, trie_defs],
   web3/[eth_api_types, eth_api],
   ./types,
-  ../../execution_chain/beacon/web3_eth_conv
+  ../../execution_chain/beacon/web3_eth_conv,
+  ../../execution_chain/core/tx_hash
 
 proc toTransaction(tx: TransactionObject): Transaction =
   Transaction(
@@ -54,7 +55,7 @@ proc toTransactions*(txs: openArray[TxOrHash]): EngineResult[seq[Transaction]] =
   return ok(convertedTxs)
 
 proc checkTxHash*(txObj: TransactionObject, txHash: Hash32): bool =
-  toTransaction(txObj).computeRlpHash() == txHash
+  toTransaction(txObj).computeTxHash() == txHash
 
 proc verifyTransactions*(
     txRoot: Hash32, transactions: seq[TxOrHash]

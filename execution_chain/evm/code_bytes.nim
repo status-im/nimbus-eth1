@@ -11,6 +11,7 @@ import
   stew/endians2,
   results,
   ../constants,
+  ../common/evmforks,
   ./interpreter/op_codes
 
 export results
@@ -151,7 +152,7 @@ func jumpdestBitmap*(bytes: openArray[byte]): seq[byte] =
       op = bytes[i]
     i += op.int - 94
 
-func isDelegation*(code: openArray[byte]): bool =
+func isExact7702Delegation*(code: openArray[byte]): bool =
   ## Returns true if `code` is a well-formed EIP-7702 delegation designator: the
   ## EIP7702_DELEGATION_PREFIX (0xef0100) followed by a 20-byte address, for
   ## EIP7702_DELEGATION_SIZE (23) bytes total.
@@ -160,15 +161,51 @@ func isDelegation*(code: openArray[byte]): bool =
     code[1] == EIP7702_DELEGATION_PREFIX[1] and
     code[2] == EIP7702_DELEGATION_PREFIX[2]
 
-template isDelegation*(code: CodeBytesRef): bool =
-  isDelegation(code.bytes())
+template isExact7702Delegation*(code: CodeBytesRef): bool =
+  isExact7702Delegation(code.bytes())
+
+func isDelegation*(code: openArray[byte], fork: EVMFork): bool =
+  ## Returns true if `code` is a well-formed delegation designator: a 3-byte
+  ## prefix followed by a 20-byte address, EIP7702_DELEGATION_SIZE (23) bytes
+  ## total. The prefix is 0xef0100 (EIP-7702) and, from Bogota, also 0xef0101
+  ## (EIP-7851).
+  if fork >= FkBogota:
+    code.len == EIP7702_DELEGATION_SIZE and
+      code[0] == EIP7702_DELEGATION_PREFIX[0] and
+      code[1] == EIP7702_DELEGATION_PREFIX[1] and
+      (code[2] == EIP7702_DELEGATION_PREFIX[2] or
+       code[2] == EIP7851_DELEGATION_PREFIX[2])
+  else:
+    isExact7702Delegation(code)
+
+template isDelegation*(code: CodeBytesRef, fork: EVMFork): bool =
+  isDelegation(code.bytes(), fork)
+
+func isEcdsaDisabledDelegation*(code: openArray[byte]): bool =
+  code.len == EIP7702_DELEGATION_SIZE and
+    code[0] == EIP7851_DELEGATION_PREFIX[0] and
+    code[1] == EIP7851_DELEGATION_PREFIX[1] and
+    code[2] == EIP7851_DELEGATION_PREFIX[2]
+
+template isEcdsaDisabledDelegation*(code: CodeBytesRef): bool =
+  isEcdsaDisabledDelegation(code.bytes())
+
+func isCommonDelegation(code: openArray[byte]): bool =
+  code.len == EIP7702_DELEGATION_SIZE and
+    code[0] == EIP7702_DELEGATION_PREFIX[0] and
+    code[1] == EIP7702_DELEGATION_PREFIX[1] and
+    (code[2] == EIP7702_DELEGATION_PREFIX[2] or
+     code[2] == EIP7851_DELEGATION_PREFIX[2])
+
+template isCommonDelegation(code: CodeBytesRef): bool =
+  isCommonDelegation(code.bytes())
 
 func storedJumpdests*(code: openArray[byte]): seq[byte] =
-  if not isDelegation(code):
+  if not isCommonDelegation(code):
     result = jumpdestBitmap(code)
 
 func storedJumpdests*(c: CodeBytesRef): lent seq[byte] =
-  if c.jumpdests.len == 0 and not isDelegation(c):
+  if c.jumpdests.len == 0 and not isCommonDelegation(c):
     c.jumpdests = jumpdestBitmap(c.bytes)
   c.jumpdests
 

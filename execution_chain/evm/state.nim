@@ -323,6 +323,13 @@ template blockAccessList*(vmState: BaseVMState): Opt[BlockAccessListRef] =
   else:
     Opt.none(BlockAccessListRef)
 
+proc commitPendingDelegations*(vmState: BaseVMState) =
+  ## Write the pending EIP-7851 delegation indicators, recording each write
+  ## in the block access list.
+  for address, indicator in vmState.ledger.writePendingDelegations:
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackCodeChange(address, indicator)
+
 template enableFrame*(vmState: BaseVMState) =
   vmState.frameCtx.snapshot = FrameSnapshotRef()
 
@@ -351,15 +358,6 @@ func copyFrameContext*(vmState: BaseVMState): FrameSnapshotRef =
 func restoreFrameContext*(vmState: BaseVMState, snapshot: FrameSnapshotRef) =
   vmState.frameCtx.snapshot = snapshot
 
-template getSignaturesLen*(vmState: BaseVMState): int =
-  if vmState.txCtx.tx.isNil:
-    0
-  else:
-    vmState.txCtx.tx.signatures.len
-
-template getSignature*(vmState: BaseVMState, index: int): ptr FrameSignature =
-  vmState.txCtx.tx.signatures[index].addr
-
 template getFramesLen*(vmState: BaseVMState): int =
   if vmState.txCtx.tx.isNil:
     0
@@ -368,9 +366,6 @@ template getFramesLen*(vmState: BaseVMState): int =
 
 template getFrame*(vmState: BaseVMState, index: int): ptr TransactionFrame =
   vmState.txCtx.tx.frames[index].addr
-
-template getResolvedSigner*(vmState: BaseVMState, sigIndex: int): Address =
-  vmState.frameCtx.resolvedSigners[sigIndex]
 
 template getFrameStatus*(vmState: BaseVMState, frameIndex: int): uint8 =
   vmState.frameCtx.snapshot.receipts[frameIndex].status
@@ -384,14 +379,17 @@ template getFrameStateGasUsed*(vmState: BaseVMState, frameIndex: int): GasInt =
 template getCurrentFrameIndex*(vmState: BaseVMState): int =
   vmState.frameCtx.snapshot.currentFrameIndex
 
+template getCurrentFrame*(vmState: BaseVMState): ptr TransactionFrame =
+  vmState.txCtx.tx.frames[vmState.frameCtx.snapshot.currentFrameIndex].addr
+
 template getMaxCost*(vmState: BaseVMState): UInt256 =
   vmState.frameCtx.maxCost
 
-template getLegacyNonce*(vmState: BaseVMState): uint64 =
-  vmState.frameCtx.legacyNonce
-
 template getTransaction*(vmState: BaseVMState): ptr Transaction =
   vmState.txCtx.tx
+
+template signatureHash*(vmState: BaseVMState): Hash32 =
+  vmState.frameCtx.signatureHash
 
 template senderApproved*(vmState: BaseVMState): bool =
   vmState.frameCtx.snapshot.senderApproved
@@ -441,10 +439,9 @@ func frameOutcomeFailure*(vmState: BaseVMState, executionGas: GasInt) =
     gasUsed: executionGas,
   )
 
-func frameOutcome*(vmState: BaseVMState, status: bool, executionGas: GasInt, stateGas: GasInt) =
+func frameOutcome*(vmState: BaseVMState, status: uint, executionGas: GasInt, stateGas: GasInt) =
   vmState.frameCtx.snapshot.receipts.add FrameReceipt(
-    status: if status: FRAME_STATUS_SUCCESS
-            else: FRAME_STATUS_FAILURE,
+    status: status.uint8,
     gasUsed: executionGas,
     stateGasUsed: stateGas,
   )
@@ -466,12 +463,6 @@ func frameOutcomeFailure*(vmState: BaseVMState, executionGas: GasInt, stateGas: 
 
 func frameOutcomeSkipped*(vmState: BaseVMState) =
   vmState.frameCtx.snapshot.receipts.add FrameReceipt(status: FRAME_STATUS_SKIPPED)
-
-func transactionDiff*(vmState: BaseVMState, snapshot: FrameSnapshotRef): TransactionDiffRef =
-  if vmState.frameCtx.txDiff.isNil.not:
-    return vmState.frameCtx.txDiff
-  vmState.frameCtx.txDiff = transactionDiff(vmState.readOnlyLedger, snapshot)
-  vmState.frameCtx.txDiff
 
 template frameReceipts*(vmState: BaseVMState): seq[FrameReceipt] =
   vmState.frameCtx.snapshot.receipts

@@ -24,6 +24,7 @@ import
   ../execution_chain/core/chain,
   ../execution_chain/core/[eip4844, eip7702, eip8141, pooled_txs_rlp],
   ../execution_chain/core/validate,
+  ../execution_chain/core/executor/process_transaction,
   ../execution_chain/[conf, transaction, constants],
   ../execution_chain/core/tx_pool,
   ../execution_chain/core/tx_pool/tx_desc {.all.},
@@ -686,11 +687,11 @@ suite "TxPool test suite":
     check (env.chain.forkChoice(latestHash, latestHash)).isOk
 
     let hs = [
-      computeRlpHash(tx1),
-      computeRlpHash(tx2),
-      computeRlpHash(tx3),
-      computeRlpHash(tx4),
-      computeRlpHash(tx5),
+      computeTxHash(tx1),
+      computeTxHash(tx2),
+      computeTxHash(tx3),
+      computeTxHash(tx4),
+      computeTxHash(tx5),
     ]
 
     let res = chain.blockByNumber(chain.latestHeader.number - 1)
@@ -734,8 +735,7 @@ suite "TxPool test suite":
         sender: sender,
       )
 
-    check validateTxBasic(
-      env.com, tx, tx.intrinsicGas(Amsterdam, sender), Amsterdam).isErr
+    check validateTxBasic(env.com, tx, sender, Amsterdam).isErr
 
   test "good tx followed by oog tx, receipt status=[true, false]":
     let
@@ -1142,7 +1142,7 @@ suite "TxPool test suite":
         filler.nonce = n.AccountNonce
         let tx = signTransaction(filler, key)
         check xp.addTx(tx).isOk
-        last = tx.computeRlpHash
+        last = tx.computeTxHash
     check xp.len == MAX_POOL_SIZE
 
     # Added longer ago than its lifetime
@@ -1985,7 +1985,6 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
       maxFeePerGas: 10.gwei.u256,
       maxPriorityFeePerGas: 1.gwei.u256,
       sender: payer,
-      signatures: @[FrameSignature(scheme: SCHEME_SECP256K1)],
       frames: @[TransactionFrame(
         mode: VERIFY_MODE,
         flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,
@@ -1997,10 +1996,23 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(payer),
         gasLimit: senderGas)
 
+  test "a proof frame shorter than its claim is rejected before its intrinsic gas is computed":
+    let shortProof = TransactionFrame(
+      mode: PROOF_MODE,
+      target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
+      gasLimit: 3_000,
+      data: newSeqWith(10, 5'u8))
+    var tx = frameTx(50_000)
+    tx.frames.insert(shortProof, 0)
+
+    check validateTxBasic(env.com, tx, tx.sender, Bogota).isErr
+    xp.checkAddTx(tx, txErrorBasicValidation)
+    check xp.vmState.processTransaction(tx, tx.sender).isErr
+
   test "validation prefix at MAX_VERIFY_GAS is admitted, one gas over is rejected":
     let
-      atCap = frameTx(MAX_VERIFY_GAS - 2800)
-      overCap = frameTx(MAX_VERIFY_GAS - 2800 + 1)
+      atCap = frameTx(MAX_VERIFY_GAS)
+      overCap = frameTx(MAX_VERIFY_GAS + 1)
     check not atCap.exceedsVerifyGas()
     check overCap.exceedsVerifyGas()
 
@@ -2008,5 +2020,114 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     check rc.isOk or rc.error != txErrorVerifyGasExceeded
     xp.checkAddTx(overCap, txErrorVerifyGasExceeded)
 
+  test "proof frames count against MAX_VERIFY_GAS":
+    proc withProof(verifyGas: GasInt): Transaction =
+      let proof = TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
+        gasLimit: 3_000)
+      var tx = frameTx(verifyGas)
+      tx.frames.insert(proof, 0)
+      tx
+
+    check not withProof(MAX_VERIFY_GAS - 3_000).exceedsVerifyGas()
+    check withProof(MAX_VERIFY_GAS - 3_000 + 1).exceedsVerifyGas()
+
+  test "frame execution gas summing to 2^64-1 exceeds TX_MAX_GAS_LIMIT":
+    # With the intrinsic gas added, the sum wraps uint64 to a small number
+    let tx = frameTx(20_000, senderGas = GasInt.high - 20_000)
+    xp.checkAddTx(tx, txErrorBasicValidation)
+
   test "frames after the payment approval do not count":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
+
+suite "TxPool EIP-8141 nonce":
+  const
+    payer = address"0x0000000000000000000000000000000000008142"
+    # PUSH1 3 PUSH1 0 PUSH1 0 APPROVE: approves payment and execution
+    approveCode = @[0x60'u8, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa]
+  let
+    params = initParams()
+    sender = TxSender.new(params, 30)
+
+  initState(sender, params, Amsterdam)
+  params.config.bogotaTime = Opt.some(0.EthTime)
+  params.genesis.alloc[payer] = GenesisAccount(
+    balance: 1000000000000000000.u256, # 1 ether
+    nonce: 1,
+    code: approveCode,
+  )
+  params.genesis.alloc[VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS] =
+    GenesisAccount(code: @[0x00'u8])
+  params.genesis.alloc[BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS] =
+    GenesisAccount(code: @[0x00'u8])
+  let
+    env = initEnv(sender, params)
+    xp = env.xp
+
+  proc frameTx(nonce: AccountNonce): Transaction =
+    Transaction(
+      txType: TxEip8141,
+      chainId: env.com.chainId,
+      nonce: nonce,
+      maxFeePerGas: 10.gwei.u256,
+      maxPriorityFeePerGas: 1.gwei.u256,
+      sender: payer,
+      frames: @[TransactionFrame(
+        mode: VERIFY_MODE,
+        flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,
+        target: Opt.some(payer),
+        gasLimit: 50_000)])
+
+  test "a block frame transaction must carry the sender's account nonce":
+    check xp.vmState.validateTransaction(frameTx(1), payer).isOk
+    check xp.vmState.validateTransaction(frameTx(0), payer).isErr
+    check xp.vmState.validateTransaction(frameTx(2), payer).isErr
+    check xp.vmState.validateTransaction(frameTx(0), payer, skipNonceCheck = true).isOk
+
+  test "nonce 2^64-1 is invalid":
+    check validateTxBasic(env.com, frameTx(high(AccountNonce)), payer, Bogota).isErr
+
+  test "a frame transaction carries a valid sidecar exactly when it has blobs":
+    let
+      blobTx = makeTx(
+        MakeTxParams(chainId: env.com.chainId, key: sender.getAccount(0).key),
+        BlobTx7594(recipient: Opt.some(recipient), gasLimit: 100000.GasInt,
+          gasTip: 1.GasInt, gasFee: 1.GasInt, blobGasFee: 1.u256,
+          blobCount: 1, blobID: 2))
+      sidecar = blobTx.blobsBundle
+    var tx = frameTx(1)
+    tx.versionedHashes = blobTx.tx.versionedHashes
+    var badSidecar = BlobsBundle(
+      wrapperVersion: sidecar.wrapperVersion,
+      blobs: sidecar.blobs,
+      commitments: sidecar.commitments,
+      proofs: sidecar.proofs)
+    badSidecar.proofs[0].data[0] = badSidecar.proofs[0].data[0] xor 1
+
+    xp.checkAddTx(PooledTransaction(tx: tx), txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: tx,
+      blobsBundle: BlobsBundle(wrapperVersion: WrapperVersionEIP4844)),
+      txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: tx, blobsBundle: badSidecar),
+      txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: frameTx(1), blobsBundle: sidecar),
+      txErrorInvalidBlob)
+    xp.checkAddTx(PooledTransaction(tx: tx, blobsBundle: sidecar))
+    xp.removeTx(tx.computeTxHash)
+
+  test "the pool rejects a frame transaction whose nonce is already used":
+    xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)
+
+  test "a priority fee whose total exceeds 2^256 is capped by the fee budget":
+    var tx = frameTx(1)
+    tx.maxFeePerGas = 1_000_000.gwei.u256
+    tx.maxPriorityFeePerGas = 1.u256 shl 255
+    let balance = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
+
+    xp.checkAddTx(tx)
+    let bundle = xp.checkAssembleBlock(1)
+    xp.checkImportBlock(bundle, 0)
+
+    check LedgerRef.init(env.chain.latestTxFrame).getBalance(payer) ==
+      balance - tx.maxFeePerGas

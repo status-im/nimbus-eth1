@@ -19,7 +19,7 @@ import
   ../../execution_api/conversions,
   ../../execution_chain/db/core_db/memory_only,
   ../../execution_chain/transaction/call_types,
-  ../../execution_chain/core/validate,
+  ../../execution_chain/core/[validate, tx_hash],
   ../../execution_chain/common/common,
   ../../execution_chain/transaction,
   ./eest_parser
@@ -66,7 +66,7 @@ proc runTest(unit: TransactionUnitEnv): Result[void, string] =
 
   if unit.result.hash.isSome:
     let
-      get  = tx.computeRlpHash
+      get  = tx.computeTxHash
       want = unit.result.hash.value
     if get != want:
       return err("Transaction hash mismatch, want: " & $want & ", get: " & $get)
@@ -81,11 +81,10 @@ proc runTest(unit: TransactionUnitEnv): Result[void, string] =
 
     if unit.result.intrinsicGas.isSome:
       let
-        intrinsic = tx.intrinsicGas(fork, sender)
+        intrinsic = ? com.validateTxBasic(tx, sender, fork)
         want = GasInt unit.result.intrinsicGas.value
       if intrinsic.execution != want:
         return err("Transaction intrinsic gas mismatch, want: " & $want & ", get: " & $intrinsic.execution)
-      ? com.validateTxBasic(tx, intrinsic, fork)
 
   ok()
 

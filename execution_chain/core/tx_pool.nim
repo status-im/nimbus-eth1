@@ -45,7 +45,8 @@ import
   ./tx_pool/tx_desc,
   ./tx_pool/tx_packer,
   ./chain/forked_chain,
-  ./pooled_txs
+  ./pooled_txs,
+  ./tx_hash
 
 from ../evm/state import blockAccessList
 
@@ -64,6 +65,7 @@ export
   TxError,
   TxItemRef,
   MAX_TXS_PER_ACCOUNT,
+  tx_hash,
   MAX_BLOB_TXS_PER_ACCOUNT
 
 # ------------------------------------------------------------------------------
@@ -156,7 +158,7 @@ proc removeNewBlockTxs*(xp: TxPoolRef, blk: Block, optHash = Opt.none(Hash32)) =
   # Remove only the latest block transactions
   if blk.header.parentHash == xp.rmHash:
     for tx in blk.transactions:
-      let txHash = computeRlpHash(tx)
+      let txHash = computeTxHash(tx)
       xp.removeTx(txHash)
 
     xp.rmHash = fromHash

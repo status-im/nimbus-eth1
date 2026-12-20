@@ -27,6 +27,10 @@ export
   CONSOLIDATION_REQUEST_TYPE, BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE
 
+const
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE* = 0x05'u8
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE* = 0x06'u8
+
 template calcTxRoot*(transactions: openArray[Transaction]): Root =
   orderedTrieRoot(transactions)
 
@@ -52,6 +56,34 @@ func calcLogsBloom*(logs: openArray[Log]): Bloom =
 func calcLogsBloom*(logs: openArray[Log], bloom: var Bloom) =
   bloom.reset()
   bloom.accumLogsBloom(logs)
+
+# EIP-8141: a frame transaction's receipt has no logs of its own, its logs are
+# those of its frames, in frame order.
+
+iterator txLogs*(rec: StoredReceipt | Receipt): lent Log =
+  if rec.receiptType == Eip8141Receipt:
+    for frame in rec.frameReceipts:
+      for log in frame.logs:
+        yield log
+  else:
+    for log in rec.logs:
+      yield log
+
+func txLogsLen*(rec: StoredReceipt): int =
+  if rec.receiptType != Eip8141Receipt:
+    return rec.logs.len
+  var count = 0
+  for frame in rec.frameReceipts:
+    count += frame.logs.len
+  count
+
+func txLogsBloom*(rec: StoredReceipt): Bloom =
+  if rec.receiptType != Eip8141Receipt:
+    return calcLogsBloom(rec.logs)
+  var bloom: Bloom
+  for frame in rec.frameReceipts:
+    bloom.accumLogsBloom(frame.logs)
+  bloom
 
 proc appendNetworkReceipt(w: var RlpBufWriter, r: StoredReceipt, bloom: Bloom) =
   ## Network `Receipt` wire format (bloom included) borrowing the stored

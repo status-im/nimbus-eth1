@@ -31,6 +31,7 @@ import
   ../eip7594,
   ../validate,
   ../pooled_txs,
+  ../tx_hash,
   ./tx_tabs,
   ./tx_item
 
@@ -431,7 +432,7 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       chainId = xp.chain.com.chainId
     return err(txErrorChainIdMismatch)
 
-  let (size, id) = getEncodedLengthAndHash(ptx.tx)
+  let (size, id) = getEncodedLengthAndTxHash(ptx.tx)
   if size > TX_MAX_SIZE:
     return err(txErrorOversized)
 
@@ -461,12 +462,11 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   let
     sender = ptx.tx.recoverSenderCached().valueOr:
       return err(txErrorInvalidSignature)
-    intrinsic = ptx.tx.intrinsicGas(xp.hardFork, sender)
 
   validateTxBasic(
     xp.com,
     ptx.tx,
-    intrinsic,
+    sender,
     xp.hardFork,
     validateFork = true).isOkOr:
     debug "Invalid transaction: Basic validation failed",
@@ -474,15 +474,14 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       error = error
     return err(txErrorBasicValidation)
 
-  if ptx.tx.txType != TxEip8141:
-    let
-      nonce = xp.getNonce(sender)
-    if ptx.tx.nonce < nonce:
-      debug "Transaction rejected: Nonce too small",
-        txNonce = ptx.tx.nonce,
-        nonce = nonce,
-        sender = sender
-      return err(txErrorNonceTooSmall)
+  let
+    nonce = xp.getNonce(sender)
+  if ptx.tx.nonce < nonce:
+    debug "Transaction rejected: Nonce too small",
+      txNonce = ptx.tx.nonce,
+      nonce = nonce,
+      sender = sender
+    return err(txErrorNonceTooSmall)
 
   # A max gas fee of 2^256 or more cannot be covered by any balance
   let cost = ptx.tx.gasCost().valueOr:
@@ -503,12 +502,16 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     ?xp.checkBlobSender(item)
 
   # Last: the KZG checks of a sidecar cost far more than all other checks
-  if ptx.tx.txType == TxEip4844:
+  if ptx.tx.isBlobCarrying:
     ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
       debug "Invalid transaction: Blob transaction wrapper validation failed",
         tx = ptx.tx,
         error = error
       return err(txErrorInvalidBlob)
+  elif ptx.blobsBundle != nil:
+    debug "Invalid transaction: Blob sidecar on a transaction without blobs",
+      tx = ptx.tx
+    return err(txErrorInvalidBlob)
 
   ?xp.insertToSenderTab(item)
   xp.idTab[item.id] = item
