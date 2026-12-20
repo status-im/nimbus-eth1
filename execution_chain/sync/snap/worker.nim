@@ -99,11 +99,8 @@ template runDaemon*(ctx: SnapCtxRef; info: static[string]): Duration =
   ## Async/template
   ##
   ## Global background job that will be re-started as long as the variable
-  ## `ctx.daemon` is set `true` which corresponds to `ctx.hibernating` set
-  ## to false.
-  ##
-  ## On a fresh start, the flag `ctx.daemon` will not be set `true` before the
-  ## first usable request from the CL (via RPC) stumbles in.
+  ## `ctx.daemon` is set `true`. This variable is set in `setup()` and
+  ## reset in `SnapStop` state when the snap download has finished.
   ##
   ## The template returns a suggested idle time for waiting after this task.
   ##
@@ -114,9 +111,12 @@ template runDaemon*(ctx: SnapCtxRef; info: static[string]): Duration =
       discard                                       # currently placeholder only
 
     of SnapResume:
-      ctx.downloadResume(info).isOkOr:
+      let haveSession = ctx.downloadResume(info).valueOr:
         ctx.pool.resetReq = true                    # not much else possible
-        break body
+        break body                                  # reset message, clear
+      if not haveSession:
+        break body                                  # resume message, clear
+
       discard ctx.downloadInit(info)                # init download if possible
 
     of SnapClear:
@@ -151,12 +151,15 @@ template runDaemon*(ctx: SnapCtxRef; info: static[string]): Duration =
     of SnapDownloadCommit:
       discard ctx.headerDownloadTrigger(info)       # see `SnapDownload`
 
-      ctx.downloadCommit(info).isOkOr:              # write back ranges to DB
-        # FIXME: any useful error handling here?
-        error info & ": Error storing progress", `error`=error
+      ctx.downloadCommit(info).isErrOr:             # write back ranges to DB
+        break body                                  # ok, forward to next state
+
+      ctx.downloadRollback(info).isOkOr:            # recover this state
+        ctx.pool.resetReq = true                    # restart from scratch
 
     of SnapBalsFetch:
       discard ctx.headerDownloadTrigger(info)       # see `SnapDownload`
+      ctx.pool.sharedDownload.accUnproc.clear()     # in case of `SnapResume`
       bodyRc = daemonWaitBalsFetchInterval          # parallel peer action
 
     of SnapBalsFetchFinish:                         # wait for sync
@@ -263,7 +266,7 @@ template runPeer*(
         bodyRc = peerWaitBalsSnap1Interval
         break body
       buddy.downloadBals(info).isOkOr:
-        if error == ELockError:
+        if error == EPeerLock:
           bodyRc = peerWaitBalsLockedInterval
           break body
 

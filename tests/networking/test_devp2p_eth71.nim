@@ -533,6 +533,19 @@ procSuite "devp2p eth/71 Tests":
     await env2.close()
     await env1.close()
 
+  asyncTest "getBlockBodies and eth/69 getReceipts stop at the first unknown block":
+    let
+      env = newTestEnv()
+      wire = EthWireRef(chain: env.chain)
+      known = env.chain.latestHash
+      req = @[known, makeHash(1), known]
+
+    check:
+      wire.getBlockBodies(req).len == 1
+      wire.getStoredReceipts(req).len == 1
+
+    await env.close()
+
   asyncTest "getPooledTransactions":
     var
       env1 = newTestEnv()
@@ -581,6 +594,52 @@ procSuite "devp2p eth/71 Tests":
       req = BlockAccessListsRequest(blockHashes: @[default(Hash32)])
       respOpt = await eth.getBlockAccessLists(peer, req, timeout = chronos.seconds(3))
     check respOpt.isSome()
+
+    await env2.close()
+    await env1.close()
+
+  asyncTest "other tasks run between the handling of a peer's received messages":
+    var
+      env1 = newTestEnv()
+      env2 = newTestEnv()
+
+    env2.node.startListening()
+
+    let connRes = await env1.node.rlpxConnect(newNode(env2.node.toENode()))
+    check connRes.isOk()
+
+    let peer = connRes.get()
+    var peer2: Peer
+    # env2 registers the incoming peer a bit later.
+    for _ in 0 ..< 300:
+      for p in env2.node.peers():
+        peer2 = p
+      if not peer2.isNil:
+        break
+      await sleepAsync(chronos.milliseconds(10))
+    check not peer2.isNil
+
+    # The block number env2 keeps from the messages, sampled once per event
+    # loop step.
+    const n = 20'u64
+    var latest: seq[uint64]
+    proc observe() {.async.} =
+      while peer2.state(eth71).latest < n:
+        latest.add peer2.state(eth71).latest
+        await sleepAsync(ZeroDuration)
+      latest.add n
+    let observer = observe()
+
+    # Each send writes immediately, so all 20 are in env2's socket before
+    # env2 reads any of them.
+    for i in 1'u64 .. n:
+      await peer.blockRangeUpdate(BlockRangeUpdatePacket(latest: i))
+    check await observer.withTimeout(chronos.seconds(5))
+
+    var maxStep = 0'u64
+    for i in 1 ..< latest.len:
+      maxStep = max(maxStep, latest[i] - latest[i - 1])
+    check maxStep == 1
 
     await env2.close()
     await env1.close()

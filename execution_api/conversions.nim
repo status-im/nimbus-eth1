@@ -26,13 +26,12 @@ ForkchoiceUpdatedResponse.useDefaultSerializationIn EthJson
 
 proc writeValue*(w: var JsonWriter[EthJson], v: PayloadStatus)
       {.gcsafe, raises: [IOError].} =
-  # `witness` (engine_newPayloadWithWitness*) and `inclusionListSatisfied`
-  # are extensions to PayloadStatusV1. They must be omitted, not written as
-  # `null`, when unset.
+  # `witness` (engine_newPayloadWithWitness*) is an extensions to
+  # PayloadStatusV1. It must be omitted, not written as `null`, when unset.
   mixin writeValue
   w.beginObject()
   for k, val in fieldPairs(v):
-    when k in ["witness", "inclusionListSatisfied"]:
+    when k in ["witness"]:
       if val.isSome:
         w.writeMember(k, val)
     else:

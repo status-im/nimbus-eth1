@@ -29,6 +29,7 @@ import
   ../../execution_chain/stateless/stateless_execution,
   ../../execution_chain/stateless/stateless_guest,
   ../../execution_chain/stateless/stateless_host,
+  ./eest_block_timing,
   ./eest_helpers,
   ./bal_parser
 
@@ -191,13 +192,19 @@ proc runTest(
     parallelEnabled = false,
     statelessEnabled = false,
     strictWitness = true,
+    timings: BlockTimingsRef = nil,
 ): Future[Result[void, string]] {.async.} =
   let blocks = parseBlocks(unit.blocks, parallelEnabled)
   var latestStateRoot = unit.genesisBlockHeader.stateRoot
 
   for blk in blocks:
     # Stateful test
-    let res = await env.chain.importBlock(blk.blk, blk.bal, finalized = true)
+    let res =
+      if timings.isNil():
+        await env.chain.importBlock(blk.blk, blk.bal, finalized = true)
+      else:
+        timings.timeBlock(blk.blk.header.gasUsed, isOk):
+          await env.chain.importBlock(blk.blk, blk.bal, finalized = false)
     if res.isOk:
       if unit.lastblockhash == blk.blk.header.computeBlockHash:
         latestStateRoot = blk.blk.header.stateRoot
@@ -331,6 +338,10 @@ proc runTest(
   if not env.chain.txFrame(headHash).rootExists(latestStateRoot):
     return err("Latest stateRoot does not exist in the database")
 
+  if unit.postStateHash.isSome and
+      not env.chain.txFrame(headHash).rootExists(unit.postStateHash.get):
+    return err("Latest stateRoot does not match postStateHash " & $unit.postStateHash.get)
+
   ok()
 
 proc processFile*(
@@ -338,6 +349,7 @@ proc processFile*(
     statelessEnabled = false,
     parallelEnabled = false,
     skipFiles: seq[string] = @[],
+    timings: BlockTimingsRef = nil,
 ) =
   let fixture = parseFixture(filePath, BlockchainFixture)
   let fileName = filePath.splitPath().tail
@@ -360,9 +372,12 @@ proc processFile*(
           testUnit,
           parallelEnabled,
           statelessEnabled,
-          strictWitness = fileName notin mutatedWitnessFiles
+          strictWitness = fileName notin mutatedWitnessFiles,
+          timings = timings,
         )
         check testResult == Result[void, string].ok()
+        if not timings.isNil():
+          timings.endTest(testName, testResult.isOk)
 
         env.close()
 

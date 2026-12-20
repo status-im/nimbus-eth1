@@ -71,6 +71,20 @@ template to*[T: ItemKey](w: seq[Hash32], _: type seq[T]): seq[T] =
   ## Dito
   w.mapIt(it.to(T))
 
+func padded(pfx: NibblesBuf, pad: byte): ItemKey =
+  ## Extend `pfx` to 64 nibbles using the nibble `pad`. Only the `pfx.len`
+  ## valid nibbles of `pfx` are read. Note that `pfx & ffff` cannot be used
+  ## here, it fails with an `IndexDefect` if `pfx.len` is a non-zero
+  ## multiple of 16 (the result would exceed 64 nibbles.)
+  var w: array[32,byte]
+  for n in 0 ..< 64:
+    let nibble = if n < pfx.len: pfx[n] else: pad
+    if (n and 1) == 0:
+      w[n shr 1] = nibble shl 4
+    else:
+      w[n shr 1] = w[n shr 1] or nibble
+  w.to(ItemKey)
+
 proc fromNibbles*[T: ItemKey](_: type T, pfx: NibblesBuf, pad: PadMode): T =
   ## The function extend nibbles argument `pfx` to an `ItemKey`. It returns
   ## the eqivalent of `pfx & padding` where padding is an all zero nibbles
@@ -79,25 +93,13 @@ proc fromNibbles*[T: ItemKey](_: type T, pfx: NibblesBuf, pad: PadMode): T =
   ##
   case pad:
   of padMin:
-    pfx.getBytes.to(ItemKey)
+    pfx.padded(0x0)
   of padMax:
-    const ffff = NibblesBuf.fromBytes 255u8.repeat(32)
-    # Nibbles buf is 32 bytes, excess values will be ignored
-    (pfx & ffff).getBytes.to(ItemKey)
+    pfx.padded(0xf)
 
 proc fromNibbles*[T: ItemKeyRange](_: type T, pfx: NibblesBuf): T =
-  if pfx.len < 64:
-    const
-      # Nibbles buf is 32 bytes. Any excess values will be ignored when
-      # applying `ffff`
-      ffff = NibblesBuf.fromBytes 255u8.repeat(32)
-    let
-      minPt = pfx.getBytes.to(ItemKey)
-      maxPt = (pfx & ffff).getBytes.to(ItemKey)
-    return ItemKeyRange.new(minPt, maxPt)
-
-  let pt = pfx.getBytes.to(ItemKey)
-  ItemKeyRange.new(pt, pt)
+  ## The interval of all keys starting with `pfx`.
+  ItemKeyRange.new(pfx.padded(0x0), pfx.padded(0xf))
 
 # ------------------------------------------------------------------------------
 # Public `ItemKey` base arithmetic

@@ -103,10 +103,9 @@ type
     stateRoot*: StateRoot            ## Accounts fetch (per state root)
     balHash*: Hash32                 ## Last failed BAL
 
-  AccountBatch* = object
+  SharedDownload* = object
     ## Unresolved accounts register, download batch.
     accUnproc*: UnprocItemKeys       ## Account download sync
-    accRefresh*: HashSet[Address]    ## Refresh addresses (after BAL forward)
 
   SnapPeerData* = object
     ## Local descriptor data extension
@@ -127,7 +126,7 @@ type
     contPrevSession*: bool           ## Request resuming previous session
     beaconSync*: BeaconSyncRef       ## Beacon syncer to resume after snap sync
     beaconTarget*: bool              ## Inital beacon target if `true`
-    accBatch*: AccountBatch          ## Download & update processing data
+    sharedDownload*: SharedDownload  ## Download & update processing data
     baseDir*: string                 ## Path for assembly database
     cacheDB*: CacheDbRef             ## Downloas and assembly cache database
     headerSync*: HeaderSyncState     ## keep track of header sync state
@@ -162,14 +161,6 @@ func chain*(ctx: SnapCtxRef): ForkedChainRef =
 func hdrCache*(ctx: SnapCtxRef): HeaderChainRef =
   ## Getter
   ctx.pool.beaconSync.ctx.pool.hdrCache
-
-template accUnproc*(ctx: SnapCtxRef): untyped =
-  ## Getter
-  ctx.pool.accBatch.accUnproc
-
-template accRefresh*(ctx: SnapCtxRef): untyped =
-  ## Getter
-  ctx.pool.accBatch.accRefresh
 
 func beaconInitTarget*(ctx: SnapCtxRef): bool =
   ## Getter

@@ -12,9 +12,11 @@
 
 import
   std/[tables, times],
-  pkg/[chronos, chronos/ratelimit, eth/common],
+  pkg/[chronos, chronos/ratelimit, eth/common, minilru],
   ../../../core/[chain, tx_pool, pooled_txs],
   ../../../networking/p2p_types
+
+export minilru, ratelimit
 
 type
   # https://github.com/ethereum/devp2p/blob/b0c213de97978053a0f62c3ea4d23c0a3d8784bc/caps/eth.md#status-0x00
@@ -116,30 +118,56 @@ type
     accessLists*: seq[RawBlockAccessList]
 
   SeenObject* = ref object
-    lastSeen*: Time
+    firstSeen*: Time
+      ## Not refreshed when seen again, so an entry expires at a fixed time.
     peers*: seq[NodeId]
-      ## Announcers of this hash. Bounded by `--max-peers` and holding one or
-      ## two entries in the common case, so a linear scan beats hashing. It is
-      ## deliberately not a `HashSet`: there is one of these per tracked hash,
-      ## and an `initHashSet[NodeId]()` allocates 128 slots of 40 bytes to hold
-      ## a single 32-byte id - 5KiB per announced transaction.
+      ## Announcers of this hash, at most `MAX_SEEN_PEERS`, so a linear scan
+      ## beats hashing. It is deliberately not a `HashSet`: there is one of
+      ## these per tracked hash, and an `initHashSet[NodeId]()` allocates 128
+      ## slots of 40 bytes to hold a single 32-byte id - 5KiB per announced
+      ## transaction.
 
-  ActionHandler* = proc(): Future[void] {.async: (raises: [CancelledError]).}
+  PeerFetchRef* = ref object
+    ## Pooled transactions fetch of one peer, one request at a time.
+    pending*: NewPooledTransactionHashesPacket
+      ## Announced hashes not requested yet
+    loop*: Future[void].Raising([CancelledError])
+
+  PeerGossipQuota* = object
+    ## Rate limits of the tx gossip a peer sends.
+    txs*: TokenBucket
+      ## Transactions pushed in Transactions messages
+    hashes*: TokenBucket
+      ## Hashes announced in NewPooledTransactionHashes messages
+    importTime*: TokenBucket
+      ## Microseconds of addTx for the transactions it pushed or served
 
   EthWireRef* = ref object of RootRef
     chain* : ForkedChainRef
     txPool*: TxPoolRef
     node*  : EthereumNode
     quota* : TokenBucket
-    seenTransactions*: Table[Hash32, SeenObject]
+    seenTransactions*: LruCache[Hash32, SeenObject]
+      ## Entries are only read with `peek`, so the first one to be evicted is
+      ## the oldest.
     tickerHeartbeat*: Future[void].Raising([CancelledError])
-    actionHeartbeat*: seq[Future[void].Raising([CancelledError])]
-    actionQueue*: AsyncQueue[ActionHandler]
     gossipEnabled*: bool
     cleanupTimer*: Future[void].Raising([CancelledError])
     brUpdateTimer*: Future[void].Raising([CancelledError])
     pendingTxGossip*: AsyncQueue[Hash32]
     txGossipHeartbeat*: Future[void].Raising([CancelledError])
+    pendingAnnounced*: Table[NodeId, int]
+      ## Announced hashes per peer waiting for or in a pooled transactions fetch
+    peerFetches*: Table[NodeId, PeerFetchRef]
+      ## Running pooled transactions fetches per peer
+    newPeerAnnounces*: Table[NodeId, Future[void].Raising([CancelledError])]
+      ## Running announcements of our pooled transactions to new peers
+    rejectedTxs*: LruCache[Hash32, Moment]
+      ## Recently rejected received transactions and when
+    peerQuotas*: LruCache[NodeId, PeerGossipQuota]
+      ## Rate limits of the transactions and announced hashes peers send
+    importBudget*: TokenBucket
+      ## Microseconds of addTx for transactions received from peers
 
 proc append*(w: var RlpWriter, x: RawBlockAccessList) =
   w.appendRawBytes(distinctBase(x))

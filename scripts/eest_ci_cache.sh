@@ -50,11 +50,10 @@ EEST_ZKEVM_BENCHMARK_ARCHIVE="fixtures_zkevm-benchmark_0030M.tar.gz"
 EEST_ZKEVM_BENCHMARK_URL="https://github.com/ethereum/execution-specs/releases/download/${EEST_ZKEVM_BENCHMARK_NAME}%40${EEST_ZKEVM_BENCHMARK_VERSION}/${EEST_ZKEVM_BENCHMARK_ARCHIVE}"
 
 # --- Amsterdam Benchmark Release ---
-# One tarball per gas value, selecting 200M version.
-EEST_BENCHMARK_AMSTERDAM_NAME="tests-zkevm-benchmark"
-EEST_BENCHMARK_AMSTERDAM_VERSION="v21.0.5"
+EEST_BENCHMARK_AMSTERDAM_NAME="tests-benchmark"
+EEST_BENCHMARK_AMSTERDAM_VERSION="v0.0.11"
 EEST_BENCHMARK_AMSTERDAM_DIR="${FIXTURES_DIR}/eest_benchmark_amsterdam"
-EEST_BENCHMARK_AMSTERDAM_ARCHIVE="fixtures_zkevm-benchmark_0200M.tar.gz"
+EEST_BENCHMARK_AMSTERDAM_ARCHIVE="fixtures_benchmark.tar.gz"
 EEST_BENCHMARK_AMSTERDAM_URL="https://github.com/ethereum/execution-specs/releases/download/${EEST_BENCHMARK_AMSTERDAM_NAME}%40${EEST_BENCHMARK_AMSTERDAM_VERSION}/${EEST_BENCHMARK_AMSTERDAM_ARCHIVE}"
 
 download_and_extract() {

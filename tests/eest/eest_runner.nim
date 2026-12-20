@@ -11,6 +11,7 @@
 
 import
   unittest2,
+  ./eest_block_timing,
   ./path_handler
 
 const eestTestFilter* {.strdefine.} = ""
@@ -57,12 +58,29 @@ template runEESTSuite*(
     eestType: string,
     testFilter = eestTestFilter,
     statelessEnabled = false,
-    parallelEnabled = false
+    parallelEnabled = false,
+    slowMGasThreshold = 0.0
 ) =
+  when slowMGasThreshold > 0:
+    let timings = BlockTimingsRef()
+    addOutputFormatter(
+      SlowTestsFormatter(timings: timings, threshold: slowMGasThreshold)
+    )
   for eest in eestReleases:
     suite eest & ": " & suiteName:
       for filePath in walkDirRec(baseFolder / eest / eestType):
         when testFilter.len > 0:
           if not globMatch(filePath, testFilter):
             continue
-        processFile(handleLongPath(filePath), statelessEnabled, parallelEnabled, @skipFiles)
+        when slowMGasThreshold > 0:
+          processFile(
+            handleLongPath(filePath),
+            statelessEnabled,
+            parallelEnabled,
+            @skipFiles,
+            timings,
+          )
+        else:
+          processFile(
+            handleLongPath(filePath), statelessEnabled, parallelEnabled, @skipFiles
+          )

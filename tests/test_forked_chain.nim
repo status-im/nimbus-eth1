@@ -1971,6 +1971,25 @@ suite "ForkedChainRef tests":
     checkImportBlock(chain, blk9)
     check chain.stateRootOf(blk9) == blk9.header.stateRoot
 
+  test "fcuFinalized test":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
+
+    # fcuFinalized still at genesis(base)
+    check com.genesisHash == chain.finalizedHeader().computeRlpHash
+    check com.genesisHash == chain.fcuFinalized.hash
+
+    chain.latestFinalized = FcuHashAndNumber(hash: blk8.blockHash, number: blk8.header.number)
+    for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8]:
+      checkImportBlock(chain, blk)
+    check chain.heads.len == 1
+
+    # finalized moved to block 5, 3 blocks behind head(baseDistance)
+    check blk5.blockHash == chain.finalizedHeader().computeRlpHash
+    check blk5.header.number == chain.finalizedHeader().number
+    check blk5.header.number == chain.fcuFinalized.number
+
 procSuite "ForkedChain mainnet replay":
   # A short mainnet replay test to check that the first few hundred blocks can
   # be imported using a typical importBlock / fcu sequence - this does not

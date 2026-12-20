@@ -43,4 +43,5 @@ type
     cFlatSlot                                       # flat storage slots table
     cFlatCode                                       # contract codes table
 
+    gNotused = 255                                  # last entry kept free
 # End

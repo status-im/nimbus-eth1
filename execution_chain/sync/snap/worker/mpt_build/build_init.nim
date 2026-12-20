@@ -11,7 +11,7 @@
 
 import
   std/[sequtils, strutils, tables, typetraits],
-  pkg/[eth/trie/nibbles, stew/byteutils],
+  pkg/[eth/trie/nibbles, stew/byteutils, stew/interval_set],
   ./build_desc
 
 # ------------------------------------------------------------------------------
@@ -160,6 +160,19 @@ template updateProofTrie(
     BranchNodeRef(root).updateProofTrieBranch(EmptyPath, leafs)
   # Otherwise there is nothing to do
 
+proc collectStops(node: BranchNodeRef; stops: var seq[StopNodeRef]) =
+  ## Recursively collect the `Stop` nodes linked into the partial proof MPT
+  for n in 0 .. 15:
+    let down = node.brLinks[n]
+    if not down.isNil:
+      case down.kind:
+      of Stop:
+        stops.add StopNodeRef(down)
+      of Branch:
+        BranchNodeRef(down).collectStops stops
+      of Leaf:
+        discard
+
 {.pop.}
 
 # ------------------------------------------------------------------------------
@@ -221,13 +234,11 @@ proc init*[T: NodeTrieRef](
   tmpNodes.del db.root.selfKey
 
   # Build partial tree
-  let stopPairs = tmpLinks.pairs.toSeq              # table is to be modified
-  for (stopKey,stopNode) in stopPairs:
+  for (stopKey,stopNode) in tmpLinks.pairs:
     # Try to resolve the stop node on a `node` table entry
     tmpNodes.withValue(stopKey, node):
       let parent = stopNode.parent
       BranchNodeRef(parent).brLinks[stopNode.inx] = node[]
-      tmpLinks.del stopKey                          # remove from sub-MPT list
 
   # Label path prefixes and join Extensions
   db.root.updateProofTrie db.leafs
@@ -235,12 +246,23 @@ proc init*[T: NodeTrieRef](
   # Assemble right limit
   let limit = maxPath.to(ItemKey)
 
-  # Select sub-roots, links within min/max bounds
+  # Select sub-roots, links within min/max bounds. Only the stop nodes linked
+  # into the tree count. Links of proof nodes that are not part of the tree
+  # are ignored.
+  var stops: seq[StopNodeRef]
+  if db.root.kind == Branch:
+    BranchNodeRef(db.root).collectStops stops
+
   db.atRightEnd = true                              # to be falsified
-  for (key,stopNode) in tmpLinks.pairs:
-    let path = ItemKey.fromNibbles(stopNode.path, padMin)
-    if start <= path and path <= limit:
-      db.stops[key] = stopNode
+  for stopNode in stops:
+    let
+      key = stopNode.selfKey
+      rng = ItemKeyRange.fromNibbles stopNode.path
+    if start <= rng.minPt and rng.minPt <= limit:
+      if db.stops.hasKeyOrPut(key, stopNode):
+        return T(nil)                               # sub-MPT linked twice
+    elif rng.minPt < start and start <= rng.maxPt:
+      return T(nil)                                 # `start` is not proven
     else:
       # Remove stop node from parent
       BranchNodeRef(stopNode.parent).brLinks[stopNode.inx] = nil
@@ -249,7 +271,7 @@ proc init*[T: NodeTrieRef](
       # Assuming that `limit` is the right most trie path of the nodes to
       # be merged, there can be no more node paths to the right of the
       # of the `limit` if all proof paths are bounded by `limit`.
-      if limit < path:
+      if limit < rng.minPt:
         db.atRightEnd = false
 
   db

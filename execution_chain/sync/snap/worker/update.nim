@@ -32,8 +32,8 @@ declareGauge nec_snap_download_window, "" &
 proc allDownloaded(ctx: SnapCtxRef; info: static[string]): Opt[void] =
   let adb = ctx.pool.cacheDB
 
-  if ctx.accUnproc.synced():                        # accounting cache active?
-    if 0 < ctx.accUnproc.chunks():                  # are there data?
+  if ctx.pool.sharedDownload.accUnproc.synced():    # accounting cache active?
+    if 0 < ctx.pool.sharedDownload.accUnproc.chunks(): # are there data?
       return err()                                  # .. yes
   elif not ?adb.hasAccMissingIntv(info):            # currently not downloading
     return err()                                    # record not allocated, yet
@@ -47,6 +47,9 @@ proc allDownloaded(ctx: SnapCtxRef; info: static[string]): Opt[void] =
      not ?adb.hasCodeLock(info):
     return ok()
   err()
+
+proc accStateCycle(ctx: SnapCtxRef; info: static[string]): Opt[uint] =
+  ok (?ctx.pool.cacheDB.getAccMissingIntv(info)).cycle
 
 proc finHeadNum(ctx: SnapCtxRef; info: static[string]): BlockNumber =
   ctx.pool.cacheDB.lastHeaderNumber(info).valueOr: 0
@@ -81,7 +84,7 @@ proc resumeNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   if ctx.pool.resetReq:
     info info & ": Previous session is unusable"
     return SnapClear
-  if ctx.accUnproc.synced():
+  if ctx.pool.sharedDownload.accUnproc.synced():
     info info & ": Resuming previous session"
     ctx.allDownloaded(info).isErrOr:
       return SnapStop
@@ -100,7 +103,7 @@ proc clearNext(ctx: SnapCtxRef; info: static[string]): SnapState =
 
 proc readyNext(ctx: SnapCtxRef; info: static[string]): SnapState =
   ## State transition handler
-  if ctx.accUnproc.synced():
+  if ctx.pool.sharedDownload.accUnproc.synced():
     return SnapDownload
   SnapReady
 
@@ -205,6 +208,18 @@ proc downloadFinishNext(ctx: SnapCtxRef, info: static[string]): SnapState =
 
 proc downloadCommitNext(ctx: SnapCtxRef, info: static[string]): SnapState =
   ## State transition handler
+  if ctx.pool.resetReq:                             # Oops, something failed
+    return SnapClear
+
+  let cycle = ctx.accStateCycle(info).valueOr:
+    ctx.pool.resetReq = true
+    return SnapClear
+
+  # Even cycle means that the `commit` failed and a `rollback` has
+  # taken place.
+  if (cycle and 1) == 0:
+    return SnapDownload
+
   # Make sure that a BAL is available for the current pivot.
   if ctx.pool.forwardNum == 0:
     return SnapBalsFetch
@@ -230,31 +245,31 @@ proc updateSnapState*(ctx: SnapCtxRef; info: static[string]): SnapState =
   #
   # State machine
   # ::
-  #                              idle ------------.
-  #                                |              |
-  #                                v              |
-  #               ,------------ resume -----------+
-  #               |                |              |
-  #               |                v              |
-  #               |    .--+--> balsFetch ---------+
-  #               |    |  |        |              |
-  #               |    |  |        v              v
-  #               |    |  |  balsFetchFinish    clear
-  #               |    |  |        |              |
-  #               |    |  |        v              v
-  #               |    |  `-- stateForward      ready
-  #               |    |           |              |
-  #               |    |           v              |
-  #               |    |        download <--------'
-  #               |    |           |
-  #               |    |           v
-  #               |    |     downloadFinish
-  #               |    |           |
-  #               |    |           v
-  #               |    `---- downloadCommit
-  #               |                |
-  #               |                v
-  #               `------------> stop
+  #                                idle ---------------.
+  #                                  |                 |
+  #                                  v                 v
+  #               ,-------------- resume --------------.
+  #               |                  |                 |
+  #               |                  v                 v
+  #               |    .--> .--> balsFetch --------> clear
+  #               |    |    |        |                 |
+  #               |    |    |        v                 v
+  #               |    |    |  balsFetchFinish       ready
+  #               |    |    |        |                 |
+  #               |    |    |        v                 |
+  #               |    |    `-- stateForward           |
+  #               |    |             |                 |
+  #               |    |             v                 |
+  #               |    |          download <-----. <---'
+  #               |    |             |           |
+  #               |    |             v           |
+  #               |    |       downloadFinish    |
+  #               |    |             |           |
+  #               |    |             v           |
+  #               |    `------ downloadCommit ---'
+  #               |                  |
+  #               |                  v
+  #               `--------------> stop
   #
   let newState =
     case ctx.pool.syncState:
