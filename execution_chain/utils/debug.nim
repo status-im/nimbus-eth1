@@ -119,17 +119,6 @@ proc `$`(acl: transactions.AccessList): string =
       if i < ap.storageKeys.len - 1:
         result.add "\n"
 
-proc debug(n: openArray[FrameSignature]): string =
-  if n.len == 0:
-    return "-"
-
-  result.add "\n"
-  for x in n:
-    result.add "   - scheme: " & $x.scheme & "\n"
-    result.add "     signer: " & $x.signer & "\n"
-    result.add "     msg   : " & x.msg.toHex & "\n"
-    result.add "     sig   : " & x.signature.toHex & "\n"
-
 proc debug(n: openArray[TransactionFrame]): string =
   if n.len == 0:
     return "-"
@@ -163,7 +152,6 @@ proc debug*(tx: Transaction): string =
   result.add "R             : " & $tx.R              & "\n"
   result.add "S             : " & $tx.S              & "\n"
   result.add "sender        : " & $tx.sender         & "\n"
-  result.add "signatures    : " & debug(tx.signatures) & "\n"
   result.add "frames        : " & debug(tx.frames)     & "\n"
   result.add "hash          : " & $computeTxHash(tx)& "\n"
 
