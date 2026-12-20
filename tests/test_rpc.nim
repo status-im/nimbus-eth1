@@ -686,7 +686,7 @@ proc rpcMain*() =
       check txHash == keccak256(signedTxBytes)
 
       let
-        blobTx = env.makeBlobTx(6)
+        blobTx = env.makeBlobTx(3) # the head nonce: blob txs may not leave a gap
         blobTxBytes = rlp.encode(blobTx)
         blobTxHash = await client.eth_sendRawTransaction(blobTxBytes)
         expected = computeRlpHash(blobTx.tx) # use inner tx hash
@@ -1076,7 +1076,7 @@ proc rpcMain*() =
       check res.gasPrice == 30_000_000_000.u256
 
       # Pending typed tx: gasPrice is the max fee, yParity is set.
-      let pendingTx = env.makeBlobTx(6)
+      let pendingTx = env.makeBlobTx(3)
       discard env.txPool.addTx(pendingTx) # no-op when an earlier test added it
       let pending = await client.eth_getTransactionByHash(computeRlpHash(pendingTx.tx))
       check pending.isNil.not
@@ -1140,6 +1140,15 @@ proc rpcMain*() =
       expect RpcResponseError:
         discard await client.call("debug_getRawBlockAccessList",
           %[%"0xabcdabcd"], EthJson)
+
+    test "eth_getBlockAccessList - Block before Amsterdam":
+      try:
+        discard await client.call("eth_getBlockAccessList", %[%"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == -32001
+          exc.msg == "Resource not found"
 
     test "eth_getBlockReceipts with EIP-1898 object param":
       # blockHash object form (what go-ethereum's ethclient sends)
@@ -1617,6 +1626,25 @@ proc rpcMain*() =
 
       let bal = ethBlockAccessList(raw)
       check rlp.encode(bal[]) == raw
+
+    test "eth_getBlockAccessList":
+      let r = await client.call("eth_getBlockAccessList", %[%"latest"], EthJson)
+      check r.string != "null"
+      let bal = EthJson.decode(r.string, BlockAccessList)
+      check bal.len > 0
+
+    test "eth_getBlockAccessList - Pending block":
+      let r = await client.call("eth_getBlockAccessList", %[%"pending"], EthJson)
+      check r.string == "null"
+
+    test "eth_getBlockAccessList - Unknown block":
+      let r = await client.call("eth_getBlockAccessList",
+        %[%"0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"],
+        EthJson)
+      check r.string == "null"
+
+      let r2 = await client.call("eth_getBlockAccessList", %[%"0xabcdabcd"], EthJson)
+      check r2.string == "null"
 
     test "eth_config":
       let res = await client.eth_config()

@@ -41,6 +41,8 @@ TestBlockSummary.useDefaultSerializationIn EthJson
 
 ExecutionWitnessWithKeys.useDefaultSerializationIn EthJson
 
+EthJson.automaticSerialization(int, true)
+
 #type
 #   TraceOptions = object
 #     disableStorage: Opt[bool]

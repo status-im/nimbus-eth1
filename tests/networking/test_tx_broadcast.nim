@@ -26,6 +26,7 @@ import
   ../../execution_chain/core/tx_pool,
   ../../execution_chain/core/pooled_txs,
   ../../execution_chain/sync/wire_protocol,
+  ../../execution_chain/sync/wire_protocol/eth/eth_handler,
   ../../execution_chain/conf,
   ../transaction/tx_sender,
   ./stubloglevel
@@ -847,6 +848,48 @@ suite "Tx propagation":
 
     waitFor runTest()
 
+  test "a blob tx fetched before the tx filling its nonce gap is fetched again":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var env1 = newBroadcastTestEnv(genesisPath)
+      var env2 = newBroadcastTestEnv(genesisPath)
+
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        ptx0 = env2.makeSignedBlobTx(0)
+        ptx1 = env2.makeSignedBlobTx(1)
+        hash1 = ptx1.tx.computeRlpHash
+      check:
+        env2.txPool.addTx(ptx0).isOk
+        env2.txPool.addTx(ptx1).isOk
+
+      template announce(ptx: PooledTransaction) =
+        await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+          txTypes: @[ptx.tx.txType.byte],
+          txSizes: @[uint64(getEncodedLength(ptx))],
+          txHashes: @[ptx.tx.computeRlpHash]), peer)
+
+      # Fetched first, and rejected for the nonce gap
+      announce(ptx1)
+      var tries = 0
+      while env1.wire.seenTransactions.peek(hash1).isSome and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check hash1 notin env1.txPool
+
+      announce(ptx0)
+      check await env1.waitForPooled(ptx0.tx.computeRlpHash)
+      announce(ptx1)
+      check await env1.waitForPooled(hash1)
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
   test "pool is announced to newly connected peer":
     proc runTest() {.async.} =
       let genesisPath = writeRecentGenesis()
@@ -957,6 +1000,33 @@ suite "Tx propagation":
 
     waitFor runTest()
 
+  test "pooled transactions are looked up for a limited number of hashes":
+    proc runTest() {.async.} =
+      let env = newBroadcastTestEnv()
+      await env.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        ptx = env.makeSignedTx(0)
+        known = ptx.tx.computeRlpHash
+      check env.txPool.addTx(ptx).isOk
+
+      var unknown: seq[Hash32]
+      for i in 1 .. MAX_TXS_SERVE:
+        var a: array[32, byte]
+        a[0] = byte(i and 0xff)
+        a[1] = byte(i shr 8)
+        unknown.add a.to(Hash32)
+
+      # The known hash is served while it is within the lookup limit.
+      check:
+        env.wire.getPooledTransactions(
+          unknown[0 ..< MAX_TXS_SERVE - 1] & known).len == 1
+        env.wire.getPooledTransactions(unknown & known).len == 0
+
+      await env.close()
+
+    waitFor runTest()
+
 proc announcementOf(h: Hash32): NewPooledTransactionHashesPacket =
   NewPooledTransactionHashesPacket(
     txTypes: @[2'u8], txSizes: @[100'u64], txHashes: @[h])
@@ -1063,35 +1133,6 @@ suite "Tx gossip rate limits":
       hashes.replenish(10)
       await throttled
       check fromA.txHashes[0] in env.wire.seenTransactions
-
-      await env.close()
-
-    waitFor runTest()
-
-  test "a peer is rate limited also while the node is syncing":
-    proc runTest() {.async.} =
-      # The genesis timestamp is old, so the node counts as syncing.
-      let
-        env = newBroadcastTestEnv(baseGenesisFile)
-        peer = env.wire.fakePeer(1)
-        txs = TokenBucket.new(10, ZeroDuration)     # refilled by the test only
-        hashes = TokenBucket.new(10, ZeroDuration)
-      check env.wire.syncerRunning()
-      env.wire.peerQuotas.put(peer.id, PeerGossipQuota(
-        txs: txs, hashes: hashes,
-        importTime: TokenBucket.new(1_000_000, ZeroDuration)))
-
-      let
-        pushed = env.wire.handleTransactionsBroadcast(unsignedTxs(0, 20), peer)
-        announced = env.wire.handleTxHashesBroadcast(announcement(0, 20), peer)
-      check:
-        not pushed.finished()
-        not announced.finished()
-
-      txs.replenish(10)
-      hashes.replenish(10)
-      await pushed
-      await announced
 
       await env.close()
 
@@ -1425,6 +1466,39 @@ suite "Tx gossip message limits":
       await Responder(peer: peer, reqId: 1).pooledTransactions(
         newSeq[PooledTransaction](MAX_POOLED_TXS_REQUEST + 1))
       check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "tx gossip is not decoded while the node is syncing":
+    proc runTest() {.async.} =
+      # The genesis timestamp is old, so the nodes count as syncing.
+      var
+        env1 = newBroadcastTestEnv(baseGenesisFile)
+        env2 = newBroadcastTestEnv(baseGenesisFile)
+      let peer = await connectPair(env1, env2)
+      check:
+        not peer.isNil
+        env2.wire.syncerRunning()
+
+      # The item counts pass the checks before decoding, the items do not
+      # decode: env2 would disconnect if it decoded them.
+      block:
+        await eth71.rlpxSendMessage(peer, TransactionMsg, @[1'u64, 2'u64])
+      block:
+        await eth71.rlpxSendMessage(peer, NewPooledTransactionHashesMsg,
+          @[2'u8], @[100'u64], @[@[1'u8, 2, 3]])
+
+      # env2 handles the messages of a peer in order, so it handled both by
+      # the time it answers this request.
+      let respOpt = await peer.getBlockHeaders(BlockHeadersRequest(
+        startBlock: BlockHashOrNumber(isHash: false, number: 0),
+        maxResults: 1), timeout = chronos.seconds(3))
+      check:
+        respOpt.isSome()
+        peer.connectionState == Connected
 
       await env2.close()
       await env1.close()

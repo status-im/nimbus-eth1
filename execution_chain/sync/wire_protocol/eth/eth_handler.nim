@@ -24,7 +24,7 @@ const
   MAX_HEADERS_SERVE   = 1024
   MAX_BODIES_SERVE    = 256
   # https://github.com/ethereum/devp2p/blob/master/caps/eth.md#getpooledtransactions-0x09
-  MAX_TXS_SERVE       = 256
+  MAX_TXS_SERVE*      = 256
   MAX_BALS_SERVE      = 256
 
 # ------------------------------------------------------------------------------
@@ -79,7 +79,8 @@ proc getStoredReceipts*(ctx: EthWireRef,
 
   for blockHash in hashes:
     var receiptList = ctx.chain.receiptsByBlockHash(blockHash).valueOr:
-      continue
+      # Served by position: a skipped block would shift the following ones
+      break
 
     totalBytes += getEncodedLength(receiptList)
     list.add(move(receiptList))
@@ -151,7 +152,11 @@ proc getPooledTransactions*(ctx: EthWireRef,
     list: seq[PooledTransaction]
     totalBytes = 0
 
-  for txHash in hashes:
+  for i, txHash in hashes:
+    # Unknown hashes are skipped, so the served count does not limit them
+    if i >= MAX_TXS_SERVE:
+      break
+
     let item = txPool.getItem(txHash).valueOr:
       trace "handlers.getPooledTxs: tx not found", txHash
       continue
@@ -182,13 +187,14 @@ proc getBlockBodies*(ctx: EthWireRef,
   for blockHash in hashes:
     let blk = ctx.chain.blockByHash(blockHash).valueOr:
       trace "handlers.getBlockBodies: blockBody not found", blockHash
-      continue
+      # Served by position: a skipped block would shift the following ones
+      break
 
     # EIP-4444 limit
     if ctx.chain.isHistoryExpiryActive:
       if blk.header.number > ctx.chain.portal.limit:
         trace "handlers.getBlockBodies: blockBody older than expiry limit", blockHash
-        continue
+        break
 
     totalBytes += getEncodedLength(blk.body)
     list.add blk.body

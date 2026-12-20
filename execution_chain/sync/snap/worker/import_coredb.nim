@@ -62,7 +62,7 @@ template persistRegularly(
 
     let now = Moment.now()
     if ctrl.timer + coreDbImportMsgInterval < now:
-      debug info & ": Importing into core DB",
+      notice info & ": Importing into core DB",
         accounts=ctrl.accPath.to(UInt256).per256.pcStr(2), stats=ctrl.stats
       ctrl.timer = now
 
@@ -277,7 +277,7 @@ proc importFlat(
   if ctrl.stats.nErrors == 0:                       # finish up metrics with 1.0
     metrics.set(nec_snap_dbimport_progress, 1.0)
     ctrl.ctx.dbImportEtaUpdate 1.0
-    debug info & ": Importing into core DB", accounts="100%", stats=ctrl.stats
+    notice info & ": Importing into core DB", accounts="100%", stats=ctrl.stats
 
   ctrl.stats
 

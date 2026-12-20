@@ -1095,7 +1095,7 @@ proc getBadBlocks*(c: ForkedChainRef): seq[(Block, Opt[BlockAccessListRef])] =
   blks
 
 proc headerByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Header, string] =
-  if number > c.latest.number:
+  if number > c.fcuHead.number:
     return err("Requested block number not exists: " & $number)
 
   if number < c.base.number:
@@ -1231,7 +1231,7 @@ proc payloadBodyV2ByHash*(c: ForkedChainRef, blockHash: Hash32): Result[Executio
   move(blk)
 
 proc payloadBodyV1ByNumber*(c: ForkedChainRef, number: BlockNumber): Result[ExecutionPayloadBodyV1, string] =
-  if number > c.latest.number:
+  if number > c.fcuHead.number:
     return err("Requested block number not exists: " & $number)
 
   if number <= c.base.number:
@@ -1247,7 +1247,8 @@ proc payloadBodyV1ByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Exec
 
     return blk
 
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     if number >= it.number:
       let blk = ?it.txFrame.getEthBlock(it.hash)
       return ok(toPayloadBodyV1(blk))
@@ -1275,7 +1276,8 @@ proc payloadBodyV2ByNumber*(c: ForkedChainRef, number: BlockNumber): Result[Exec
 
     return blk
 
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     if number >= it.number:
       let blk = ?it.txFrame.getEthBlock(it.hash)
       return ok(toPayloadBodyV2(blk, ?it.txFrame.getBlockAccessList(it.hash)))
@@ -1347,7 +1349,8 @@ proc payloadBodyV1InMemory*(c: ForkedChainRef,
   var
     blocks = newSeqOfCap[BlockRef](last-first+1)
 
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     if it.number >= first and it.number <= last:
       blocks.add(it)
 
@@ -1363,7 +1366,8 @@ proc payloadBodyV2InMemory*(c: ForkedChainRef,
   var
     blocks = newSeqOfCap[BlockRef](last-first+1)
 
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     if it.number >= first and it.number <= last:
       blocks.add(it)
 

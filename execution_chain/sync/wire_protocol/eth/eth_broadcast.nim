@@ -248,8 +248,9 @@ proc peerQuota(wire: EthWireRef, peerId: NodeId): PeerGossipQuota =
 
 proc rememberRejected(wire: EthWireRef, txHash: Hash32, error: TxError) =
   ## Already known transactions are in the pool, an invalid blob may come
-  ## from a peer sending a wrong sidecar for a valid transaction.
-  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob}:
+  ## from a peer sending a wrong sidecar for a valid transaction, and a blob
+  ## transaction may arrive before the one filling its nonce gap.
+  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob, txErrorNonceGap}:
     wire.rejectedTxs.put(txHash, Moment.now())
 
 proc recentlyRejected(wire: EthWireRef, txHash: Hash32): bool =
@@ -285,13 +286,9 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
   nec_txgossip_txs_per_message.observe(
     packet.transactions.len.int64, labelValues = ["transactions"])
 
-  # Delays this peer's next message when it sends faster than its rate. Also
-  # while syncing: the message was read and decoded either way.
+  # Delays this peer's next message when it sends faster than its rate.
   awaitBucket(wire.peerQuota(peer.id).txs, packet.transactions.len,
     "peer transactions")
-
-  if wire.syncerRunning:
-    return
 
   if packet.transactions.len == 0:
     return
@@ -658,13 +655,9 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
                               peer: Peer) {.async: (raises: [CancelledError]).} =
   nec_txgossip_hashes_per_announcement.observe(packet.txHashes.len.int64)
 
-  # Delays this peer's next message when it sends faster than its rate. Also
-  # while syncing: the message was read and decoded either way.
+  # Delays this peer's next message when it sends faster than its rate.
   awaitBucket(wire.peerQuota(peer.id).hashes, packet.txHashes.len,
     "peer announcements")
-
-  if wire.syncerRunning:
-    return
 
   if packet.txHashes.len == 0:
     return

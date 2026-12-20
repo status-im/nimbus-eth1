@@ -1247,7 +1247,7 @@ proc lookup*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
 
@@ -1374,7 +1374,7 @@ proc contentLookup*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
 
@@ -1515,7 +1515,7 @@ proc traceContentLookup*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
     trace "Got lookup query response"
@@ -1671,7 +1671,7 @@ proc query*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
     trace "Got lookup query response"
