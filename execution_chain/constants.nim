@@ -47,7 +47,7 @@ const
   TX_MAX_GAS_LIMIT* =                       1 shl 24 # 2^24
   TX_MAX_TOTAL_GAS_LIMIT* =                 (1 shl 32) - 1
 
-  EMPTY_SHA3* =                             hash32"c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+  EMPTY_SHA3* =                             EMPTY_KECCAK256_HASH
 
   GAS_MOD_EXP_QUADRATIC_DENOMINATOR* =      20.u256
 

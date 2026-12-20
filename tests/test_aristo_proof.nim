@@ -17,7 +17,8 @@ import
   eth/rlp,
   stew/byteutils,
   eth/common/hashes,
-  eth/trie/[hexary, db, trie_defs],
+  eth/rlp/defs,
+  eth/trie/[hexary, db],
   ../execution_chain/db/aristo/aristo_proof
 
 template getBytes(i: int): seq[byte] =
@@ -212,8 +213,8 @@ suite "Aristo proof verification":
       root = trie.rootHash()
       proof = trie.getBranch(key.data)
     check:
-      root == keccak256(emptyRlp)
-      proof == @[emptyRlp]
+      root == emptyRoot
+      proof == @[@EMPTY_RLP_BLOB]
 
     block:
       let verifyRes = verifyProof(proof, root, key)
