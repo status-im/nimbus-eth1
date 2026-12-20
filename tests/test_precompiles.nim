@@ -75,7 +75,7 @@ proc testFixture(fixtures: JsonNode, testStatusIMPL: var TestStatus) =
     privateKey = PrivateKey.fromHex("7a28b5ba57c53603b0b07b56bba752f7784bf506fa95edc395f5cf6c7514fe9d")[]
     com = CommonRef.new(newCoreDbRef DefaultDbMemory, config = conf)
     vmState = BaseVMState.new(
-      Header(number: 1'u64, stateRoot: emptyRlpHash),
+      Header(number: 1'u64, stateRoot: emptyRoot),
       Header(),
       com,
       com.db.baseTxFrame()

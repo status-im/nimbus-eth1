@@ -686,7 +686,7 @@ proc rpcMain*() =
       check txHash == keccak256(signedTxBytes)
 
       let
-        blobTx = env.makeBlobTx(6)
+        blobTx = env.makeBlobTx(3) # the head nonce: blob txs may not leave a gap
         blobTxBytes = rlp.encode(blobTx)
         blobTxHash = await client.eth_sendRawTransaction(blobTxBytes)
         expected = computeRlpHash(blobTx.tx) # use inner tx hash
@@ -1076,7 +1076,7 @@ proc rpcMain*() =
       check res.gasPrice == 30_000_000_000.u256
 
       # Pending typed tx: gasPrice is the max fee, yParity is set.
-      let pendingTx = env.makeBlobTx(6)
+      let pendingTx = env.makeBlobTx(3)
       discard env.txPool.addTx(pendingTx) # no-op when an earlier test added it
       let pending = await client.eth_getTransactionByHash(computeRlpHash(pendingTx.tx))
       check pending.isNil.not

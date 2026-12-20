@@ -27,7 +27,7 @@ template reKeyWalkerLeaf(node: LeafNodeRef) =
   node.lfData = wrt.finish()
   node.selfKey = node.lfData.digestToOrPlain(HashKey)
 
-proc reKeyWalkerBranch(node: var BranchNodeRef) =
+proc reKeyWalkerBranch(node: BranchNodeRef) =
   var wrt = initRlpList 17
   for n in 0 .. 15:
     if node.brLinks[n].isNil:

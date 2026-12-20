@@ -79,7 +79,7 @@ proc envToHeader(env: EnvStruct): Header =
     number     : env.currentNumber,
     gasLimit   : env.currentGasLimit,
     timestamp  : env.currentTimestamp,
-    stateRoot  : emptyRlpHash,
+    stateRoot  : emptyRoot,
     baseFeePerGas  : env.currentBaseFee,
     withdrawalsRoot: env.withdrawals.calcWithdrawalsRoot(),
     blobGasUsed    : env.currentBlobGasUsed,
@@ -528,7 +528,7 @@ proc transitionAction*(ctx: var TransContext,
                     ctx.env.parentUncleHash
 
   let parent = Header(
-    stateRoot: emptyRlpHash,
+    stateRoot: emptyRoot,
     timestamp: ctx.env.parentTimestamp,
     difficulty: ctx.env.parentDifficulty.get(0.u256),
     ommersHash: uncleHash,

@@ -267,5 +267,5 @@ proc buildProof*(
     ok(summariesProof(electra.TrustedSignedBeaconBlock))
   of ConsensusFork.Fulu:
     ok(summariesProof(fulu.TrustedSignedBeaconBlock))
-  of ConsensusFork.Gloas, ConsensusFork.Heze:
+  of ConsensusFork.Gloas, ConsensusFork.Heze, ConsensusFork.Izar:
     b.gloasProof(slot, blockHash)
