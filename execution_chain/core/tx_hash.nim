@@ -22,8 +22,8 @@ template computeTxHash*(tx: Transaction): Hash32 =
   ## the computation might need special handling too.
   RlpBuf.computeHash(tx)
 
-template computeTxHash*(tx: PooledTransaction): Hash32 =
-  computeTxHash(tx.tx)
+template computeTxHash*(ptx: PooledTransaction): Hash32 =
+  computeTxHash(ptx.tx)
 
 proc getEncodedLengthAndTxHash*(tx: Transaction): (int, Hash32) =
   ## The encoded length of `tx` and its transaction hash.
