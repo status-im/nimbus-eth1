@@ -15,12 +15,15 @@ import
   eth/common/[transactions_rlp, hashes],
   ./pooled_txs
 
-template computeTxHash*(tx: Transaction): Hash32 =
-  ## Upstream nim-eth support calculation of transaction hash
-  ## for every supported transaction types. But lesson learned from
-  ## Frame Transaction, there might be case where
-  ## the computation might need special handling too.
-  RlpBuf.computeHash(tx)
+when declared(transactions_rlp.computeTxHash):
+  export transactions_rlp
+else:
+  template computeTxHash*(tx: Transaction): Hash32 =
+    ## Upstream nim-eth support calculation of transaction hash
+    ## for every supported transaction types. But lesson learned from
+    ## Frame Transaction, there might be case where
+    ## the computation might need special handling too.
+    RlpBuf.computeHash(tx)
 
 template computeTxHash*(ptx: PooledTransaction): Hash32 =
   computeTxHash(ptx.tx)
