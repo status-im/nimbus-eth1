@@ -9,9 +9,9 @@
 
 {.push raises: [], gcsafe.}
 
-import eth/common, eth/rlp, results
+import eth/common/hashes_rlp, eth/rlp, results
 
-export common, results
+export hashes_rlp, results
 
 type
   Witness* = object
@@ -43,6 +43,9 @@ func init*(
 ): T =
   Witness(state: state, codeHashes: codeHashes, keys: keys, headerHashes: headerHashes)
 
+template isRlpObject*(_: type[ExecutionWitnessWithKeys | Witness]): bool =
+  true
+
 template addState*(witness: var Witness, trieNode: seq[byte]) =
   witness.state.add(trieNode)
 
@@ -56,7 +59,7 @@ template addHeaderHash*(witness: var Witness, headerHash: Hash32) =
   witness.headerHashes.add(headerHash)
 
 func encode*(witness: Witness): seq[byte] =
-  rlp.encode(witness)
+  RlpBuf.encode(witness)
 
 func decode*(T: type Witness, witnessBytes: openArray[byte]): Result[T, string] =
   try:
@@ -86,7 +89,7 @@ template addHeader*(witness: var ExecutionWitnessWithKeys, header: seq[byte]) =
   witness.headers.add(header)
 
 func encode*(witness: ExecutionWitnessWithKeys): seq[byte] =
-  rlp.encode(witness)
+  RlpBuf.encode(witness)
 
 func decode*(
     T: type ExecutionWitnessWithKeys, witnessBytes: openArray[byte]

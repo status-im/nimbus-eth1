@@ -36,8 +36,8 @@ procSuite "RLPx Hello":
         enode.pubkey)
 
     await transport.sendMsg(
-      rlp.encode(msgIdHello.uint64) &
-        rlp.encode(
+      RlpBuf.encode(msgIdHello.uint64, seq[byte]) &
+        RlpBuf.encode(
           HelloPacket(
             version: devp2pSnappyVersion,
             clientId: "test",

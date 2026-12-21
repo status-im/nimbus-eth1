@@ -19,7 +19,7 @@ import
   ../utils/utils,
   ../transaction,
   ../transaction/call_evm_rpc,
-  ../core/[eip4844, eip7691, eip8141, pooled_txs, tx_hash],
+  ../core/[eip4844, eip7691, eip8141, pooled_txs],
   ../core/chain/forked_chain,
   ../evm/types,
   ../evm/state,
@@ -202,7 +202,7 @@ proc populateBlockObject*(blockHash: Hash32,
   result.extraData = HistoricExtraData(@(header.extraData.data()))
   result.mixHash = Hash32 header.mixHash
 
-  result.size = Quantity(rlp.getEncodedLength(blk))
+  result.size = Quantity(RlpBuf.len(blk))
 
   result.gasLimit  = Quantity(header.gasLimit)
   result.gasUsed   = Quantity(header.gasUsed)

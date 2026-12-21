@@ -166,7 +166,7 @@ proc authMessage*(
 
   h.remoteHPubkey = pubkey
   var payload =
-    rlp.encodeList(signature.toRaw(), h.host.pubkey.toRaw(), h.initiatorNonce, Vsn)
+    RlpBuf.encode((signature.toRaw(), h.host.pubkey.toRaw(), h.initiatorNonce, Vsn))
   doAssert(len(payload) == PlainAuthMessageEIP8Length)
 
   var buffer {.noinit.}: array[PlainAuthMessageMaxEIP8, byte]
@@ -208,7 +208,7 @@ proc ackMessage*(
 
   var
     buffer: array[PlainAckMessageMaxEIP8, byte]
-    payload = rlp.encodeList(h.ephemeral.pubkey.toRaw(), h.responderNonce, Vsn)
+    payload = RlpBuf.encode((h.ephemeral.pubkey.toRaw(), h.responderNonce, Vsn))
   doAssert(len(payload) == PlainAckMessageEIP8Length)
 
   copyMem(addr buffer[0], addr payload[0], PlainAckMessageEIP8Length)

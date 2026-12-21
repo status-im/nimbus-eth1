@@ -136,7 +136,7 @@ const
 proc persistFixtureBlock(chainDB: CoreDbTxRef) =
   let header = getBlockHeader4514995()
   # Manually inserting header to avoid any parent checks
-  discard chainDB.put(genericHashKey(header.computeBlockHash).toOpenArray, rlp.encode(header))
+  discard chainDB.put(genericHashKey(header.computeBlockHash).toOpenArray, RlpBuf.encode(header).data())
   chainDB.addBlockNumberToHashLookup(header.number, header.computeBlockHash)
   chainDB.persistTransactions(header.number, header.txRoot, getBlockBody4514995().transactions)
   chainDB.persistReceipts(header.receiptsRoot, getReceipts4514995())
@@ -691,7 +691,7 @@ proc rpcMain*() =
 
       let
         blobTx = env.makeBlobTx(3) # the head nonce: blob txs may not leave a gap
-        blobTxBytes = rlp.encode(blobTx)
+        blobTxBytes = RlpBuf.encode(blobTx)
         blobTxHash = await client.eth_sendRawTransaction(blobTxBytes)
         expected = computeTxHash(blobTx.tx) # use inner tx hash
       check expected == blobTxHash # should return inner tx hash
@@ -1057,7 +1057,7 @@ proc rpcMain*() =
       check res.isNil.not
       check res.hash == env.blockHash
       let blk = env.chain.blockByHash(env.blockHash).expect("block exists")
-      check res.size == w3Qty(uint64(rlp.encode(blk).len))
+      check res.size == w3Qty(uint64(RlpBuf.encode(blk).len))
 
       expect RpcResponseError:
         discard await client.eth_getBlockByNumber($1, true)
@@ -1629,7 +1629,7 @@ proc rpcMain*() =
       check raw.len > 0
 
       let bal = ethBlockAccessList(raw)
-      check rlp.encode(bal[]) == raw
+      check RlpBuf.encode(bal[]) == raw
 
     test "eth_getBlockAccessList":
       let r = await client.call("eth_getBlockAccessList", %[%"latest"], EthJson)

@@ -548,7 +548,7 @@ proc namedHeader*(client: RpcClient, name: string): Result[Header, string] =
 proc sendTransaction*(
     client: RpcClient, tx: PooledTransaction): Result[void, string] =
   wrapTry:
-    let encodedTx = rlp.encode(tx)
+    let encodedTx = RlpBuf.encode(tx)
     let getHash = waitFor client.eth_sendRawTransaction(encodedTx)
     let txHash = keccak256(encodedTx)
     if txHash != getHash:

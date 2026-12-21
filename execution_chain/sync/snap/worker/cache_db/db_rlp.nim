@@ -38,14 +38,10 @@ func fromRlp(
     discard rng.merge(a.to(ItemKey),b.to(ItemKey))
   rng
 
-func toRlp(rng: ItemKeyRangeSet): seq[byte] =
-  var wrt = initRlpList rng.chunks()
-  for iv in rng.increasing():
-    var w = initRlpList 2
-    w.append iv.minPt.to(UInt256)
-    w.append iv.maxPt.to(UInt256)
-    wrt.appendRawBytes w.finish()
-  wrt.finish()
+func append*(w: var RlpBufWriter, rng: ItemKeyRangeSet) =
+  w.withListLen(ww):
+    for iv in rng.increasing():
+      ww.append((iv.minPt.to(UInt256), iv.maxPt.to(UInt256)))
 
 # ------------------------------------------------------------------------------
 # Public RLP decoders
@@ -147,46 +143,39 @@ func decodeHash32*(data: openArray[byte]): Result[Hash32,string] =
 template encodeHeader*(
     header: Header;
       ): untyped =
-  rlp.encode header
+  RlpBuf.encode(header)
 
 template encodeBal*(
     bal: BlockAccessListRef;
       ): untyped =
-  rlp.encode bal[]
+  RlpBuf.encode(bal[])
 
 template encodeAccMissingIntvData*(
     number: BlockNumber;
     cycle: uint;
     rng: ItemKeyRangeSet;
       ): untyped =
-  var wrt = initRlpList 3
-  wrt.append number
-  wrt.append cycle
-  wrt.appendRawBytes rng.toRlp()
-  var res = wrt.finish()
-  res
+  RlpBuf.encode((number, cycle, rng))
 
 template encodeStoMissingIntvData*(
     rng: ItemKeyRangeSet;
       ): untyped =
-  var wrt = initRlpList 1
-  wrt.appendRawBytes rng.toRlp()
-  wrt.finish()
+  RlpBuf.encode((rng,))
 
 template encodeFlatAccData*(
     data: CacheFlatAccData;
       ): untyped =
-  rlp.encode(data)
+  RlpBuf.encode(data)
 
 template encodeFlatSlotData*(
     slot: UInt256;
       ): untyped =
-  rlp.encode(slot)
+  RlpBuf.encode(slot)
 
 template encodeHash32*(
     hash: Hash32;
       ): untyped =
-  rlp.encode hash
+  RlpBuf.encode(hash)
 
 # ------------------------------------------------------------------------------
 # End

@@ -15,7 +15,7 @@ import
   ./p2p_metrics,
   ./[p2p_node, p2p_peers]
 
-export tables, base, p2p_node
+export tables, base, p2p_node, p2p_peers
 
 declareGauge nec_p2p_inbound_peers,
   "Number of connected peers in the pool that dialed us"

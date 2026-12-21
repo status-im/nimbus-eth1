@@ -12,11 +12,11 @@
 
 import
   std/[tables, times],
-  pkg/[chronos, chronos/ratelimit, eth/common, minilru],
+  pkg/[chronos, chronos/ratelimit, eth/common/eth_types_rlp, minilru],
   ../../../core/[chain, tx_pool, pooled_txs],
   ../../../networking/p2p_types
 
-export minilru, ratelimit
+export minilru, ratelimit, eth_types_rlp
 
 type
   # https://github.com/ethereum/devp2p/blob/b0c213de97978053a0f62c3ea4d23c0a3d8784bc/caps/eth.md#status-0x00
@@ -169,10 +169,13 @@ type
     importBudget*: TokenBucket
       ## Microseconds of addTx for transactions received from peers
 
-proc append*(w: var RlpWriter, x: RawBlockAccessList) =
+proc append*(w: var RlpBufWriter, x: RawBlockAccessList) =
   w.appendRawBytes(distinctBase(x))
 
 proc read*(rlp: var Rlp, T: type RawBlockAccessList): T {.raises: [RlpError].} =
   let rawBytes = @(rlp.rawData)
   rlp.skipElem()
   RawBlockAccessList(rawBytes)
+
+template isRlpObject*(_: type[BlockHeadersRequest]): bool =
+  true

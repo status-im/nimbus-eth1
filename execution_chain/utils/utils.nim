@@ -182,7 +182,7 @@ func sumHash*(hashes: varargs[Hash32]): Hash32 =
 
 proc sumHash*(body: BlockBody): Hash32 =
   let txRoot = calcTxRoot(body.transactions)
-  let ommersHash = keccak256(rlp.encode(body.uncles))
+  let ommersHash = computeOmmersHash(body.uncles)
   let wdRoot = if body.withdrawals.isSome:
                  calcWithdrawalsRoot(body.withdrawals.get)
                else: EMPTY_ROOT_HASH
@@ -198,7 +198,7 @@ func hasBody*(h: Header): bool =
     h.withdrawalsRoot.get(EMPTY_ROOT_HASH) != EMPTY_ROOT_HASH
 
 func generateAddress*(address: Address, nonce: AccountNonce): Address =
-  result.data[0..19] = keccak256(rlp.encodeList(address, nonce)).data.toOpenArray(12, 31)
+  RlpBuf.computeHash((address, nonce)).to(Address)
 
 func clampToGasInt*(price: UInt256): GasInt =
   ## Saturating conversion of a fee to `GasInt`, for 64-bit fee suggestions

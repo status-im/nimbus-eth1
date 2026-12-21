@@ -82,7 +82,7 @@ proc getStoredReceipts*(ctx: EthWireRef,
       # Served by position: a skipped block would shift the following ones
       break
 
-    totalBytes += getEncodedLength(receiptList)
+    totalBytes += RlpBuf.len(receiptList)
     list.add(move(receiptList))
 
     if list.len >= MAX_RECEIPTS_SERVE or
@@ -121,7 +121,7 @@ proc getStoredReceipts70*(ctx: EthWireRef, req: StoredReceipts70Request):
       served: seq[StoredReceipt]
       truncated = false
     for j in firstIndex ..< uint64(receiptList.len):
-      let size = getEncodedLength(receiptList[j.int])
+      let size = RlpBuf.len(receiptList[j.int])
       if totalBytes + size > SOFT_RESPONSE_LIMIT:
         truncated = true
         break
@@ -161,7 +161,7 @@ proc getPooledTransactions*(ctx: EthWireRef,
       trace "handlers.getPooledTxs: tx not found", txHash
       continue
 
-    totalBytes += getEncodedLength(item.pooledTx)
+    totalBytes += RlpBuf.len(item.pooledTx)
     list.add item.pooledTx
 
     if list.len >= MAX_TXS_SERVE or
@@ -196,7 +196,7 @@ proc getBlockBodies*(ctx: EthWireRef,
         trace "handlers.getBlockBodies: blockBody older than expiry limit", blockHash
         break
 
-    totalBytes += getEncodedLength(blk.body)
+    totalBytes += RlpBuf.len(blk.body)
     list.add blk.body
 
     if list.len >= MAX_BODIES_SERVE or
@@ -226,7 +226,7 @@ proc getBlockHeaders*(ctx: EthWireRef,
       if header.number + req.maxResults > chain.portal.limit:
         return move(list)
 
-  totalBytes += getEncodedLength(header)
+  totalBytes += RlpBuf.len(header)
   list.add header
 
   while uint64(list.len) < req.maxResults:
@@ -237,7 +237,7 @@ proc getBlockHeaders*(ctx: EthWireRef,
       header = chain.headerByNumber(header.number - 1 - req.skip).valueOr:
         break
 
-    totalBytes += getEncodedLength(header)
+    totalBytes += RlpBuf.len(header)
     list.add header
 
     if list.len >= MAX_HEADERS_SERVE or

@@ -169,12 +169,9 @@ proc patchParentIndex(txFrame: CoreDbTxRef, numBlocks: int, badIndex: uint): boo
       # The base block, it has no parent to corrupt
       continue
 
-    var w = initRlpWriter()
-    w.startList(3)
-    w.append(header)
-    w.append(blockHash)
-    w.append(badIndex)
-    return txFrame.put(key.toOpenArray, w.finish()).isOk
+    return txFrame.put(
+      key.toOpenArray, RlpBuf.encode((header, blockHash, badIndex)).data()
+    ).isOk
 
   false
 
@@ -1977,7 +1974,7 @@ suite "ForkedChainRef tests":
       chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
 
     # fcuFinalized still at genesis(base)
-    check com.genesisHash == chain.finalizedHeader().computeRlpHash
+    check com.genesisHash == chain.finalizedHeader().computeBlockHash()
     check com.genesisHash == chain.fcuFinalized.hash
 
     chain.latestFinalized = FcuHashAndNumber(hash: blk8.blockHash, number: blk8.header.number)
@@ -1986,7 +1983,7 @@ suite "ForkedChainRef tests":
     check chain.heads.len == 1
 
     # finalized moved to block 5, 3 blocks behind head(baseDistance)
-    check blk5.blockHash == chain.finalizedHeader().computeRlpHash
+    check blk5.blockHash == chain.finalizedHeader().computeBlockHash()
     check blk5.header.number == chain.finalizedHeader().number
     check blk5.header.number == chain.fcuFinalized.number
 

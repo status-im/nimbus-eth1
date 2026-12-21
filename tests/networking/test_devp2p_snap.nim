@@ -118,16 +118,11 @@ procSuite "devp2p snap Tests":
 
 suite "snap wire encoding":
   test "GetStorageRanges: empty bounds cover the whole range, 32 byte bounds are kept":
-    var w = initRlpWriter()
-    w.startList(5)
-    w.append(testHash(1))
-    w.append(@[testHash(4)])
-    w.append(newSeq[byte]())
-    w.append(newSeq[byte]())
-    w.append(1024'u64)
     let
-      unbounded = rlp.decode(w.finish(), StorageRangesRequest)
-      bounded = rlp.decode(rlp.encode(StorageRangesRequest(
+      unbounded = rlp.decode(
+        RlpBuf.encode((testHash(1), @[testHash(4)], newSeq[byte](), newSeq[byte](), 1024'u64)),
+        StorageRangesRequest)
+      bounded = rlp.decode(RlpBuf.encode(StorageRangesRequest(
         rootHash: testHash(1), accountHashes: @[testHash(4)],
         startingHash: testHash(2).SnapStartHash,
         limitHash: testHash(3).SnapLimitHash, responseBytes: 1024)),
@@ -140,7 +135,7 @@ suite "snap wire encoding":
 
   test "AccBody: slim account body with empty storage root and code hash":
     let body = rlp.decode(
-      rlp.encode((1'u64, 2'u64, newSeq[byte](), newSeq[byte]())), AccBody)
+      RlpBuf.encode((1'u64, 2'u64, newSeq[byte](), newSeq[byte]())), AccBody)
     check:
       body.nonce == 1
       body.balance == 2.u256
@@ -152,7 +147,7 @@ suite "snap wire encoding":
       nonce: 1, balance: 2.u256,
       storageRoot: EMPTY_ROOT_HASH.SnapRootHash,
       codeHash: EMPTY_CODE_HASH.SnapCodeHash)
-    check rlp.encode(body) == @[0xc4'u8, 0x01, 0x02, 0x80, 0x80]
+    check RlpBuf.encode(body) == @[0xc4'u8, 0x01, 0x02, 0x80, 0x80]
 
   test "AccBody: empty string for storage root and code hash is accepted, empty list is rejected":
     let body = rlp.decode(@[0xc4'u8, 0x01, 0x02, 0x80, 0x80], AccBody)
@@ -169,4 +164,4 @@ suite "snap wire encoding":
   test "AccBody: additional list elements are rejected":
     expect RlpError:
       discard rlp.decode(
-        rlp.encode((1'u64, 2'u64, newSeq[byte](), newSeq[byte](), 3'u64)), AccBody)
+        RlpBuf.encode((1'u64, 2'u64, newSeq[byte](), newSeq[byte](), 3'u64)), AccBody)

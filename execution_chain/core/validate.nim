@@ -187,7 +187,7 @@ proc validateUncles(
     let uncleParent = ?txFrame.getBlockHeader(uncle.parentHash)
     ?com.validateHeader(uncle, uncleParent, txFrame)
 
-  if uncles.computeRlpHash() != header.ommersHash:
+  if computeOmmersHash(uncles) != header.ommersHash:
     return err("Uncles do not match ommersHash")
 
   ok()
@@ -218,7 +218,7 @@ proc validateBlock(
   ?com.validateEip4844Header(header, parent, blk.transactions)
 
   if com.isOsakaOrLater(header.timestamp):
-    if rlp.getEncodedLength(blk) > MAX_RLP_BLOCK_SIZE:
+    if RlpBuf.len(blk) > MAX_RLP_BLOCK_SIZE:
       return err("Post-Osaka block exceeded MAX_RLP_BLOCK_SIZE")
 
   ?com.validateBlockAccessList(header, blockAccessList, skipPreExecBalCheck)

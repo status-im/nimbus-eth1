@@ -25,8 +25,7 @@ func validateBlockBody*(body: BlockBody, header: Header): Result[void, string] =
     if body.uncles.len > 0:
       return err("Invalid ommers: expected no uncles")
   else:
-    let calculatedOmmersHash = keccak256(rlp.encode(body.uncles))
-      # TODO: avoid having to re-encode the uncles
+    let calculatedOmmersHash = computeOmmersHash(body.uncles)
     if calculatedOmmersHash != header.ommersHash:
       return err(
         "Invalid ommers hash: expected " & $header.ommersHash & " - got " &

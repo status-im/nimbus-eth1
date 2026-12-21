@@ -20,7 +20,6 @@ import
   stew/[assign2, byteutils, endians2],
   results,
   ../../[constants],
-  ../../core/tx_hash,
   ../../stateless/witness_types,
   ../[aristo, storage_types],
   ../kvt/[kvt_desc, kvt_utils],
@@ -38,11 +37,29 @@ type
 # Private helpers
 # ------------------------------------------------------------------------------
 
+template isRlpObject*(_: type TransactionKey): bool =
+  true
+
 template wrapRlpException(info: static[string]; code: untyped) =
   try:
     code
   except RlpError as e:
     return err(info & ": " & e.msg)
+
+template get(db: CoreDbTxRef, key: DbKey): CoreDbRc[seq[byte]] =
+  db.get(key.toOpenArray())
+
+template get(kvt: CoreDbTxRef, key: DbKey, onData: KvpDataProc): CoreDbRc[void] =
+  db.get(key.toOpenArray(), onData)
+
+template getOrEmpty*(kvt: CoreDbTxRef, key: DbKey): CoreDbRc[seq[byte]] =
+  db.getOrEmpty(key.toOpenArray())
+
+template put(db: CoreDbTxRef, key: DbKey, value: openArray[byte]): CoreDbRc[void] =
+  db.put(key.toOpenArray(), value)
+
+template put(db: CoreDbTxRef, key: DbKey, value: ArrayBuf): CoreDbRc[void] =
+  db.put(key, value.data())
 
 # ------------------------------------------------------------------------------
 # Public iterators
@@ -129,7 +146,7 @@ proc getHash(
     key: DbKey;
       ): Result[Hash32, string] =
   const info = "getHash()"
-  let data = db.get(key.toOpenArray).valueOr:
+  let data = db.get(key).valueOr:
     if error.error != KvtNotFound:
       warn info, key, error=($$error)
     return err($$error)
@@ -178,7 +195,7 @@ proc getBlockHeader*(
     blockHash: Hash32;
       ): Result[Header, string] =
   const info = "getBlockHeader()"
-  let data = db.get(genericHashKey(blockHash).toOpenArray).valueOr:
+  let data = db.get(genericHashKey(blockHash)).valueOr:
     if error.error != KvtNotFound:
       warn info, blockHash, error=($$error)
     return err("No block with hash " & $blockHash)
@@ -216,7 +233,7 @@ proc getScore*(
     blockHash: Hash32;
       ): Opt[UInt256] =
   const info = "getScore()"
-  let data = db.get(blockHashToScoreKey(blockHash).toOpenArray).valueOr:
+  let data = db.get(blockHashToScoreKey(blockHash)).valueOr:
     if error.error != KvtNotFound:
       warn info, blockHash, error=($$error)
     return Opt.none(UInt256)
@@ -245,15 +262,15 @@ proc getAncestorsHashes*(
     res = newSeq[Hash32](ancestorCount)
   while ancestorCount > 0:
     h = ?db.getBlockHeader(h.parentHash)
-    res[ancestorCount - 1] = h.computeRlpHash
+    res[ancestorCount - 1] = h.computeBlockHash()
     dec ancestorCount
   ok(res)
 
 proc addBlockNumberToHashLookup*(
     db: CoreDbTxRef; blockNumber: BlockNumber, blockHash: Hash32) =
   let blockNumberKey = blockNumberToHashKey(blockNumber)
-  var encodedHash = rlp.encode(blockHash)
-  db.put(blockNumberKey.toOpenArray, encodedHash).isOkOr:
+  let encodedHash = RlpBuf.encode(blockHash)
+  db.put(blockNumberKey, encodedHash).isOkOr:
     warn "addBlockNumberToHashLookup", blockNumberKey, error=($$error)
     return
   when compileOption("threads"):
@@ -273,7 +290,7 @@ proc persistTransactions*(
 
   for idx, tx in transactions:
     let
-      encodedTx = rlp.encode(tx)
+      encodedTx = RlpBuf.encode(tx)
       txHash =
         if tx.txType == TxEip8141: computeTxHash(tx)
         else: keccak256(encodedTx)
@@ -288,8 +305,8 @@ proc persistTransactions*(
       let
         blockKey = transactionHashToBlockKey(txHash)
         txKey = TransactionKey(blockNumber: blockNumber, index: idx.uint)
-        encodedTxKey = rlp.encode(txKey)
-      db.put(blockKey.toOpenArray, encodedTxKey).isOkOr:
+        encodedTxKey = RlpBuf.encode(txKey)
+      db.put(blockKey, encodedTxKey).isOkOr:
         raiseAssert info & ": " & $$error
 
   move(txHashes)
@@ -322,7 +339,7 @@ proc getUncles*(
   wrapRlpException info:
     let  encodedUncles = block:
       let key = genericHashKey(ommersHash)
-      db.get(key.toOpenArray).valueOr:
+      db.get(key).valueOr:
         if error.error != KvtNotFound:
           warn info, ommersHash, error=($$error)
         return ok(default(seq[Header]))
@@ -337,8 +354,8 @@ proc persistWithdrawals*(
   if withdrawals.len == 0:
     return
 
-  var encodedWds = rlp.encode(withdrawals)
-  db.put(withdrawalsKey(withdrawalsRoot).toOpenArray, encodedWds).isOkOr:
+  let encodedWds = RlpBuf.encode(withdrawals)
+  db.put(withdrawalsKey(withdrawalsRoot), encodedWds).isOkOr:
     warn info, error=($$error)
     return
 
@@ -359,7 +376,7 @@ proc getWithdrawals*(
 
   wrapRlpException "getWithdrawals":
     var list: seq[Withdrawal]
-    let res = db.get(withdrawalsKey(withdrawalsRoot).toOpenArray)
+    let res = db.get(withdrawalsKey(withdrawalsRoot))
 
     if res.isErr:
       if res.error.error != KvtNotFound:
@@ -391,15 +408,13 @@ proc getTransactions*(
 proc persistBlockAccessList*(
     db: CoreDbTxRef, blockHash: Hash32, bal: BlockAccessListRef) =
   var encodedBal = bal[].encode()
-  db.put(blockHashToBlockAccessListKey(blockHash).toOpenArray, encodedBal)
+  db.put(blockHashToBlockAccessListKey(blockHash), encodedBal)
     .expect("persistBlockAccessList should succeed")
 
 proc getBlockAccessList*(
     db: CoreDbTxRef, blockHash: Hash32): Result[Opt[BlockAccessListRef], string] =
-  let balBytes = db.getOrEmpty(
-      blockHashToBlockAccessListKey(blockHash).toOpenArray
-    ).valueOr:
-      return err("getBlockAccessList: " & $$error)
+  let balBytes = db.getOrEmpty(blockHashToBlockAccessListKey(blockHash)).valueOr:
+    return err("getBlockAccessList: " & $$error)
 
   if balBytes == EmptyBlob:
     return ok(Opt.none(BlockAccessListRef))
@@ -494,7 +509,7 @@ proc getUncleHashes*(
     let header = ?db.getBlockHeader(blockHash)
     let uncles = ?db.getUncles(header.ommersHash)
 
-    res &= uncles.mapIt(it.computeRlpHash)
+    res &= uncles.mapIt(it.computeBlockHash())
   ok(res)
 
 proc getUncleHashes*(
@@ -507,11 +522,11 @@ proc getUncleHashes*(
   wrapRlpException "getUncleHashes":
     let
       key = genericHashKey(header.ommersHash)
-      encodedUncles = db.get(key.toOpenArray).valueOr:
+      encodedUncles = db.get(key).valueOr:
         if error.error != KvtNotFound:
           warn "getUncleHashes()", ommersHash=header.ommersHash, error=($$error)
         return ok(default(seq[Hash32]))
-    return ok(rlp.decode(encodedUncles, seq[Header]).mapIt(it.computeRlpHash))
+    return ok(rlp.decode(encodedUncles, seq[Header]).mapIt(it.computeBlockHash()))
 
 proc getTransactionKey*(
     db: CoreDbTxRef;
@@ -520,7 +535,7 @@ proc getTransactionKey*(
   wrapRlpException "getTransactionKey":
     let
       txKey = transactionHashToBlockKey(transactionHash)
-      tx = db.get(txKey.toOpenArray).valueOr:
+      tx = db.get(txKey).valueOr:
         if error.error != KvtNotFound:
           warn "getTransactionKey()", transactionHash, error=($$error)
         return ok(default(TransactionKey))
@@ -539,8 +554,8 @@ proc setHead*(
     blockHash: Hash32;
       ): Result[void, string] =
   let canonicalHeadHash = canonicalHeadHashKey()
-  var encodedHash = rlp.encode(blockHash)
-  db.put(canonicalHeadHash.toOpenArray, encodedHash).isOkOr:
+  let encodedHash = RlpBuf.encode(blockHash)
+  db.put(canonicalHeadHash, encodedHash.data()).isOkOr:
     return err($$error)
   ok()
 
@@ -549,12 +564,12 @@ proc setHead*(
     header: Header;
     headerHash: Hash32;
       ): Result[void, string] =
-  var encodedHeader = rlp.encode(header)
-  db.put(genericHashKey(headerHash).toOpenArray, encodedHeader).isOkOr:
+  let encodedHeader = RlpBuf.encode(header)
+  db.put(genericHashKey(headerHash), encodedHeader).isOkOr:
     return err($$error)
   let canonicalHeadHash = canonicalHeadHashKey()
-  var encodedHash = rlp.encode(headerHash)
-  db.put(canonicalHeadHash.toOpenArray, encodedHash).isOkOr:
+  let encodedHash = RlpBuf.encode(headerHash)
+  db.put(canonicalHeadHash, encodedHash).isOkOr:
     return err($$error)
   ok()
 
@@ -567,8 +582,8 @@ proc setFirstBlockHash*(
   ## error will be returned.
   if firstHash == ?db.getBlockHash(BlockNumber 0):
     return err("Genesis hash not accepted as first hash")
-  var encodedHash = rlp.encode(firstHash)
-  db.put(firstBlockHashKey().toOpenArray, encodedHash).isOkOr:
+  let encodedHash = RlpBuf.encode(firstHash)
+  db.put(firstBlockHashKey(), encodedHash).isOkOr:
     return err($$error)
   ok()
 
@@ -583,7 +598,7 @@ proc persistReceipts*(
 
   for idx, rec in receipts:
     let key = hashIndexKey(receiptsRoot, idx.uint16)
-    var encodedRec = rlp.encode(rec)
+    let encodedRec = RlpBuf.encode(rec)
     db.put(key, encodedRec).isOkOr:
       warn info, idx, error=($$error)
 
@@ -623,8 +638,8 @@ proc persistScore(
     info = "persistScore"
   let
     scoreKey = blockHashToScoreKey(blockHash)
-  var encodedScore = rlp.encode(score)
-  db.put(scoreKey.toOpenArray, encodedScore).isOkOr:
+  let encodedScore = RlpBuf.encode(score)
+  db.put(scoreKey, encodedScore).isOkOr:
     return err(info & ": " & $$error)
   ok()
 
@@ -643,8 +658,8 @@ proc persistHeader*(
   if not isStartOfHistory and not db.headerExists(header.parentHash):
     return err(info & ": parent header missing number " & $header.number)
 
-  var encodedHeader = rlp.encode(header)
-  db.put(genericHashKey(blockHash).toOpenArray, encodedHeader).isOkOr:
+  let encodedHeader = RlpBuf.encode(header)
+  db.put(genericHashKey(blockHash), encodedHeader).isOkOr:
     return err(info & ": " & $$error)
 
   let
@@ -699,8 +714,8 @@ proc persistHeaderAndSetHead*(
 proc persistUncles*(db: CoreDbTxRef, ommersHash: Hash32, uncles: openArray[Header]) =
   ## Persists the list of uncles to the database.
   ## Returns the uncles hash.
-  let enc = rlp.encode(uncles)
-  db.put(genericHashKey(ommersHash).toOpenArray, enc).isOkOr:
+  let enc = RlpBuf.encode(uncles)
+  db.put(genericHashKey(ommersHash), enc).isOkOr:
     warn "persistUncles()", ommersHash, error=($$error)
 
 proc persistWitness*(
@@ -709,7 +724,7 @@ proc persistWitness*(
     witness: Witness;
       ): Result[void, string] =
   var encodedWitness = witness.encode()
-  db.put(blockHashToWitnessKey(blockHash).toOpenArray, encodedWitness).isOkOr:
+  db.put(blockHashToWitnessKey(blockHash), encodedWitness).isOkOr:
     return err("persistWitness: " & $$error)
   ok()
 
@@ -717,7 +732,7 @@ proc getWitness*(
     db: CoreDbTxRef;
     blockHash: Hash32;
       ): Result[Witness, string] =
-  let witnessBytes = db.get(blockHashToWitnessKey(blockHash).toOpenArray).valueOr:
+  let witnessBytes = db.get(blockHashToWitnessKey(blockHash)).valueOr:
     return err("getWitness: " & $$error)
 
   Witness.decode(witnessBytes)
@@ -748,7 +763,7 @@ proc persistCodeByHash*(
 
   var value: seq[byte]
   value.encodeCodeRecord(code, jumpdests)
-  db.put(contractCodeKey(codeHash).toOpenArray, value).isOkOr:
+  db.put(contractCodeKey(codeHash), value).isOkOr:
     return err("persistCodeByHash: " & $$error)
 
   ok()
@@ -773,13 +788,13 @@ proc getStoredCode(
     when withJumpdests:
       bitmap = @(data.toOpenArray(1 + codeLen, data.high))
 
-  let found = db.get(contractCodeKey(codeHash).toOpenArray, onData)
+  let found = db.get(contractCodeKey(codeHash), onData)
   if found.isOk:
     jumpdests = move(bitmap)
     ok(move(code))
   else:
     jumpdests.setLen(0)
-    var rc = db.get(legacyContractHashKey(codeHash).toOpenArray)
+    var rc = db.get(legacyContractHashKey(codeHash))
     if rc.isErr:
       err("getCodeByHash: " & $$rc.error)
     else:
@@ -799,7 +814,7 @@ proc getCodeLenByHash*(db: CoreDbTxRef, codeHash: Hash32): Result[int, string] =
   let onData = proc(data: openArray[byte]) {.nimcall.} =
     codeLen = recordCodeLen(data)
 
-  let found = db.get(contractCodeKey(codeHash).toOpenArray, onData)
+  let found = db.get(contractCodeKey(codeHash), onData)
   if found.isOk:
     return ok(codeLen)
 
@@ -814,7 +829,7 @@ proc setChainTail*(
       ) =
   const info = "setChainTail()"
   let value = blockNumber.toBytesLE()
-  db.put(tailIdKey().toOpenArray, value).isOkOr:
+  db.put(tailIdKey(), value).isOkOr:
     warn info, blockNumber, error=($$error)
 
 proc getChainTail*(

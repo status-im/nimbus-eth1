@@ -219,10 +219,12 @@ when isMainModule:
   )
 
   proc encodeMsg(msgId: uint64, msg: auto): seq[byte] =
-    var rlpWriter = initRlpWriter()
-    rlpWriter.append msgId
-    rlpWriter.appendRecordType(msg, typeof(msg).rlpFieldsCount > 1)
-    rlpWriter.finish
+    RlpBuf.withEncoder(w):
+      w.append(msgId)
+      when typeof(msg).rlpFieldsCount > 1:
+        w.append(msg)
+      else:
+        w.appendFields(msg)
 
   waitFor client.sendMsg(
     encodeMsg(

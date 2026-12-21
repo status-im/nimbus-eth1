@@ -31,7 +31,7 @@ proc dumpBlocksBegin*(headers: openArray[Header]): string =
   & "transaction #{headers[0].number} {headers.len}"
 
 proc dumpBlocksList*(header: Header; body: BlockBody): string =
-  & "block {rlp.encode(header).toHex} {rlp.encode(body).toHex}"
+  & "block {RlpBuf.encode(header).data().toHex} {RlpBuf.encode(body).toHex}"
 
 proc dumpBlocksEnd*: string =
   "commit"

@@ -21,16 +21,12 @@ import
 func encodeAccount(acc: AccBody): seq[byte] =
   ## Encode with `Account` type mode rather than `AccBody` packed
   ## transport mode used with `snap`.
-  var w = initRlpWriter()
-  w.startList 4
-  w.append acc.nonce
-  w.append acc.balance
-  w.append acc.storageRoot.Hash32
-  w.append acc.codeHash.Hash32
-  w.finish()
+  RlpBuf.encode(
+    (acc.nonce, acc.balance, acc.storageRoot.Hash32, acc.codeHash.Hash32), seq[byte]
+  )
 
 template encodeAccount(acc: Account): seq[byte] =
-  rlp.encode acc
+  RlpBuf.encode(acc, seq[byte])
 
 # ------------------------------------------------------------------------------
 # Private functions: non-recursive merge helpers
@@ -225,7 +221,7 @@ proc merge*(db: NodeTrieRef, sto: StorageItem): Opt[void] =
 proc merge*(db: NodeTrieRef, key: Hash32, data: UInt256): Opt[void] =
   ## Another variant for storage slots.
   ##
-  db.mergeLeaf(key, rlp.encode(data))
+  db.mergeLeaf(key, RlpBuf.encode(data, seq[byte]))
 
 proc merge*(db: NodeTrieRef, key, pyl: openArray[byte]): Opt[void] =
   ## Variant of `merge()` for generic `key` and `payload` leaf argument for
