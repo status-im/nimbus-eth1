@@ -14,9 +14,7 @@
 
 {.push raises: [].}
 
-import
-  results,
-  "."/[desc_error, desc_identifiers, desc_structural]
+import results, ./[desc_error, desc_identifiers, desc_structural]
 
 type
   GetVtxFn* =
@@ -25,12 +23,12 @@ type
       ## `Aristo DB` data record.
 
   GetKeyFn* =
-    proc(rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[(HashKey, VertexRef),AristoError] {.gcsafe, raises: [].}
+    proc(rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[(NodeKey, VertexRef),AristoError] {.gcsafe, raises: [].}
       ## Generic backend database retrieval function for a single
       ## `Aristo DB` hash lookup value.
 
   GetKeysFn* =
-    proc(rvids: openArray[RootedVertexID], keyvtxs: var openArray[(HashKey, VertexRef)], flags: set[GetVtxFlag]): Result[void,AristoError] {.gcsafe, raises: [].}
+    proc(rvids: openArray[RootedVertexID], keyvtxs: var openArray[(NodeKey, VertexRef)], flags: set[GetVtxFlag]): Result[void,AristoError] {.gcsafe, raises: [].}
 
   GetTuvFn* =
     proc(): Result[VertexID,AristoError] {.gcsafe, raises: [].}
@@ -38,8 +36,7 @@ type
       ## vertex ID.
 
   GetLstFn* =
-    proc(): Result[SavedState,AristoError]
-      {.gcsafe, raises: [].}
+    proc(): Result[SavedState,AristoError] {.gcsafe, raises: [].}
         ## Generic last recorded state stamp retrieval function
 
   # -------------
@@ -55,7 +52,7 @@ type
       ## Generic transaction initialisation function
 
   PutVtxFn* =
-    proc(hdl: PutHdlRef; rvid: RootedVertexID; vtx: VertexRef, key: HashKey)
+    proc(hdl: PutHdlRef; rvid: RootedVertexID; vtx: VertexRef, key: NodeKey)
       {.gcsafe, raises: [].}
         ## Generic backend database bulk storage function, `VertexRef(nil)`
         ## values indicate that records should be deleted.

@@ -43,7 +43,7 @@ proc checkTopStrict*(
       let node = vtx.toNode(rvid.root, db).valueOr:
         # not all sub-keys might be ready du to lazy hashing
         continue
-      if key != node.digestTo(HashKey):
+      if key != node.digestTo(NodeKey):
         return err((rvid.vid,CheckStkVtxKeyMismatch))
 
     else: # Empty key flags key is for update
@@ -68,7 +68,7 @@ proc checkTopProofMode*(
           continue
         let node = vtx.toNode(rvid.root, db).valueOr:
           continue
-        if key != node.digestTo(HashKey):
+        if key != node.digestTo(NodeKey):
           return err((rvid.vid,CheckRlxVtxKeyMismatch))
   ok()
 

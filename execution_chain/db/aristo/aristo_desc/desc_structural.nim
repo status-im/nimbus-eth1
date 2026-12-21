@@ -68,7 +68,7 @@ type
     ##      (prefix + boundary hash) with `unprovenCollapse` set.
     ## Should never be created or used during full-node execution.
     pfx*: NibblesBuf
-    childKey*: HashKey
+    childKey*: NodeKey
     unprovenCollapse*: bool
       ## Replaces a collapsed branch whose only remaining child, at the last
       ## nibble of `pfx`, is absent from the witness. The witness must include
@@ -106,7 +106,7 @@ type
     ## Combined record for a *traditional* ``Merkle Patricia Tree` node merged
     ## with a structural `VertexRef` type object.
     vtx*: VertexRef
-    key*: array[16, HashKey]          ## Merkle hash/es for vertices
+    key*: array[16, NodeKey]          ## Merkle hash/es for vertices
 
   # ----------------------
 
@@ -160,7 +160,7 @@ template init*(
   ExtBranchRef(vType: ExtBranch, pfx: pfxp, startVid: startVidp, used: usedp)
 
 template init*(
-    _: type BoundaryNodeRef, pfxp: NibblesBuf, childKeyp: HashKey,
+    _: type BoundaryNodeRef, pfxp: NibblesBuf, childKeyp: NodeKey,
     unprovenCollapsep = false,
 ): BoundaryNodeRef =
   BoundaryNodeRef(

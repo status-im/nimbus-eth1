@@ -169,13 +169,13 @@ proc blobifyTo*(pyl: StoLeafRef, data: var VertexBuf) =
   data &= pyl.stoData.blobify().data
   data &= [0x20.byte]
 
-proc blobifyTo*(vtx: VertexRef, key: HashKey, data: var VertexBuf) =
+proc blobifyTo*(vtx: VertexRef, key: NodeKey, data: var VertexBuf) =
   ## This function serialises the vertex argument to a database record.
   ## Contrary to RLP based serialisation, these records aim to align on
   ## fixed byte boundaries.
   ## ::
   ##   Branch:
-  ##     <HashKey>      -- optional hash key
+  ##     <NodeKey>      -- optional hash key
   ##     startVid       -- vid of first child vertex
   ##     used           -- bitmap of which children are included
   ##     seq[byte]      -- hex encoded partial path (non-empty for extension nodes)
@@ -229,7 +229,7 @@ proc blobifyTo*(vtx: VertexRef, key: HashKey, data: var VertexBuf) =
 
   data &= [bits]
 
-template blobify*(vtx: VertexRef, key: HashKey): openArray[byte] =
+template blobify*(vtx: VertexRef, key: NodeKey): openArray[byte] =
   var vtxBuf: VertexBuf
   vtx.blobifyTo(key, vtxBuf)
   vtxBuf.data()
@@ -352,11 +352,11 @@ proc deblobify*(
   of true:
     ?record.toOpenArray(start, psPos - 1).deblobifyLeaf(pathSegment)
 
-proc deblobify*(record: openArray[byte], T: type HashKey): Opt[HashKey] =
+proc deblobify*(record: openArray[byte], T: type NodeKey): Opt[NodeKey] =
   if record.len > 33 and (((record[^1] shr 6) and 0b10'u8) > 0):
-    HashKey.fromBytes(record.toOpenArray(0, 31))
+    NodeKey.fromBytes(record.toOpenArray(0, 31))
   else:
-    Opt.none(HashKey)
+    Opt.none(NodeKey)
 
 proc deblobify*(
     data: openArray[byte];

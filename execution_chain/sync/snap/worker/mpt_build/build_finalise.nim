@@ -10,7 +10,7 @@
 {.push raises: [].}
 
 import
-  std/[tables, typetraits],
+  std/[tables],
   pkg/eth/trie/nibbles,
   ./build_desc
 
@@ -25,7 +25,7 @@ template reKeyWalkerLeaf(node: LeafNodeRef) =
   wrt.append @(node.lfPfx.toHexPrefix(true).data())
   wrt.append node.lfPayload
   node.lfData = wrt.finish()
-  node.selfKey = node.lfData.digestToOrPlain(HashKey)
+  node.selfKey = node.lfData.digestToOrPlain(NodeKey)
 
 proc reKeyWalkerBranch(node: BranchNodeRef) =
   var wrt = initRlpList 17
@@ -42,7 +42,7 @@ proc reKeyWalkerBranch(node: BranchNodeRef) =
       wrt.append node.brLinks[n].selfKey
   wrt.append ""
   node.brData = wrt.finish()
-  node.selfKey = node.brData.digestTo(HashKey)
+  node.selfKey = node.brData.digestTo(NodeKey).value
 
   if 0 < node.xtPfx.len:
     node.selfKey.swap node.brKey
@@ -50,7 +50,7 @@ proc reKeyWalkerBranch(node: BranchNodeRef) =
     wrt.append @(node.xtPfx.toHexPrefix(false).data())
     wrt.append node.brKey
     node.xtData = wrt.finish()
-    node.selfKey = node.xtData.digestTo(HashKey)
+    node.selfKey = node.xtData.digestTo(NodeKey).value
 
 template reKeyWalkerSub(stop: StopNodeRef) =
   ## Recursively calculate and stote rlp-data and node keys for sub-MPT
@@ -80,7 +80,7 @@ proc finalise*(db: NodeTrieRef): uint =
   ##   non-finalised sub-MPTs need to be visited, again.
   ##
   var
-    resolved = newSeqUninit[HashKey](db.stops.len)
+    resolved = newSeqUninit[NodeKey](db.stops.len)
     resLen = 0
   for (key,stopNode) in db.stops.pairs:
     if not stopNode.sub.isNil:
@@ -103,7 +103,7 @@ proc finalise*(db: NodeTrieRef): uint =
 
   resLen.uint                                       # return value
 
-proc finalised*(db: NodeTrieRef): Opt[HashKey] =
+proc finalised*(db: NodeTrieRef): Opt[NodeKey] =
   ## Finalise MPT and return the state root. This function will not verify
   ## whether the state root of the sub-MPT matches the registered key at the
   ## stop node.

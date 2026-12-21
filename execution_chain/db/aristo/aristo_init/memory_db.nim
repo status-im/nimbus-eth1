@@ -88,13 +88,13 @@ func getVtxFn(db: MemBackendRef): GetVtxFn =
 
 func getKeyFn(db: MemBackendRef): GetKeyFn =
   result =
-    proc(rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[(HashKey, VertexRef),AristoError] =
+    proc(rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[(NodeKey, VertexRef),AristoError] =
       let data = db.sTab.getOrDefault(rvid, EmptyBlob)
       if 0 < data.len:
-        let key = data.deblobify(HashKey).valueOr:
+        let key = data.deblobify(NodeKey).valueOr:
           let vtx = data.deblobify(VertexRef).valueOr:
             return err(GetKeyNotFound)
-          return ok((VOID_HASH_KEY, vtx))
+          return ok((VOID_NODE_KEY, vtx))
         return ok((key, nil))
       err(GetKeyNotFound)
 
@@ -113,7 +113,7 @@ func putBegFn(db: MemBackendRef): PutBegFn =
 
 func putVtxFn(db: MemBackendRef): PutVtxFn =
   result =
-    proc(hdl: PutHdlRef; rvid: RootedVertexID; vtx: VertexRef, key: HashKey) =
+    proc(hdl: PutHdlRef; rvid: RootedVertexID; vtx: VertexRef, key: NodeKey) =
       let hdl = hdl.getSession db
       if hdl.error.isNil:
         if vtx.isValid:
@@ -215,12 +215,12 @@ iterator walkVtx*(
 
 iterator walkKey*(
     be: MemBackendRef;
-      ): tuple[rvid: RootedVertexID, key: HashKey] =
+      ): tuple[rvid: RootedVertexID, key: NodeKey] =
   ## Iteration over the Markle hash sub-table.
   for n,rvid in be.sTab.keys.toSeq.sorted:
     let data = be.sTab.getOrDefault(rvid, EmptyBlob)
     if 0 < data.len:
-      let rc = data.deblobify HashKey
+      let rc = data.deblobify NodeKey
       if rc.isNone:
         when extraTraceMessages:
           debug logTxt "walkKeyFn() skip", n, rvid

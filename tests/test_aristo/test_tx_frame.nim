@@ -211,7 +211,7 @@ suite "Aristo TxFrame":
         tx.fetchAccount(acc1[0]).get() == acc1Cleared
         tx.fetchSlot(acc1[0], slot1).get() == 0'u256
 
-  test "Frames using moveParentHashKeys parameter":
+  test "Frames using moveParentKeys parameter":
     let
       tx0 = db.txFrameBegin(db.baseTxFrame())
       tx1 = db.txFrameBegin(tx0)
@@ -225,7 +225,7 @@ suite "Aristo TxFrame":
 
     # Check that the kMap hashkeys are moved correctly
     # and that the stateroot is correct before and after each move.
-    let tx2 = db.txFrameBegin(tx1, moveParentHashKeys = true)
+    let tx2 = db.txFrameBegin(tx1, moveParentKeys = true)
     check:
       tx1.kMap.len() == 0
       tx2.kMap.len() == 1
@@ -234,13 +234,13 @@ suite "Aristo TxFrame":
       tx1.kMap.len() == 1
       tx2.kMap.len() == 1
 
-    let tx3 = db.txFrameBegin(tx2, moveParentHashKeys = false)
+    let tx3 = db.txFrameBegin(tx2, moveParentKeys = false)
     check:
       tx2.kMap.len() == 1
       tx3.kMap.len() == 0
       tx2.fetchStateRoot() == tx3.fetchStateRoot()
 
-  test "Frames using moveParentHashKeys parameter with snapshots":
+  test "Frames using moveParentKeys parameter with snapshots":
     let
       tx0 = db.txFrameBegin(db.baseTxFrame())
       tx1 = db.txFrameBegin(tx0)
@@ -253,15 +253,15 @@ suite "Aristo TxFrame":
       tx1.kMap.len() == 1
     tx1.checkpoint(1, skipSnapshot = false)
 
-    let tx2 = db.txFrameBegin(tx1, moveParentHashKeys = true)
+    let tx2 = db.txFrameBegin(tx1, moveParentKeys = true)
     tx2.checkpoint(2, skipSnapshot = false)
 
     block:
-      var hashKey: HashKey
+      var hashKey: NodeKey
       for v in tx2.kMap.values():
         if v.isValid():
           hashKey = v
-      check hashKey != default(HashKey)
+      check hashKey != default(NodeKey)
       var snapshotContainsHashKey = false
       for k, v in tx2.snapshot.vtx:
         if v[1] == hashKey:
@@ -271,15 +271,15 @@ suite "Aristo TxFrame":
         snapshotContainsHashKey
         tx1.fetchStateRoot() == tx2.fetchStateRoot()
 
-    let tx3 = db.txFrameBegin(tx2, moveParentHashKeys = false)
+    let tx3 = db.txFrameBegin(tx2, moveParentKeys = false)
     tx3.checkpoint(3, skipSnapshot = false)
 
     block:
-      var hashKey: HashKey
+      var hashKey: NodeKey
       for v in tx2.kMap.values():
         if v.isValid():
           hashKey = v
-      check hashKey != default(HashKey)
+      check hashKey != default(NodeKey)
       var snapshotContainsHashKey = false
       for k, v in tx3.snapshot.vtx:
         if v[1] == hashKey:
@@ -289,7 +289,7 @@ suite "Aristo TxFrame":
         snapshotContainsHashKey
         tx2.fetchStateRoot() == tx3.fetchStateRoot()
 
-  test "Frames using moveParentHashKeys parameter - moved from persist":
+  test "Frames using moveParentKeys parameter - moved from persist":
     let
       tx0 = db.txFrameBegin(db.baseTxFrame())
       tx1 = db.txFrameBegin(tx0)
@@ -301,7 +301,7 @@ suite "Aristo TxFrame":
       tx0.kMap.len() == 0
       tx1.kMap.len() == 1
 
-    discard db.txFrameBegin(tx1, moveParentHashKeys = true)
+    discard db.txFrameBegin(tx1, moveParentKeys = true)
 
     # Check that we can still persist the moved from txFrame
     tx1.checkpoint(1, skipSnapshot = true)
@@ -319,7 +319,7 @@ suite "Aristo TxFrame":
       tx.fetchAccount(acc1[0]).isOk()
       tx.fetchAccount(acc2[0]).isOk()
 
-  test "Frames using moveParentHashKeys parameter - moved to persist":
+  test "Frames using moveParentKeys parameter - moved to persist":
     let
       tx0 = db.txFrameBegin(db.baseTxFrame())
       tx1 = db.txFrameBegin(tx0)
@@ -331,7 +331,7 @@ suite "Aristo TxFrame":
       tx0.kMap.len() == 0
       tx1.kMap.len() == 1
 
-    let tx2 = db.txFrameBegin(tx1, moveParentHashKeys = true)
+    let tx2 = db.txFrameBegin(tx1, moveParentKeys = true)
 
     # Check that we can still persist the moved to txFrame
     tx2.checkpoint(2, skipSnapshot = true)

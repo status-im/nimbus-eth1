@@ -577,13 +577,13 @@ proc validateBlock(
     return err(error)
 
   let
-    # As a memory optimization we move the HashKeys (kMap) stored in the
+    # As a memory optimization we move the node keys (kMap) stored in the
     # parent txFrame to the new txFrame unless the block number is one
     # greater than a block which is expected to be persisted based on the
     # persistBatchSize
-    moveParentHashKeys =
+    moveParentKeys =
       c.persistBatchSize > 1 and (blk.header.number mod c.persistBatchSize) != 1
-    txFrame = parentFrame.txFrameBegin(moveParentHashKeys)
+    txFrame = parentFrame.txFrameBegin(moveParentKeys)
   # BLOCKHASH resolves along the block's own branch
   txFrame.blockHashFn = branchBlockHashFn(parent, blk.header.number, blockHash)
 
