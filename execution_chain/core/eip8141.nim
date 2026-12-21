@@ -20,11 +20,16 @@ import
   ../constants,
   ../compile_info,
   ../transaction/call_types,
-  ./eip8141_hash
+  ./tx_hash
 
-export eip8141_hash
+export tx_hash
 
 from ./eip8037 import CREATE_ACCOUNT_STATE_GAS
+
+static:
+  doAssert constants.PROOF_CLAIM_LENGTH == transactions_rlp.EIP8141_PROOF_CLAIM_LENGTH
+  doAssert constants.PROOF_MODE == transactions_rlp.EIP8141_PROOF_MODE
+  doAssert constants.MAX_FRAMES == transactions_rlp.EIP8141_MAX_FRAMES
 
 func zeroMsg(msg: openArray[byte]): bool =
   for x in msg:

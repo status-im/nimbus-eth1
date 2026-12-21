@@ -26,7 +26,7 @@ type
   RdbCacheKey* = distinct uint64
     ## 8-byte LRU key for a `RootedVertexID`, see `cacheKey`
 
-  RdbKeyVal* = tuple[key: HashKey, check: uint32]
+  RdbKeyVal* = tuple[key: NodeKey, check: uint32]
   RdbBranchVal* = tuple[startVid: VertexID, used: uint16, check: uint32]
 
   RdbKeyLru* = ConcurrentLruCache[RdbCacheKey, RdbKeyVal]
@@ -100,7 +100,7 @@ template del*[V](lru: var ConcurrentLruCache[RdbCacheKey, V], rvid: RootedVertex
 template put*(
     lru: var RdbKeyLru,
     rvid: RootedVertexID,
-    key: HashKey,
+    key: NodeKey,
 ) =
   let
     kc = rvid.cacheKey()
@@ -110,7 +110,7 @@ template put*(
 template update*(
     lru: var RdbKeyLru,
     rvid: RootedVertexID,
-    key: HashKey,
+    key: NodeKey,
 ): bool =
   let
     kc = rvid.cacheKey()

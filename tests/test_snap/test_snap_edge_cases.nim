@@ -26,7 +26,7 @@ func x(s: string): seq[byte] =
   except:
     discard
 
-func k(s: string): HashKey = HashKey.fromBytes(s.x).value
+func k(s: string): NodeKey = Hash32.copyFrom(s.x).to(NodeKey)
 
 let sample =
   # From InvalidBlocks/bc4895-withdrawals/twoIdenticalIndex.json

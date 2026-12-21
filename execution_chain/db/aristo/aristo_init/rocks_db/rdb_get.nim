@@ -45,7 +45,7 @@ when defined(metrics):
     )
     rdbKeyLruStatsMetric {.used.} = RdbKeyLruCounter.newCollector(
       "aristo_rdb_key_lru_total",
-      "HashKey LRU lookup",
+      "NodeKey LRU lookup",
       labels = ["state", "hit"],
       standardType = "counter",
     )
@@ -131,7 +131,7 @@ proc getAdm*(rdb: RdbInst): Result[seq[byte], (AristoError, string)] =
 
 proc getKey*(
     rdb: var RdbInst, rvid: RootedVertexID, flags: set[GetVtxFlag]
-): Result[(HashKey, VertexRef), (AristoError, string)] =
+): Result[(NodeKey, VertexRef), (AristoError, string)] =
   block:
     # Try LRU cache first
     if GetVtxFlag.PeekCache in flags:
@@ -150,7 +150,7 @@ proc getKey*(
     rdb.rdVtxLru.withPeek(rvid, cached):
       let vtx = cached.data().deblobify(VertexRef).expect("valid data in db")
       if vtx.vType in Leaves:
-        return ok((VOID_HASH_KEY, vtx))
+        return ok((VOID_NODE_KEY, vtx))
 
   # Otherwise fetch from backend database
   var
@@ -164,11 +164,11 @@ proc getKey*(
     return err((errSym, error))
 
   if not gotData:
-    return ok((VOID_HASH_KEY, nil))
+    return ok((VOID_NODE_KEY, nil))
 
   vtxBuf.n = typeof(vtxBuf.n)(dataLen)
 
-  let res = vtxBuf.data().deblobify(HashKey)
+  let res = vtxBuf.data().deblobify(NodeKey)
 
   # Update cache and return - in peek mode, avoid evicting cache items
   if res.isSome() and
@@ -184,7 +184,7 @@ proc getKey*(
     else:
       nil
 
-  ok (res.valueOr(VOID_HASH_KEY), vtx)
+  ok (res.valueOr(VOID_NODE_KEY), vtx)
 
 func cmpKeyBuf(a, b: RVidBuf): int =
   let n = min(int(a.len), int(b.len))
@@ -196,7 +196,7 @@ func cmpKeyBuf(a, b: RVidBuf): int =
 proc getKeys*(
     rdb: var RdbInst,
     rvids: openArray[RootedVertexID],
-    keyvtxs: var openArray[(HashKey, VertexRef)],
+    keyvtxs: var openArray[(NodeKey, VertexRef)],
     flags: set[GetVtxFlag],
 ): Result[void, (AristoError, string)] =
   doAssert rvids.len <= MAX_KEYS_FETCH and keyvtxs.len == rvids.len
@@ -228,7 +228,7 @@ proc getKeys*(
             leafVtx = cached.data().deblobify(VertexRef).expect("valid data in db")
 
         if not leafVtx.isNil:
-          keyvtxs[i] = (VOID_HASH_KEY, leafVtx)
+          keyvtxs[i] = (VOID_NODE_KEY, leafVtx)
           break lookup
 
       fetchIdxs[nFetch] = uint8 i
@@ -276,14 +276,14 @@ proc getKeys*(
     let i = int fetchIdxs[j]
 
     if not valueSlices[j].found:
-      keyvtxs[i] = (VOID_HASH_KEY, VertexRef(nil))
+      keyvtxs[i] = (VOID_NODE_KEY, VertexRef(nil))
       continue
 
     vtxBufs[j].n = typeof(vtxBufs[j].n)(valueSlices[j].len)
 
     let
       rvid = rvids[i]
-      res = vtxBufs[j].data().deblobify(HashKey)
+      res = vtxBufs[j].data().deblobify(NodeKey)
 
     if res.isSome() and
         (GetVtxFlag.PeekCache notin flags or rdb.rdKeyLru.len < rdb.rdKeyLru.capacity):
@@ -297,7 +297,7 @@ proc getKeys*(
         (res.value(), VertexRef(nil))
       else:
         (
-          VOID_HASH_KEY,
+          VOID_NODE_KEY,
           vtxBufs[j].data().deblobify(VertexRef).expect("valid data in db"),
         )
 
