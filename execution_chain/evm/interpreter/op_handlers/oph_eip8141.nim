@@ -24,11 +24,15 @@ import
 from ../../../core/eip8141 import
   resolveFrameTarget,
   attemptApproval,
+  claimLength,
   provesClaim
 
 from ../../../constants import
   APPROVE_SCOPE_MASK,
   ATOMIC_BATCH_FLAG,
+  CLAIM_LENGTHS_SIZE,
+  MAX_CLAIM_FIELD_LENGTH,
+  MIN_CLAIM_FIELD_LENGTH,
   PROOF_MODE
 
 proc approveOp(cpt: VmCpt): EvmResultVoid =
@@ -82,7 +86,6 @@ const
   TXPARAM_MAX_PRIORITY_FEE_PER_GAS = 0x03
   TXPARAM_MAX_FEE = 0x04
   TXPARAM_BLOB_COUNT = 0x07
-  TXPARAM_SIG_HASH = 0x08
   TXPARAM_FRAME_COUNT = 0x09
   TXPARAM_CURRENT_FRAME_INDEX = 0x0A
   TXPARAM_STATE_GAS_LEFT = 0x0B
@@ -112,8 +115,6 @@ func txParamOp(cpt: VmCpt): EvmResultVoid =
     value = tx.maxFeePerGas
   of TXPARAM_BLOB_COUNT:
     value = tx.versionedHashes.len.u256
-  of TXPARAM_SIG_HASH:
-    value.initFromBytesBE(vmState.frameCtx.signatureHash.data)
   of TXPARAM_FRAME_COUNT:
     value = tx.frames.len.u256
   of TXPARAM_CURRENT_FRAME_INDEX:
@@ -256,13 +257,17 @@ func frameParamOp(cpt: VmCpt): EvmResultVoid =
   cpt.stack.lsTop value
   ok()
 
-func hasClaimOp(cpt: VmCpt): EvmResultVoid =
+proc hasClaimOp(cpt: VmCpt): EvmResultVoid =
   ## 0xb4, Tests whether the transaction proves a claim.
+  const
+    minClaimLength = CLAIM_LENGTHS_SIZE + 2 * MIN_CLAIM_FIELD_LENGTH
+    maxClaimLength = CLAIM_LENGTHS_SIZE + 2 * MAX_CLAIM_FIELD_LENGTH
+
   ? cpt.stack.lsCheck(3)
   let
     verifier = cpt.stack.lsPeekBytes32(^1)
-    key = cpt.stack.lsPeekBytes32(^2)
-    msg = cpt.stack.lsPeekBytes32(^3)
+    offset = cpt.stack.lsPeekMemRef(^2)
+    length = cpt.stack.lsPeekInt(^3)
     vmState = cpt.vmState
   cpt.stack.lsShrink(2)
 
@@ -270,13 +275,28 @@ func hasClaimOp(cpt: VmCpt): EvmResultVoid =
   if not vmState.frameEnabled:
     return err(opErr(EvmInvalidParam))
 
-  let proven = provesClaim(
-    vmState.getTransaction()[],
-    vmState.signatureHash,
-    verifier,
-    key,
-    msg
-  )
+  # "If `length` is outside 66 to 130 inclusive, the instruction costs 3 gas
+  # and returns `0` without accessing memory."
+  if length < minClaimLength.u256 or length > maxClaimLength.u256:
+    ? cpt.opcodeGasCost(HasClaim,
+      cpt.gasCosts[HasClaim].m_handler(cpt.memory.len, 0, 0),
+      reason = "HasClaim")
+    cpt.stack.lsTop 0.u256
+    return ok()
+
+  let len = length.truncate(int)
+  ? cpt.opcodeGasCost(HasClaim,
+    cpt.gasCosts[HasClaim].m_handler(cpt.memory.len, offset, len),
+    reason = "HasClaim")
+
+  cpt.memory.extend(offset, len)
+  let proven =
+    claimLength(cpt.memory.read(offset, len)) == Opt.some(len) and
+    provesClaim(
+      vmState.getTransaction()[],
+      vmState.signatureHash,
+      verifier,
+      cpt.memory.read(offset, len))
 
   if proven:
     cpt.stack.lsTop 1.u256

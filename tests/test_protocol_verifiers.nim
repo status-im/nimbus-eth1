@@ -18,12 +18,12 @@ func addressKey(address: Address): seq[byte] =
   @(address.to(Bytes32).data)
 
 func secp256k1Input(key: Address, msg: Hash32, sig: openArray[byte]): seq[byte] =
-  # key || msg || v || r || s, with `sig` in `r || s || v` form
-  addressKey(key) & @(msg.data) & @[sig[64]] & @(sig.toOpenArray(0, 63))
+  # 0x2020 || key || msg || v || r || s, with `sig` in `r || s || v` form
+  @[32'u8, 32] & addressKey(key) & @(msg.data) & @[sig[64]] & @(sig.toOpenArray(0, 63))
 
-func leanSphincsInput(key: Bytes32, pk: openArray[byte], sigLen = 5646): seq[byte] =
-  # key || msg || pk || signature
-  @(key.data) & newSeq[byte](32) & @pk & newSeq[byte](sigLen)
+func leanSphincsInput(pk: openArray[byte], sigLen = 5646): seq[byte] =
+  # 36 || 32 || pk || msg || signature
+  @[36'u8, 32] & @pk & newSeq[byte](32) & newSeq[byte](sigLen)
 
 suite "EIP-8141 protocol verifiers":
   let
@@ -47,24 +47,24 @@ suite "EIP-8141 protocol verifiers":
 
   test "secp256k1 rejects zero r and zero s":
     var zeroR = secp256k1Input(signer, msg, sig)
-    for i in 65 .. 96: zeroR[i] = 0
+    for i in 67 .. 98: zeroR[i] = 0
     check not verify(SECP256K1_VERIFIER_ADDRESS, zeroR)
 
     var zeroS = secp256k1Input(signer, msg, sig)
-    for i in 97 .. 128: zeroS[i] = 0
+    for i in 99 .. 130: zeroS[i] = 0
     check not verify(SECP256K1_VERIFIER_ADDRESS, zeroS)
+
+  test "secp256k1 rejects claims whose lengths are not 32 and 32":
+    var otherLengths = secp256k1Input(signer, msg, sig)
+    otherLengths[0] = 31
+    otherLengths[1] = 33
+    check not verify(SECP256K1_VERIFIER_ADDRESS, otherLengths)
 
   let pk = newSeq[byte](36)
 
-  test "leanSPHINCS claim fails when the key is not the hash of the public key":
-    var key = Bytes32(keccak256(pk))
-    key.data[31] = key.data[31] xor 1
-    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(key, pk))
-
   test "leanSPHINCS rejects proofs of another length":
-    let key = Bytes32(keccak256(pk))
-    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(key, pk, 5645))
-    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(key, pk, 5647))
+    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(pk, 5645))
+    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(pk, 5647))
 
   test "0x81a2 is not a protocol verifier":
     const address81a2 = address"0x00000000000000000000000000000000000081a2"

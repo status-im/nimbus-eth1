@@ -1757,7 +1757,7 @@ proc rpcMain*() =
             flags: Quantity(0),
             target: Opt.some(address"0x000000000000000000000000000000000000dead"),
             executionGas: Quantity(0x7e5'u64),
-            stateGas: Quantity(0xffffffffffffc760'u64))]),
+            stateGas: Quantity(0xffffffffffffd318'u64))]),
         )
 
       try:
@@ -1777,7 +1777,7 @@ proc rpcMain*() =
             flags: Quantity(0),
             target: Opt.some(address"0x000000000000000000000000000000000000dead"),
             executionGas: Quantity(0),
-            stateGas: Quantity(0xffffffffffffcf45'u64))]),
+            stateGas: Quantity(0xffffffffffffdafd'u64))]),
         )
 
       try:

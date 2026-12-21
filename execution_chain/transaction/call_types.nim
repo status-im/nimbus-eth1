@@ -18,7 +18,8 @@ import
   ../common/hardforks,
   ../evm/types,
   ../evm/internals,
-  ../core/[eip7702, eip8037],
+  ../evm/protocol_verifiers,
+  ../core/[eip7702, eip8037, eip8141_hash],
   ../constants
 
 export types
@@ -76,10 +77,11 @@ const
 
 const
   TX_DATA_TOKEN_STANDARD = 4
-  TX_FRAME_INTRINSIC = TX_BASE_COST_2780
+  TX_FRAME_INTRINSIC = 9000
   TX_PER_FRAME = 475
   TX_DATA_TOKEN_FLOOR = 16
   TX_FRAME_FLOOR_PER_BYTE = 4 * TX_DATA_TOKEN_FLOOR
+  PROOF_FLOOR_GAS_PER_BYTE = 48
 
 func countTokensInData(data: openArray[byte]): int =
   # Count the data tokens in arbitrary input bytes.
@@ -99,17 +101,25 @@ func countTokensInData(data: openArray[byte]): int =
 func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
   var
     tokens = 0
-    contentBytes = 0
+    floorGas = 0
     valueTransferGas = 0.GasInt
 
   for frame in tx.frames:
+    var proofBytes = 0
     if frame.mode == PROOF_MODE:
-      let proofLength = frame.data.len - PROOF_CLAIM_LENGTH
-      tokens += countTokensInData(frame.data.toOpenArray(0, PROOF_CLAIM_LENGTH-1))
-      tokens += proofLength * 4
+      # A proof is elided from the signature hash, so it is priced as if
+      # all non-zero.
+      let claimLength = claimEnd(frame.data)
+      tokens += countTokensInData(frame.data.toOpenArray(0, claimLength-1))
+      tokens += (frame.data.len - claimLength) * 4
+      # A protocol verifier accepts only a valid proof of one fixed length,
+      # so its proof cannot carry arbitrary data.
+      if frame.target.isSome and frame.target.value in PROTOCOL_VERIFIERS:
+        proofBytes = frame.data.len - claimLength
     else:
       tokens += countTokensInData(frame.data)
-    contentBytes += getEncodedLength(frame)
+    floorGas += (getEncodedLength(frame) - proofBytes) * TX_FRAME_FLOOR_PER_BYTE +
+      proofBytes * PROOF_FLOOR_GAS_PER_BYTE
     if frame.value.isZero.not and
        frame.target.isSome and
        frame.target.value != tx.sender:
@@ -120,8 +130,7 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
       tx.frames.len.GasInt * TX_PER_FRAME +
       valueTransferGas +
       tokens.GasInt * TX_DATA_TOKEN_STANDARD,
-    floorDataGas: GasInt(TX_FRAME_INTRINSIC +
-      contentBytes * TX_FRAME_FLOOR_PER_BYTE),
+    floorDataGas: GasInt(TX_FRAME_INTRINSIC + floorGas),
   )
 
 func intrinsicGas*(tx: Transaction, hardFork: HardFork, sender: Address): IntrinsicGas =

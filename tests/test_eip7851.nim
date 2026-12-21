@@ -18,7 +18,7 @@ import
   ../execution_chain/evm/[state, types, protocol_verifiers],
   ../execution_chain/evm/interpreter/gas_meter,
   ../execution_chain/db/ledger,
-  ../execution_chain/core/eip7702,
+  ../execution_chain/core/[eip7702, eip8037],
   ../execution_chain/transaction/call_evm,
   ../execution_chain/transaction/frame_processing {.all.}
 
@@ -98,11 +98,68 @@ suite "EIP-7851 SETSELFDELEGATE":
     check vmState.callAuthority().isError
     check vmState.ledger.getCode(authority).bytes() == selfDelegate
 
+proc create(vmState: BaseVMState, initcode: seq[byte]): CallResult =
+  # A contract-creation transaction from `sender`, a top-level frame
+  let tx = signTransaction(Transaction(
+    txType: TxEip1559, chainId: vmState.com.chainId, nonce: 0,
+    gasLimit: 1_000_000, maxFeePerGas: 10.u256, maxPriorityFeePerGas: 1.u256,
+    payload: initcode), key)
+  txCallEvm(tx, sender, vmState, IntrinsicGas(), CallResult)
+
+suite "EIP-7851 SETSELFDELEGATE in initcode":
+  let
+    selfDelegate = push20(delegate) & @[SetSelfDelegateOp]
+    # 4 x PUSH1 0, PUSH20 wallet, GAS, DELEGATECALL, POP
+    delegateCallWallet =
+      @[0x60'u8, 0, 0x60, 0, 0x60, 0, 0x60, 0] & push20(wallet) & @[0x5a'u8, 0xf4, 0x50]
+    indicator = @(addressToDisabledDelegation(delegate))
+
+  test "the creation deposits the indicator as the account's code":
+    let vmState = setup(@[], @[])
+    defer: vmState.dispose()
+    let res = vmState.create(selfDelegate)
+    check not res.isError
+    check vmState.ledger.getCode(res.contractAddress).bytes() == indicator
+    check vmState.ledger.getPendingDelegation(res.contractAddress).isNone
+
+  test "the indicator is charged as a code deposit, without the write gas":
+    let
+      withIndicator = setup(@[], @[])
+      without = setup(@[], @[])
+    defer:
+      withIndicator.dispose()
+      without.dispose()
+    let
+      deposited = withIndicator.create(selfDelegate)
+      # PUSH20 delegate, POP, STOP
+      empty = without.create(push20(delegate) & @[0x50'u8, 0x00])
+    check not deposited.isError
+    check not empty.isError
+    # SETSELFDELEGATE against POP, then the code hash and the state of 23 bytes
+    check deposited.gasUsed - empty.gasUsed ==
+      GasInt((100 - 2) + 6 + 23 * COST_PER_STATE_BYTE)
+
+  test "code that the initcode runs with DELEGATECALL can record it":
+    let vmState = setup(@[], selfDelegate)
+    defer: vmState.dispose()
+    let res = vmState.create(delegateCallWallet & @[0x00'u8])
+    check not res.isError
+    check vmState.ledger.getCode(res.contractAddress).bytes() == indicator
+
+  test "returned data fails the creation":
+    let vmState = setup(@[], selfDelegate)
+    defer: vmState.dispose()
+    # PUSH1 1, PUSH1 0, RETURN: one byte of return data
+    let res = vmState.create(delegateCallWallet & @[0x60'u8, 1, 0x60, 0, 0xf3])
+    check res.isError
+    check vmState.ledger.getCode(res.contractAddress).len == 0
+    check vmState.ledger.getPendingDelegation(res.contractAddress).isNone
+
 suite "EIP-8141 set-delegate operation":
   let
     selector = @[0xca'u8, 0x5e, 0xb5, 0xe1]
 
-  proc run(data: seq[byte], claim = true): (uint, GasInt, BaseVMState) =
+  proc run(data: seq[byte], claim = true, msgLength = 32'u8): (uint, GasInt, BaseVMState) =
     # The proof frame claims a secp256k1 signature of `sender` over the
     # signature hash (a zero `msg` resolves to it); claims are checked
     # before frames run, so the proof itself is not verified here.
@@ -114,13 +171,14 @@ suite "EIP-8141 set-delegate operation":
       tx.frames.insert(TransactionFrame(
         mode: PROOF_MODE,
         target: Opt.some(SECP256K1_VERIFIER_ADDRESS),
-        data: @(sender.to(Bytes32).data) & newSeq[byte](32 + 65)), 0)
+        data: @[32'u8, msgLength] & @(sender.to(Bytes32).data) &
+          newSeq[byte](msgLength.int + 65)), 0)
     let vmState = initVMEnv("Bogota")
     vmState.mutateLedger:
       ledger.setBalance(sender, 1.u256)
     vmState.txCtx.tx = addr tx
     vmState.enableFrame()
-    vmState.frameCtx.signatureHash = keccak256("signature hash".toBytes)
+    vmState.frameCtx.signatureHash[0 .. 31] = keccak256("signature hash".toBytes).data
     vmState.frameCtx.snapshot.stateGasLeft = 1_000_000
     var gasMeter = GasMeter.init(100_000)
     let status = executeDefaultSetDelegateCode(vmState, tx.frames[^1], gasMeter)
@@ -151,6 +209,12 @@ suite "EIP-8141 set-delegate operation":
 
   test "without a secp256k1 claim of the sender it reverts":
     let (status, _, vmState) = run(selector & @(delegate.data), claim = false)
+    defer: vmState.dispose()
+    check status == FRAME_STATUS_FAILURE
+    check vmState.ledger.getPendingDelegation(sender).isNone
+
+  test "a claim over the 40-byte signature hash does not count":
+    let (status, _, vmState) = run(selector & @(delegate.data), msgLength = 40)
     defer: vmState.dispose()
     check status == FRAME_STATUS_FAILURE
     check vmState.ledger.getPendingDelegation(sender).isNone

@@ -1996,6 +1996,29 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(payer),
         gasLimit: senderGas)
 
+  test "a frame transaction's intrinsic cost starts at 9000":
+    # FRAME_TX_INTRINSIC_COST and FRAME_TX_PER_FRAME_COST for one frame
+    # without data or value
+    let tx = frameTx(50_000)
+    check tx.intrinsicGas(Bogota, tx.sender).execution == GasInt(9_000 + 475)
+
+  test "a protocol verifier's proof costs 48 gas per byte in the floor":
+    proc floorWithProof(verifier: Address): GasInt =
+      # A secp256k1 claim and its 65-byte proof
+      var tx = frameTx(50_000)
+      tx.frames.insert(TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(verifier),
+        gasLimit: 3_000,
+        data: @[32'u8, 32] & newSeqWith(32, 1'u8) & newSeq[byte](32 + 65)), 0)
+      tx.intrinsicGas(Bogota, tx.sender).floorDataGas
+
+    let
+      protocolVerifier = address"0x00000000000000000000000000000000000081a1"
+      contractVerifier = address"0x0000000000000000000000000000000000001234"
+    check floorWithProof(contractVerifier) - floorWithProof(protocolVerifier) ==
+      GasInt(65 * (64 - 48))
+
   test "a proof frame shorter than its claim is rejected before its intrinsic gas is computed":
     let shortProof = TransactionFrame(
       mode: PROOF_MODE,
@@ -2008,6 +2031,26 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     check validateTxBasic(env.com, tx, tx.sender, Bogota).isErr
     xp.checkAddTx(tx, txErrorBasicValidation)
     check xp.vmState.processTransaction(tx, tx.sender).isErr
+
+  test "claim fields are 32 to 64 bytes long and the key is not zero":
+    proc validClaim(data: seq[byte]): bool =
+      var tx = frameTx(50_000)
+      tx.frames.insert(TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
+        gasLimit: 3_000,
+        data: data), 0)
+      validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+
+    let key = newSeqWith(65, 1'u8)
+    check validClaim(@[64'u8, 64] & key[0 ..< 64] & newSeq[byte](64))
+    for data in [
+        @[31'u8, 32] & key[0 ..< 31] & newSeq[byte](32),
+        @[65'u8, 32] & key & newSeq[byte](32),
+        @[32'u8, 65] & key[0 ..< 32] & newSeq[byte](65),
+        @[32'u8, 32] & newSeq[byte](64),
+        @[32'u8, 32] & key[0 ..< 32] & newSeq[byte](31)]:
+      check not validClaim(data)
 
   test "validation prefix at MAX_VERIFY_GAS is admitted, one gas over is rejected":
     let
