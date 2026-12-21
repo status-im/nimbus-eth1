@@ -11,12 +11,13 @@
 {.push raises: [].}
 
 import
-  std/math,
+  std/[math, typetraits],
   eth/[common/eth_types_rlp, trie/ordered_trie],
   stew/byteutils,
   stew/assign2,
   nimcrypto/sha2,
-  ../constants
+  ../constants,
+  ../core/eip8141_hash
 
 from beacon_chain/spec/datatypes/constants import
   DEPOSIT_REQUEST_TYPE, WITHDRAWAL_REQUEST_TYPE, CONSOLIDATION_REQUEST_TYPE,
@@ -31,8 +32,75 @@ const
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE* = 0x05'u8
   BUILDER_PQ_REGISTRATION_REQUEST_TYPE* = 0x06'u8
 
-template calcTxRoot*(transactions: openArray[Transaction]): Root =
-  orderedTrieRoot(transactions)
+# EIP-8141: for a frame transaction, the transaction trie and the receipt trie
+# hold `FRAME_TX_TYPE || hash_tree_root`, in place of the EIP-2718 encoding.
+
+proc appendFrameTrieValue(w: var RlpBufWriter, root: Root40) =
+  w.appendRawBytes([byte(TxEip8141)])
+  w.appendRawBytes(root)
+
+type
+  TrieTransaction = object
+    tx: ptr Transaction
+    root: Root40 ## `hash_tree_root` of a frame transaction
+
+proc append(w: var RlpBufWriter, item: TrieTransaction) =
+  if item.tx[].txType == TxEip8141:
+    w.appendFrameTrieValue(item.root)
+  else:
+    w.append(item.tx[])
+
+func calcTxRoot*(transactions: openArray[Transaction]): Root =
+  var hasFrameTx = false
+  for tx in transactions:
+    if tx.txType == TxEip8141:
+      hasFrameTx = true
+      break
+  if not hasFrameTx:
+    return orderedTrieRoot(transactions)
+
+  # The trie encodes each of its values twice, so hash the frame transactions
+  # ahead of it.
+  var items = newSeq[TrieTransaction](transactions.len)
+  for i in 0 ..< transactions.len:
+    items[i].tx = addr transactions[i]
+    if transactions[i].txType == TxEip8141:
+      items[i].root = computeFrameTransactionRoot(transactions[i])
+  orderedTrieRoot(items)
+
+type
+  TrieEncodedTransaction = object
+    encoded: ptr UncheckedArray[byte]
+    len: int
+    isFrameTx: bool
+    root: Root40 ## `hash_tree_root` of a frame transaction
+
+proc append(w: var RlpBufWriter, item: TrieEncodedTransaction) =
+  if item.isFrameTx:
+    w.appendFrameTrieValue(item.root)
+  else:
+    w.appendRawBytes(item.encoded.toOpenArray(0, item.len - 1))
+
+func encodedTxRoot(items: openArray[TrieEncodedTransaction]): Root =
+  # Not generic, for `orderedTrieRoot` to find `append` in this module.
+  orderedTrieRoot(items)
+
+func calcTxRoot*[T: seq[byte] | distinct](
+    encodedTxs: openArray[T], transactions: openArray[Transaction]): Root =
+  ## The transactions root of `transactions`, given the EIP-2718 encodings
+  ## that they were decoded from: these are hashed as they are, in place of
+  ## encoding the transactions again.
+  doAssert encodedTxs.len == transactions.len
+  var items = newSeq[TrieEncodedTransaction](encodedTxs.len)
+  for i in 0 ..< encodedTxs.len:
+    template encoded(): seq[byte] = distinctBase(encodedTxs[i])
+    if transactions[i].txType == TxEip8141:
+      items[i].isFrameTx = true
+      items[i].root = computeFrameTransactionRoot(transactions[i])
+    elif encoded.len > 0:
+      items[i].encoded = cast[ptr UncheckedArray[byte]](addr encoded[0])
+      items[i].len = encoded.len
+  encodedTxRoot(items)
 
 template calcWithdrawalsRoot*(withdrawals: openArray[Withdrawal]): Root =
   orderedTrieRoot(withdrawals)
@@ -85,60 +153,80 @@ func txLogsBloom*(rec: StoredReceipt): Bloom =
     bloom.accumLogsBloom(frame.logs)
   bloom
 
-proc appendNetworkReceipt(w: var RlpBufWriter, r: StoredReceipt, bloom: Bloom) =
-  ## Network `Receipt` wire format (bloom included) borrowing the stored
-  ## receipt's logs instead of copying them
-  if r.receiptType in {Eip2930Receipt, Eip1559Receipt, Eip4844Receipt, Eip7702Receipt, Eip8141Receipt}:
+proc appendTrieReceipt(w: var RlpBufWriter, r: StoredReceipt, bloom: Bloom) =
+  ## The value that the receipt trie holds for a receipt with the given
+  ## bloom, borrowing the stored receipt's logs instead of copying them
+  if r.receiptType in {Eip2930Receipt, Eip1559Receipt, Eip4844Receipt, Eip7702Receipt}:
     w.appendRawBytes([r.receiptType.uint8])
 
-  if r.receiptType == Eip8141Receipt:
-    w.withListLen(ww):
-      ww.append(r.cumulativeGasUsed)
-      ww.append(r.payer)
-      ww.append(r.frameReceipts)
-  else:
-    w.withListLen(ww):
-      if r.isHash:
-        ww.append(r.hash)
-      else:
-        ww.append(r.status.uint8)
-      ww.append(r.cumulativeGasUsed)
-      ww.append(bloom)
-      ww.append(r.logs)
+  w.withListLen(ww):
+    if r.isHash:
+      ww.append(r.hash)
+    else:
+      ww.append(r.status.uint8)
+    ww.append(r.cumulativeGasUsed)
+    ww.append(bloom)
+    ww.append(r.logs)
 
 type
-  NetworkFormatReceipt = distinct StoredReceipt
-
-  ReceiptWithBloom = object
+  TrieReceipt = object
     rec: ptr StoredReceipt
     bloom: ptr Bloom
+      ## nil when the bloom is to be computed from the logs
+    root: Root40 ## `hash_tree_root` of a frame transaction's receipt
 
-proc append(w: var RlpBufWriter, rec: NetworkFormatReceipt) =
-  template r(): StoredReceipt = StoredReceipt(rec)
-  w.appendNetworkReceipt(r, calcLogsBloom(r.logs))
+proc append(w: var RlpBufWriter, item: TrieReceipt) =
+  if item.rec[].receiptType == Eip8141Receipt:
+    w.appendFrameTrieValue(item.root)
+  elif item.bloom.isNil:
+    w.appendTrieReceipt(item.rec[], calcLogsBloom(item.rec[].logs))
+  else:
+    w.appendTrieReceipt(item.rec[], item.bloom[])
 
-proc append(w: var RlpBufWriter, item: ReceiptWithBloom) =
-  w.appendNetworkReceipt(item.rec[], item.bloom[])
+func initTrieReceipt(rec: ptr StoredReceipt, bloom: ptr Bloom): TrieReceipt =
+  # The trie encodes each of its values twice, so hash the receipts of the
+  # frame transactions ahead of it.
+  var item = TrieReceipt(rec: rec, bloom: bloom)
+  if rec[].receiptType == Eip8141Receipt:
+    item.root = computeFrameReceiptRoot(rec[])
+  item
 
 func calcReceiptsRoot*(receipts: openArray[StoredReceipt]): Root =
   if receipts.len == 0:
     return EMPTY_ROOT_HASH
-  orderedTrieRoot(
-    cast[ptr UncheckedArray[NetworkFormatReceipt]](addr receipts[0])
-      .toOpenArray(0, receipts.high))
+  var items = newSeq[TrieReceipt](receipts.len)
+  for i in 0 ..< receipts.len:
+    items[i] = initTrieReceipt(addr receipts[i], nil)
+  orderedTrieRoot(items)
 
 func calcReceiptsRoot*(
     receipts: openArray[StoredReceipt], blooms: openArray[Bloom]): Root =
   doAssert receipts.len == blooms.len
   if receipts.len == 0:
     return EMPTY_ROOT_HASH
-  var items = newSeq[ReceiptWithBloom](receipts.len)
+  var items = newSeq[TrieReceipt](receipts.len)
   for i in 0 ..< receipts.len:
-    items[i] = ReceiptWithBloom(rec: addr receipts[i], bloom: addr blooms[i])
+    items[i] = initTrieReceipt(addr receipts[i], addr blooms[i])
   orderedTrieRoot(items)
 
-template calcReceiptsRoot*(receipts: openArray[Receipt]): Root =
-  orderedTrieRoot(receipts)
+type
+  TrieNetworkReceipt = object
+    rec: ptr Receipt
+    root: Root40 ## `hash_tree_root` of a frame transaction's receipt
+
+proc append(w: var RlpBufWriter, item: TrieNetworkReceipt) =
+  if item.rec[].receiptType == Eip8141Receipt:
+    w.appendFrameTrieValue(item.root)
+  else:
+    w.append(item.rec[])
+
+func calcReceiptsRoot*(receipts: openArray[Receipt]): Root =
+  var items = newSeq[TrieNetworkReceipt](receipts.len)
+  for i in 0 ..< receipts.len:
+    items[i].rec = addr receipts[i]
+    if receipts[i].receiptType == Eip8141Receipt:
+      items[i].root = computeFrameReceiptRoot(receipts[i])
+  orderedTrieRoot(items)
 
 func calcRequestsHash*(requests: varargs[tuple[reqType: byte, data: seq[byte]]]): Hash32 =
   func calcHash(reqType: byte, data: openArray[byte]): Hash32 =

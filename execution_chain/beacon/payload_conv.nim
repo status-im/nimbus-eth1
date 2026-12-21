@@ -12,14 +12,12 @@
 import
   ./web3_eth_conv,
   eth/common/eth_types_rlp,
-  eth/trie/ordered_trie
+  eth/trie/ordered_trie,
+  ../utils/utils
 
 # ------------------------------------------------------------------------------
 # Private helpers
 # ------------------------------------------------------------------------------
-
-template append(w: var (RlpWriter | RlpBufWriter), typedTransaction: TypedTransaction) =
-  w.appendRawBytes(distinctBase typedTransaction)
 
 template append(w: var (RlpWriter | RlpBufWriter), withdrawalV1: WithdrawalV1) =
   w.append blocks.Withdrawal(
@@ -35,9 +33,6 @@ func wdRoot(list: openArray[WithdrawalV1]): Hash32 =
 func wdRoot(x: Opt[seq[WithdrawalV1]]): Opt[Hash32] =
   if x.isNone: Opt.none(Hash32)
   else: Opt.some(wdRoot x.value)
-
-func txRoot(list: openArray[Web3Tx]): Hash32 =
-  orderedTrieRoot(list)
 
 func balHash(bal: Opt[seq[byte]]): Opt[Hash32] =
   if bal.isNone():
@@ -72,16 +67,17 @@ func executionPayload*(blk: Block, bal: Opt[BlockAccessListRef]): ExecutionPaylo
     slotNumber   : w3Qty blk.header.slotNumber,
   )
 
-func blockHeader*(p: ExecutionPayload,
-                  parentBeaconBlockRoot: Opt[Hash32],
-                  requestsHash: Opt[Hash32]):
-                    Header =
+func blockHeader(p: ExecutionPayload,
+                 transactionsRoot: Hash32,
+                 parentBeaconBlockRoot: Opt[Hash32],
+                 requestsHash: Opt[Hash32]):
+                   Header =
   Header(
     parentHash     : p.parentHash,
     ommersHash     : EMPTY_UNCLE_HASH,
     coinbase       : p.feeRecipient,
     stateRoot      : p.stateRoot,
-    transactionsRoot: txRoot p.transactions,
+    transactionsRoot: transactionsRoot,
     receiptsRoot   : p.receiptsRoot,
     logsBloom      : p.logsBloom,
     difficulty     : 0.u256,
@@ -112,9 +108,21 @@ func ethBlock*(
   parentBeaconBlockRoot: Opt[Hash32],
   requestsHash: Opt[Hash32]
 ): Block {.gcsafe, raises: [RlpError].} =
-  Block(
-    header      : blockHeader(p, parentBeaconBlockRoot, requestsHash),
+  var blk = Block(
     uncles      : @[],
     transactions: ethTxs p.transactions,
     withdrawals : ethWithdrawals p.withdrawals,
   )
+  # EIP-8141: the transactions trie holds a hash tree root for a frame
+  # transaction, in place of its encoding.
+  blk.header = blockHeader(p, calcTxRoot(p.transactions, blk.transactions),
+    parentBeaconBlockRoot, requestsHash)
+  blk
+
+func blockHeader*(p: ExecutionPayload,
+                  parentBeaconBlockRoot: Opt[Hash32],
+                  requestsHash: Opt[Hash32]):
+                    Header {.raises: [RlpError].} =
+  ## Decodes the transactions of `p`, see `ethBlock`.
+  blockHeader(p, calcTxRoot(p.transactions, ethTxs p.transactions),
+    parentBeaconBlockRoot, requestsHash)

@@ -10,6 +10,7 @@
 import
   eth/trie/ordered_trie,
   eth/common/[headers_rlp, blocks_rlp, receipts, hashes],
+  ../../../execution_chain/utils/utils,
   ./history_content
 
 export history_content
@@ -38,7 +39,7 @@ func validateBlockBody*(body: BlockBody, header: Header): Result[void, string] =
     if body.transactions.len > 0:
       return err("Invalid transactions: expected no transactions")
   else:
-    let calculatedTxsRoot = orderedTrieRoot(body.transactions)
+    let calculatedTxsRoot = calcTxRoot(body.transactions)
     if calculatedTxsRoot != header.txRoot:
       return err(
         "Invalid transactions root: expected " & $header.txRoot & " - got " &
@@ -79,7 +80,7 @@ func validateReceipts*(
   else:
     let receipts = storedReceipts.to(seq[Receipt])
 
-    let calculatedReceiptsRoot = orderedTrieRoot(receipts)
+    let calculatedReceiptsRoot = calcReceiptsRoot(receipts)
     if calculatedReceiptsRoot != header.receiptsRoot:
       err(
         "Unexpected receipt root: expected " & $header.receiptsRoot & " - got " &

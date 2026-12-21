@@ -15,7 +15,8 @@ import
   web3/[eth_api_types, eth_api],
   ./types,
   ../../execution_chain/beacon/web3_eth_conv,
-  ../../execution_chain/core/tx_hash
+  ../../execution_chain/core/tx_hash,
+  ../../execution_chain/utils/utils
 
 proc toTransaction(tx: TransactionObject): Transaction =
   Transaction(
@@ -62,7 +63,7 @@ proc verifyTransactions*(
 ): EngineResult[void] =
   let
     txs = ?toTransactions(transactions)
-    rootHash = orderedTrieRoot(txs)
+    rootHash = calcTxRoot(txs)
 
   if rootHash == txRoot:
     return ok()

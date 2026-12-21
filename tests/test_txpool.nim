@@ -2024,6 +2024,17 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     check floorWithProof(contractVerifier) - floorWithProof(protocolVerifier) ==
       GasInt(65 * (64 - 48))
 
+  test "the floor prices 70 bytes for every frame and every byte of its data":
+    # Whatever the encoded length of the frames
+    var tx = frameTx(50_000, senderGas = 10_000)
+    tx.frames[1].data = newSeq[byte](100)
+    check tx.intrinsicGas(Bogota, tx.sender).floorDataGas ==
+      GasInt(12_000 + 64 * (2 * 70 + 100))
+    tx.frames[1].value = high(UInt256)
+    tx.frames[1].stateGasLimit = high(uint32).GasInt
+    check tx.intrinsicGas(Bogota, tx.sender).floorDataGas ==
+      GasInt(12_000 + 64 * (2 * 70 + 100))
+
   test "a proof frame shorter than its claim is rejected before its intrinsic gas is computed":
     let shortProof = TransactionFrame(
       mode: PROOF_MODE,

@@ -179,6 +179,12 @@ func validateTxEip8141*(
     if frame.flags >= 8:
       return err("invalid tx: frame flags exceeds 8, got: " & $frame.flags)
 
+    # `len(frame.target) == 20`: a target of another length than 0 or 20
+    # does not decode.
+    # TODO: drop this once `TransactionFrame.target` is an `Address` in nim-eth.
+    if frame.target.isNone:
+      return err("invalid tx: frame has no target")
+
     if frame.mode != SENDER_MODE and frame.value.isZero.not:
       return err("invalid tx: only sender frame can have non zero value, got: " & $frame.value)
 
@@ -193,7 +199,7 @@ func validateTxEip8141*(
     if frame.mode == PROOF_MODE:
       ? validateProofFrame(tx, frame, i)
 
-    # Approval of execution is allowed only when target equals to None or tx.sender.
+    # Approval of execution is allowed only when target equals tx.sender.
     if (frame.flags and APPROVE_EXECUTION_FLAG) != 0:
       if frame.target.isSome and frame.target.value != tx.sender:
         return err("invalid tx: frame target not equal to sender for execution approval")

@@ -82,6 +82,10 @@ const
   TX_DATA_TOKEN_FLOOR = 16
   TX_FRAME_FLOOR_PER_BYTE = 4 * TX_DATA_TOKEN_FLOOR
   PROOF_FLOOR_GAS_PER_BYTE = 48
+  FRAME_FLOOR_FIELD_BYTES = 70
+    ## The sizes of the types of a frame's fields other than `data`: 1 each
+    ## for `mode` and `flags`, 20 for `target`, 8 for each limit and 32 for
+    ## `value`.
 
 func countTokensInData(data: openArray[byte]): int =
   # Count the data tokens in arbitrary input bytes.
@@ -107,8 +111,8 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
   for frame in tx.frames:
     var proofBytes = 0
     if frame.mode == PROOF_MODE:
-      # A proof is elided from the signature hash, so it is priced as if
-      # all non-zero.
+      # The signature hash commits to the length of a proof only, so it is
+      # priced as if all non-zero.
       let claimLength = claimEnd(frame.data)
       tokens += countTokensInData(frame.data.toOpenArray(0, claimLength-1))
       tokens += (frame.data.len - claimLength) * 4
@@ -118,8 +122,9 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
         proofBytes = frame.data.len - claimLength
     else:
       tokens += countTokensInData(frame.data)
-    floorGas += (getEncodedLength(frame) - proofBytes) * TX_FRAME_FLOOR_PER_BYTE +
-      proofBytes * PROOF_FLOOR_GAS_PER_BYTE
+    # The floor does not depend on how the transaction is encoded.
+    floorGas += (FRAME_FLOOR_FIELD_BYTES + frame.data.len - proofBytes) *
+      TX_FRAME_FLOOR_PER_BYTE + proofBytes * PROOF_FLOOR_GAS_PER_BYTE
     if frame.value.isZero.not and
        frame.target.isSome and
        frame.target.value != tx.sender:
