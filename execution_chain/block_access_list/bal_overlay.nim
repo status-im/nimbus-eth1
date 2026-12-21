@@ -93,7 +93,7 @@ proc getAccount*(
   if codePos >= 0:
     overlayAcc.code = Opt.some(accChanges.codeChanges[codePos].newCode)
 
-  overlayAcc
+  move(overlayAcc)
 
 proc getStorage*(
     overlay: var BlockAccessListOverlay, address: Address, slot: UInt256
