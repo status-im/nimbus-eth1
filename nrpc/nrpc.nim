@@ -18,8 +18,7 @@ import
   ../execution_chain/core/chain,
   ./config,
   ../execution_chain/utils/era_helpers,
-    web3,
-  web3/[engine_api, primitives, conversions],
+  web3/[engine_api, eth_api, primitives, conversions],
   beacon_chain/process_state,
   beacon_chain/spec/[digest, engine_authentication],
   beacon_chain/el/el_conf,
@@ -97,7 +96,6 @@ template loadNetworkConfig(conf: NRpcConf): (RuntimeConfig, uint64, uint64) =
     let (cfg, unloaded) = readRuntimeConfig(conf.network.joinPath("config.yaml"))
     debug "Fields unknown", unloaded = unloaded
     (cfg, 0'u64, 0'u64)
-
 
 # Slot Finding Mechanism
 # First it sets the initial lower bound to `firstSlotAfterMerge` + number of blocks after Era1
@@ -214,7 +212,7 @@ proc syncToEngineApi(conf: NRpcConf) {.async.} =
       diffSecs = diff.nanoseconds().float / 1000000000
       targetBlkNum = headBlck.header.number
       distance = targetBlkNum - currentBlockNumber
-      estimatedTime = (diff*int(distance)).div(blocks)
+      estimatedTime = (diff * int(distance)).div(blocks)
 
     notice "Estimated Progress",
       remainingBlocks = distance,
@@ -228,34 +226,25 @@ proc syncToEngineApi(conf: NRpcConf) {.async.} =
 
   template sendFCU(clblk: ForkedSignedBeaconBlock) =
     withBlck(clblk):
-      let
-        state = ForkchoiceStateV1(
-          headBlockHash: headHash.asBlockHash,
-          safeBlockHash: finalizedHash.asBlockHash,
-          finalizedBlockHash: finalizedHash.asBlockHash,
-        )
-        payloadAttributes =
-          when consensusFork <= ConsensusFork.Bellatrix:
-            Opt.none(PayloadAttributesV1)
-          elif consensusFork == ConsensusFork.Capella:
-            Opt.none(PayloadAttributesV2)
-          elif consensusFork in ConsensusFork.Deneb .. ConsensusFork.Heze:
-            Opt.none(PayloadAttributesV3)
-          else:
-            static:
-              doAssert(false, "Unsupported consensus fork")
-            Opt.none(PayloadAttributesV3)
+      when consensusFork >= ConsensusFork.Bellatrix:
+        let
+          state = ForkchoiceStateV1(
+            headBlockHash: headHash.asBlockHash,
+            safeBlockHash: finalizedHash.asBlockHash,
+            finalizedBlockHash: finalizedHash.asBlockHash,
+          )
+          payloadAttributes = Opt.none(consensusFork.PayloadAttributes)
 
-      # Make the forkchoiceUpdated call based, after loading attributes based on the consensus fork
-      let fcuResponse = await rpcClient.forkchoiceUpdated(state, payloadAttributes)
-      debug "forkchoiceUpdated", state = state, response = fcuResponse
-      if fcuResponse.payloadStatus.status == PayloadExecutionStatus.invalid or
-          fcuResponse.payloadStatus.status == PayloadExecutionStatus.invalid_block_hash:
-        error "Forkchoice not validated", status = fcuResponse.payloadStatus.status
-        quit(QuitFailure)
-      else:
-        info "forkchoiceUpdated Request sent",
-          response = fcuResponse.payloadStatus.status
+        # Make the forkchoiceUpdated call based, after loading attributes based on the consensus fork
+        let fcuResponse = await rpcClient.forkchoiceUpdated(state, payloadAttributes)
+        debug "forkchoiceUpdated", state = state, response = fcuResponse
+        if fcuResponse.payloadStatus.status == PayloadExecutionStatus.invalid or
+            fcuResponse.payloadStatus.status == PayloadExecutionStatus.invalid_block_hash:
+          error "Forkchoice not validated", status = fcuResponse.payloadStatus.status
+          quit(QuitFailure)
+        else:
+          info "forkchoiceUpdated Request sent",
+            response = fcuResponse.payloadStatus.status
 
     estimateProgressForSync()
 
@@ -272,7 +261,7 @@ proc syncToEngineApi(conf: NRpcConf) {.async.} =
     withBlck(curBlck):
       # Don't include blocks before bellatrix, as it doesn't have payload
       when consensusFork >= ConsensusFork.Bellatrix and
-           consensusFork < ConsensusFork.Gloas:
+          consensusFork < ConsensusFork.Gloas:
         # Load the execution payload for all blocks after the bellatrix upgrade
         let payload =
           forkyBlck.message.body.execution_payload.asEngineExecutionPayload()
@@ -383,21 +372,21 @@ proc syncToEngineApi(conf: NRpcConf) {.async.} =
       # move back the importedSlot to the finalized block
       if isAvailable:
         withBlck(headClBlck.asTrusted()):
-          when consensusFork >= ConsensusFork.Bellatrix and
-               consensusFork < ConsensusFork.Gloas:
-            importedSlot = forkyBlck.message.slot.uint64 + 1
-            currentBlockNumber = forkyBlck.message.body.execution_payload.block_number
+          when consensusFork >= ConsensusFork.Bellatrix:
+            when consensusFork < ConsensusFork.Gloas:
+              importedSlot = forkyBlck.message.slot.uint64 + 1
+              currentBlockNumber = forkyBlck.message.body.execution_payload.block_number
 
-          # Load this head to the `headBlck`
-          if not getEthBlock(forkyBlck.message, headBlck):
-            error "Failed to get EL block from CL head"
-            quit(QuitFailure)
+            # Load this head to the `headBlck`
+            if not getEthBlock(forkyBlck.message, headBlck):
+              error "Failed to get EL block from CL head"
+              quit(QuitFailure)
 
-        (finalizedBlck, _) = client.getELBlockFromBeaconChain(
-          BlockIdent.init(BlockIdentType.Finalized), clConfig
-        )
-        finalizedHash = finalizedBlck.header.computeBlockHash.asEth2Digest
-        sendFCU(headClBlck)
+          (finalizedBlck, _) = client.getELBlockFromBeaconChain(
+            BlockIdent.init(BlockIdentType.Finalized), clConfig
+          )
+          finalizedHash = finalizedBlck.header.computeBlockHash.asEth2Digest
+          sendFCU(headClBlck)
       else:
         error "Failed to get CL head"
         quit(QuitFailure)

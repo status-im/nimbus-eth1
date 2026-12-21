@@ -23,9 +23,13 @@ from beacon_chain/spec/datatypes/constants import
   BUILDER_DEPOSIT_REQUEST_TYPE, BUILDER_EXIT_REQUEST_TYPE
 
 export
-  eth_types_rlp, DEPOSIT_REQUEST_TYPE, WITHDRAWAL_REQUEST_TYPE,
+  eth_types_rlp, ordered_trie, DEPOSIT_REQUEST_TYPE, WITHDRAWAL_REQUEST_TYPE,
   CONSOLIDATION_REQUEST_TYPE, BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE
+
+const
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE* = 0x05'u8
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE* = 0x06'u8
 
 template calcTxRoot*(transactions: openArray[Transaction]): Root =
   orderedTrieRoot(transactions)
@@ -53,32 +57,54 @@ func calcLogsBloom*(logs: openArray[Log], bloom: var Bloom) =
   bloom.reset()
   bloom.accumLogsBloom(logs)
 
-template appendNetworkReceipt(w: var RlpWriter, r, bloomExpr: untyped) =
+# EIP-8141: a frame transaction's receipt has no logs of its own, its logs are
+# those of its frames, in frame order.
+
+iterator txLogs*(rec: StoredReceipt | Receipt): lent Log =
+  if rec.receiptType == Eip8141Receipt:
+    for frame in rec.frameReceipts:
+      for log in frame.logs:
+        yield log
+  else:
+    for log in rec.logs:
+      yield log
+
+func txLogsLen*(rec: StoredReceipt): int =
+  if rec.receiptType != Eip8141Receipt:
+    return rec.logs.len
+  var count = 0
+  for frame in rec.frameReceipts:
+    count += frame.logs.len
+  count
+
+func txLogsBloom*(rec: StoredReceipt): Bloom =
+  if rec.receiptType != Eip8141Receipt:
+    return calcLogsBloom(rec.logs)
+  var bloom: Bloom
+  for frame in rec.frameReceipts:
+    bloom.accumLogsBloom(frame.logs)
+  bloom
+
+proc appendNetworkReceipt(w: var RlpBufWriter, r: StoredReceipt, bloom: Bloom) =
   ## Network `Receipt` wire format (bloom included) borrowing the stored
   ## receipt's logs instead of copying them
   if r.receiptType in {Eip2930Receipt, Eip1559Receipt, Eip4844Receipt, Eip7702Receipt, Eip8141Receipt}:
-    w.appendDetached(r.receiptType.uint8)
+    w.appendRawBytes([r.receiptType.uint8])
 
   if r.receiptType == Eip8141Receipt:
-    w.startList(3)
-    w.append(r.cumulativeGasUsed)
-    w.append(r.payer)
-    w.append(r.frameReceipts)
+    w.withListLen(ww):
+      ww.append(r.cumulativeGasUsed)
+      ww.append(r.payer)
+      ww.append(r.frameReceipts)
   else:
-    w.startList(4)
-    if r.isHash:
-      w.append(r.hash)
-    else:
-      w.append(r.status.uint8)
-    w.append(r.cumulativeGasUsed)
-
-    when w is RlpLengthTracker:
-      # The length pass only needs the encoded size, identical for any bloom
-      w.append(default(Bloom))
-    else:
-      w.append(bloomExpr)
-
-    w.append(r.logs)
+    w.withListLen(ww):
+      if r.isHash:
+        ww.append(r.hash)
+      else:
+        ww.append(r.status.uint8)
+      ww.append(r.cumulativeGasUsed)
+      ww.append(bloom)
+      ww.append(r.logs)
 
 type
   NetworkFormatReceipt = distinct StoredReceipt
@@ -87,11 +113,11 @@ type
     rec: ptr StoredReceipt
     bloom: ptr Bloom
 
-proc append(w: var RlpWriter, rec: NetworkFormatReceipt) =
+proc append(w: var RlpBufWriter, rec: NetworkFormatReceipt) =
   template r(): StoredReceipt = StoredReceipt(rec)
   w.appendNetworkReceipt(r, calcLogsBloom(r.logs))
 
-proc append(w: var RlpWriter, item: ReceiptWithBloom) =
+proc append(w: var RlpBufWriter, item: ReceiptWithBloom) =
   w.appendNetworkReceipt(item.rec[], item.bloom[])
 
 func calcReceiptsRoot*(receipts: openArray[StoredReceipt]): Root =

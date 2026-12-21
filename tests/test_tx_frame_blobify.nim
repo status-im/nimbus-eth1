@@ -396,8 +396,8 @@ suite "TxFrame blobify round-trip":
     check db.getReceipts(canonical.header.receiptsRoot).get.len == 1
     check db.getTransactionByIndex(exclusive.header.txRoot, 0).isErr
     check not db.hasKey(transactionHashToBlockKey(
-      exclusive.transactions[0].computeRlpHash).toOpenArray)
-    check chain.txDetailsByTxHash(canonical.transactions[0].computeRlpHash).
+      exclusive.transactions[0].computeTxHash).toOpenArray)
+    check chain.txDetailsByTxHash(canonical.transactions[0].computeTxHash).
       get == (hash, 0'u64)
     check not db.hasKey(genericHashKey(shared.header.computeBlockHash).toOpenArray)
     check not db.hasKey(genericHashKey(exclusive.header.computeBlockHash).toOpenArray)
@@ -426,7 +426,7 @@ suite "TxFrame blobify round-trip":
     check (waitFor chain.importBlock(dead)).isOk
     check (chain.forkChoice(canonicalHash, canonicalHash)).isOk
 
-    let hash = survivor.transactions[0].computeRlpHash
+    let hash = survivor.transactions[0].computeTxHash
     # Above base, the tx lookup is in memory only
     check chain.baseTxFrame.getTransactionKey(hash).get.blockNumber == 0
     check chain.txDetailsByTxHash(hash).get ==

@@ -19,7 +19,7 @@ import
   ../[transaction, constants],
   ../utils/utils,
   ../block_access_list/bal_validation,
-  ./[dao, eip4844, eip7702, eip7691, gaslimit, withdrawals, eip8141, keyed_nonces],
+  ./[dao, eip4844, eip7702, eip7691, gaslimit, withdrawals, eip8141],
   ./pow/difficulty,
   stew/objects,
   results
@@ -46,9 +46,8 @@ func validateBlockAccessList(
     if not skipPreExecBalCheck:
       if blockAccessList.isNone:
         return err("Post-Amsterdam block must have blockAccessList")
-      blockAccessList.get.validate(header.blockAccessListHash.get,
-                                   com.isBogotaOrLater(header.timestamp),
-                                   header.gasLimit).isOkOr:
+      let fork = com.toEVMFork(header.timestamp)
+      blockAccessList.get.validate(header.blockAccessListHash.get, fork, header.gasLimit).isOkOr:
         return err("blockAccessList failed pre-execution validation: " & $error)
   else:
     if header.blockAccessListHash.isSome:
@@ -209,9 +208,6 @@ proc validateBlock(
   template header(): Header =
     blk.header
 
-  if header.gasUsed == 0 and 0 < blk.transactions.len:
-    return err("zero gasUsed but transactions present")
-
   if blk.transactions.calcTxRoot != header.txRoot:
     return err("Mismatched txRoot")
 
@@ -292,10 +288,9 @@ func gasCost*(tx: Transaction): Opt[UInt256] =
 func validateTxBasic*(
     com:      CommonRef,
     tx:       Transaction;     ## tx to validate
-    intrinsic:IntrinsicGas;
+    sender:   Address;         ## tx.recoverSender
     fork:     HardFork,
-    validateFork: bool = true): Result[void, string] =
-
+    validateFork: bool = true): Result[IntrinsicGas, string] =
   let (validChainId, derivedChainId) = tx.validateChainId(com.chainId)
   if not validChainId:
     return err("invalid tx: chain id mismatch, got: " &
@@ -325,12 +320,11 @@ func validateTxBasic*(
       return err("invalid tx: initcode size exceeds EIP-3860 maximum")
 
   if tx.txType == TxEip8141:
-    if tx.nonceKeys == LEGACY_NONCE_KEYS and tx.nonceSeq >= MAX_NONCE_SEQ:
-      return err("invalid tx: nonceSeq at maximum")
-
-    ? validateNonceKeys(tx)
-
-    return validateTxEip8141(tx, intrinsic)
+    if tx.nonceKeys.len != 0:
+      return err("invalid tx: nonce keys must be empty")
+    if tx.nonce == high(uint64):
+      return err("invalid tx: nonce at maximum")
+    return validateTxEip8141(tx, fork, sender)
 
   # The total must be the larger of the two
   if tx.maxFeePerGasNorm < tx.maxPriorityFeePerGasNorm:
@@ -342,6 +336,7 @@ func validateTxBasic*(
     return err("invalid tx: nonce at maximum")
 
   let
+    intrinsic = tx.intrinsicGas(fork, sender)
     minGasLimit = intrinsic.minGasLimit
 
   if minGasLimit > tx.gasLimit:
@@ -416,7 +411,7 @@ func validateTxBasic*(
     if tx.authorizationList.len == 0:
       return err("invalid tx: authorization list must not empty")
 
-  ok()
+  ok(intrinsic)
 
 proc validateTransaction*(
     vmState: BaseVMState;
@@ -426,8 +421,14 @@ proc validateTransaction*(
     ): Result[void, string] =
 
   if tx.txType == TxEip8141:
+    # EIP-8141: the frames authorize the transaction, but replay protection
+    # still comes from the sender's account nonce.
+    if not skipNonceCheck:
+      let nonce = vmState.ledger.getNonce(tx.sender)
+      if tx.nonce != nonce:
+        return err(&"invalid tx: account nonce mismatch. txNonce={tx.nonce}, accNonce={nonce}")
     return ok()
-    
+
   let
     ledger  = vmState.ledger
     baseFee = vmState.blockCtx.baseFeePerGas
@@ -470,9 +471,12 @@ proc validateTransaction*(
   # EOA = Externally Owned Account
   let
     code = ledger.getCode(sender)
-    delegated = code.isDelegation()
+    delegated = code.isDelegation(vmState.fork)
   if code.len > 0 and not (delegated and vmState.hardFork >= Prague):
     return err(&"invalid tx: sender is not an EOA. sender={sender.toHex}, codeLen={code.len}")
+
+  if vmState.hardFork >= Bogota and isEcdsaDisabledDelegation(code):
+    return err("invalid tx: ECDSA-disabled delegation")
 
   if not skipNonceCheck:
     let

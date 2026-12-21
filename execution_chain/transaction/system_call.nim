@@ -11,6 +11,7 @@
 
 import
   ../evm/[types, state, computation, interpreter_dispatch, code_stream],
+  ../evm/protocol_verifiers,
   ../db/ledger,
   ../core/[eip8037, eip7702]
 
@@ -45,10 +46,23 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       if code.len <= 0:
         return err("No code found for builder deposit or exit requests contract")
 
-    msg.delegateTo = parseDelegationAddress(code).valueOr:
+    if vmState.fork >= FkBogota and (
+      msg.currentTarget == VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS or
+      msg.currentTarget == BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS
+    ):
+      # EIP-8483 dictates that the code must be present, or else block is invalid
+      if code.len <= 0:
+        return err("No code found for validator or builder PQ registration requests contract")
+
+    if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
+      return ok(code)
+
+    msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
       return ok(code)
 
     msg.flags.incl MsgFlags.Delegated
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackAddressAccess(msg.delegateTo)
     code = vmState.ledger.getCode(msg.delegateTo)
 
   ok(code)
@@ -122,6 +136,8 @@ proc systemCall*(params: SysCallParams, T: type): T =
 
   if c.isSuccess:
     c.execCallOrCreate()
+    if c.isSuccess and c.fork >= FkBogota:
+      vmState.commitPendingDelegations()
     vmState.ledger.persist(c.fork.clearEmptyAccounts(), hold = true)
   else:
     # execCallOrCreate normally disposes the computation, dispose here too

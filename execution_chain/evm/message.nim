@@ -13,6 +13,7 @@ import
   ./state,
   ./code_bytes,
   ./precompiles,
+  ./protocol_verifiers,
   ../common/evmforks,
   ../utils/utils,
   ../db/ledger,
@@ -47,7 +48,10 @@ proc getRecipientCode*(vmState: BaseVMState, msg: Message): CodeBytesRef =
   if vmState.fork < FkPrague:
     return code
 
-  msg.delegateTo = parseDelegationAddress(code).valueOr:
+  if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
+    return code
+
+  msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
     return code
 
   # If the `call.to` has a delegation, mark it and let the caller load the

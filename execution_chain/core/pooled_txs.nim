@@ -1,5 +1,5 @@
 # nimbus-execution-client
-# Copyright (c) 2025 Status Research & Development GmbH
+# Copyright (c) 2025-2026 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -40,6 +40,11 @@ type
   PooledTransaction* = object
     tx*: Transaction
     blobsBundle*: BlobsBundle       # EIP-4844
+
+func isBlobCarrying*(tx: Transaction): bool =
+  ## Travels with a blob sidecar, never in full `Transactions` messages.
+  tx.txType == TxEip4844 or
+    (tx.txType == TxEip8141 and tx.versionedHashes.len > 0)
 
 func V1*(bundle: BlobsBundle): BlobsBundleV1 =
   doAssert(bundle.wrapperVersion == WrapperVersionEIP4844)

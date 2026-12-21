@@ -85,6 +85,23 @@ func ethWithdrawals*(x: Opt[seq[WithdrawalV1]]):
   if x.isNone: Opt.none(seq[Withdrawal])
   else: Opt.some(ethWithdrawals x.get)
 
+func ethFrame*(x: TransactionFrameObject): common.TransactionFrame =
+  ## `mode` and `flags` must fit in a byte.
+  common.TransactionFrame(
+    mode         : uint8(x.mode.uint64),
+    flags        : uint8(x.flags.uint64),
+    target       : x.target,
+    gasLimit     : GasInt(x.executionGas),
+    stateGasLimit: GasInt(x.stateGas),
+    value        : x.value,
+    data         : x.data)
+
+func ethFrames*(x: Opt[seq[TransactionFrameObject]]): seq[common.TransactionFrame] =
+  var frames: seq[common.TransactionFrame]
+  for frame in x.get(@[]):
+    frames.add ethFrame(frame)
+  frames
+
 func ethTx*(x: Web3Tx): common.Transaction {.gcsafe, raises: [RlpError].} =
   result = rlp.decode(distinctBase x, common.Transaction)
 
@@ -163,6 +180,16 @@ func w3Withdrawals*(x: Opt[seq[common.Withdrawal]]):
                      Opt[seq[WithdrawalV1]] =
   if x.isNone: Opt.none(seq[WithdrawalV1])
   else: Opt.some(w3Withdrawals x.get)
+
+func w3Frame*(x: common.TransactionFrame): TransactionFrameObject =
+  TransactionFrameObject(
+    mode        : Web3Quantity(x.mode),
+    flags       : Web3Quantity(x.flags),
+    target      : x.target,
+    executionGas: Web3Quantity(x.gasLimit),
+    stateGas    : Web3Quantity(x.stateGasLimit),
+    value       : x.value,
+    data        : x.data)
 
 func w3Tx*(tx: common.Transaction): Web3Tx =
   Web3Tx rlp.encode(tx)

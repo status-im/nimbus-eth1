@@ -16,38 +16,15 @@ import
   eth/common/hashes,
   eth/common/transactions_rlp,
   ../evm/[evm_errors, state],
+  ../common/hardforks,
   ../constants,
   ../compile_info,
   ../transaction/call_types,
-  ./keyed_nonces
+  ./eip8141_hash
 
-when enable_zkvm_accelerators:
-  from ../stateless/zkvm/zkvm_accelerators import verifyRaw
-else:
-  from ../evm/secp256r1verify import verifyRaw
+export eip8141_hash
 
 from ./eip8037 import CREATE_ACCOUNT_STATE_GAS
-
-const
-  MAX_FRAMES = 64
-  MAX_VERIFY_GAS* = 300_000.GasInt
-
-const
-  APPROVE_PAYMENT_FLAG*   = 0x1
-  APPROVE_EXECUTION_FLAG* = 0x2
-  ATOMIC_BATCH_FLAG*      = 0x4
-  APPROVE_SCOPE_MASK*     = APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG
-
-const
-  DEFAULT_MODE* = 0
-  VERIFY_MODE*  = 1
-  SENDER_MODE*  = 2
-  ASSERT_MODE* = 3
-
-const
-  FRAME_ENTRY_POINT*      = address"0x00000000000000000000000000000000000000aa"
-  EXPIRY_VERIFIER_ADDRESS = address"0x81413F0CF12E9B6A49B1D0439E081C577D57FFFF"
-  EXPIRY_DATA_LENGTH      = 8
 
 func zeroMsg(msg: openArray[byte]): bool =
   for x in msg:
@@ -55,11 +32,57 @@ func zeroMsg(msg: openArray[byte]): bool =
       return false
   true
 
-proc computeSigHash*(tx: Transaction): Hash32 =
-  let rlpBytes = encodeForSigning(tx, true)
-  keccak256(rlpBytes)
+func mulCapped*(a, b, cap: UInt256): UInt256 =
+  ## `min(a * b, cap)`, without the product wrapping at 2^256.
+  if b.isZero or a <= cap div b: a * b else: cap
 
-func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, string] =
+type
+  ResolvedClaim* = object
+    key*: Bytes32
+    msg*: Bytes32
+    proof*: seq[byte]
+
+func resolveClaim*(frame: TransactionFrame, signatureHash: Hash32): ResolvedClaim =
+  # Split a [`PROOF`][p] frame's data into its `key`, `msg` and proof,
+  # substituting the canonical signature hash for a zero `msg`.
+  if zeroMsg(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)):
+    ResolvedClaim(
+      key: Bytes32.copyFrom(frame.data.toOpenArray(0, 31)),
+      msg: Bytes32.copyFrom(signatureHash.data),
+      proof: @(frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1)),
+    )
+  else:
+    ResolvedClaim(
+      key: Bytes32.copyFrom(frame.data.toOpenArray(0, 31)),
+      msg: Bytes32.copyFrom(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)),
+      proof: @(frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1)),
+    )
+
+func resolveClaimBytes*(frame: TransactionFrame, signatureHash: Hash32): seq[byte] =
+  if zeroMsg(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)):
+    result = newSeq[byte](frame.data.len)
+    assign(result.toOpenArray(0, 31), frame.data.toOpenArray(0, 31))
+    assign(result.toOpenArray(32, PROOF_CLAIM_LENGTH-1), signatureHash.data)
+    assign(result.toOpenArray(PROOF_CLAIM_LENGTH, result.len-1),
+      frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1))
+  else:
+    assign(result, frame.data)
+
+func validateProofFrame(tx: Transaction, frame: TransactionFrame, index: int): Result[void, string] =
+  if index > 0 and tx.frames[index - 1].mode != PROOF_MODE:
+    return err("proof frames must lead the frame list")
+  if frame.flags != 0:
+    return err("invalid flags for a proof frame")
+  if frame.stateGasLimit != 0.GasInt:
+    return err("proof frame with state gas")
+  if frame.data.len < PROOF_CLAIM_LENGTH:
+    return err("proof frame data must hold a claim")
+  if zeroMsg(frame.data.toOpenArray(0, 31)):
+    return err("proof frame key cannot be zero")
+  ok()
+
+func validateTxEip8141*(
+    tx: Transaction, fork: HardFork, sender: Address): Result[IntrinsicGas, string] =
   if tx.versionedHashes.len > MAX_BLOBS_PER_TX.int:
     return err("invalid tx: exceeds MAX_BLOBS_PER_TX, got: " &
       $tx.versionedHashes.len)
@@ -68,32 +91,13 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
     if h.data[0] != VERSIONED_HASH_VERSION_KZG:
       return err("invalid tx: invalid blob versioned hash")
 
-  for sig in tx.signatures:
-    if sig.scheme == SCHEME_SECP256K1 or sig.scheme == SCHEME_P256:
-      if sig.signer.len notin [0, 20]:
-        return err("invalid tx: signer len must be zero or 20, got: " & $sig.signer.len)
-    elif sig.scheme == SCHEME_ARBITRARY:
-      if sig.signer.len != 0:
-        return err("invalid tx: signer len must be zero, got: " & $sig.signer.len)
-    else:
-      return err("invalid tx: unsupported signature scheme: " & $sig.scheme)
-
-    if sig.msg.len == 0:
-      discard
-    elif sig.msg.len == 32:
-      if zeroMsg(sig.msg):
-        return err("invalid tx: msg must not zero")
-    else:
-      return err("invalid tx: unsupported signature msg len: " & $sig.msg.len)
-
   if tx.frames.len == 0 or tx.frames.len > MAX_FRAMES:
     return err("invalid tx: num of frames must in the range of 1.." & $MAX_FRAMES)
 
   var
-    totalFrameGas = 0.u256
+    totalFrameStateGas = 0.GasInt
     totalFrameExecutionGas = 0.GasInt
     hasExpiryVerifierFrame = false
-    hasPostTxFrame = false
 
   for i, frame in tx.frames:
     if frame.mode > 3:
@@ -105,18 +109,16 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
     if frame.mode != SENDER_MODE and frame.value.isZero.not:
       return err("invalid tx: only sender frame can have non zero value, got: " & $frame.value)
 
-    # EIP-7906: `POST_TX` frames form a contiguous trailing suffix
-    # of the frame list, so the diff they observe is the
-    # transaction's final outcome.
-    if frame.mode == ASSERT_MODE:
-      hasPostTxFrame = true
-    elif hasPostTxFrame:
-      return err("invalid tx: frame after a POST_TX frame is not POST_TX")
-
+    if GasInt.high - totalFrameExecutionGas < frame.gasLimit:
+      return err("invalid tx: total frame execution gas overflows")
     totalFrameExecutionGas += frame.gasLimit
-    totalFrameGas += frame.gasLimit.u256 + frame.stateGasLimit.u256
-    if totalFrameGas > uint64.high.u256:
-      return err("invalid tx: total frame gas overflows")
+
+    if GasInt.high - totalFrameStateGas < frame.stateGasLimit:
+      return err("invalid tx: total frame state gas overflows")
+    totalFrameStateGas += frame.stateGasLimit
+
+    if frame.mode == PROOF_MODE:
+      ? validateProofFrame(tx, frame, i)
 
     # Approval of execution is allowed only when target equals to None or tx.sender.
     if (frame.flags and APPROVE_EXECUTION_FLAG) != 0:
@@ -129,12 +131,6 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
       if frame.mode == VERIFY_MODE:
         return err("invalid tx: atomic batch frame cannot have VERIFY mode")
 
-      # The flag is valid only on `DEFAULT` and `SENDER` frames, and
-      # no batch may end on a `POST_TX` frame, so unrolling a failed
-      # batch can never skip an assertion.
-      if frame.mode == ASSERT_MODE:
-        return err("invalid tx: POST_TX frames cannot have atomic flag")
-
       # must not be last frame
       if i + 1 == tx.frames.len:
         return err("invalid tx: atomic batch frame must not be last frame")
@@ -142,9 +138,6 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
       # batches never contain VERIFY frames
       if tx.frames[i + 1].mode == VERIFY_MODE:
         return err("invalid tx: atomic batch frame must never contain VERIFY frames")
-
-      if tx.frames[i + 1].mode == ASSERT_MODE:
-        return err("invalid tx: atomic batches cannot contain POST_TX frames")
 
     # Approval scope is disallowed on every frame of an atomic
     # batch, including its terminating frame. A frame belongs to a
@@ -171,6 +164,25 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
       if frame.data.len != EXPIRY_DATA_LENGTH:
         return err("invalid tx: expiry verifier frame data must be an expiry timestamp")
 
+  if GasInt.high - totalFrameExecutionGas < totalFrameStateGas:
+    return err("invalid tx: total frame gas overflows")
+
+  let
+    totalFrameGas = totalFrameExecutionGas + totalFrameStateGas
+    intrinsic = tx.intrinsicGas(fork, sender)
+
+  ## Later in prepareFrameProcessing, prevent standardGasLimit overflows
+  if high(GasInt) - intrinsic.execution < totalFrameGas:
+    return err("invalid tx: standardGasLimit overflows")
+
+  ## Later in prepareFrameProcessing, prevent maxGas overflows
+  if high(GasInt) - intrinsic.floorDataGas < totalFrameStateGas:
+    return err("invalid tx: maxGas overflows")
+
+  # The sum below must not wrap
+  if high(GasInt) - intrinsic.execution < totalFrameExecutionGas:
+    return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
+
   # Intrinsic and execution gas must fit the EIP-7825 transaction cap.
   let
     executionGasCapUsage = max(
@@ -180,15 +192,10 @@ func validateTxEip8141*(tx: Transaction, intrinsic: IntrinsicGas): Result[void, 
   if executionGasCapUsage > TX_MAX_GAS_LIMIT:
     return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
 
-  ok()
+  ok(intrinsic)
 
 func exceedsVerifyGas*(tx: Transaction): bool =
   var used = 0.GasInt
-  for sig in tx.signatures:
-    used += signatureVerificationGas(sig)
-    if used > MAX_VERIFY_GAS:
-      return true
-
   for frame in tx.frames:
     if frame.gasLimit > MAX_VERIFY_GAS - used:
       return true
@@ -198,104 +205,27 @@ func exceedsVerifyGas*(tx: Transaction): bool =
 
   false
 
-func validateSignature*(
-        frameSignature: FrameSignature,
-        sender: Address,
-        sigHash: Hash32): Result[Address, string] =
+func resolveFrameTarget*(tx: Transaction, frame: TransactionFrame): Address =
+  if frame.target.isNone:
+    return tx.sender
+  frame.target.value
 
-  template signatureScheme: auto = frameSignature.scheme
-  template signer: auto = frameSignature.signer
-  template signature: auto = frameSignature.signature
-
-  var
-    message: Hash32
-
-  if frameSignature.msg.len == 0:
-    message = sigHash
-  elif frameSignature.msg.len == 32:
-    if frameSignature.msg.zeroMsg:
-      return err("frame signature message cannot be all zeros")
-    assign(message.data, frameSignature.msg)
-  else:
-    return err("Invalid signature message length")
-
-  if signer.len != 0 and signer.len != 20:
-    return err("invalid frame signer length: " & $signer.len)
-
-  var
-    resolvedSigner: Address
-
-  if signer.len == 0:
-    resolvedSigner = sender
-  else:
-    assign(resolvedSigner.data, signer)
-
-  if signatureScheme == SCHEME_SECP256K1:
-    if signature.len != 65:
-      return err("SECP256K1 signature must be 65 bytes")
-
-    const SECP256K1halfN = SECPK1_N div 2
-
+func provesClaim*(tx: Transaction,
+                  signatureHash: Hash32,
+                  verifier: Bytes32,
+                  key: Bytes32,
+                  msg: Bytes32): bool =
+  for frame in tx.frames:
+    if frame.mode != PROOF_MODE:
+      continue
     let
-      v = signature[0]
-      r = UInt256.fromBytesBE(signature.toOpenArray(1, 32))
-      s = UInt256.fromBytesBE(signature.toOpenArray(33, 64))
-
-    if v != 0 and v != 1:
-      return err("bad v in secp256k1 scheme")
-    if r >= SECPK1_N:
-      return err("bad r in secp256k1 scheme")
-    if s > SECP256K1halfN:
-      return err("bad s in secp256k1 scheme")
-
-    var bytes {.noinit.}: array[65, byte]
-    assign(bytes.toOpenArray(0, 63), signature.toOpenArray(1, 64))
-    bytes[64] = v
-
-    let sig = Signature.fromRaw(bytes).valueOr:
-      return err("cannot decode signature")
-
-    let publickey = recover(sig, SkMessage(message.data)).valueOr:
-      return err("cannot recover publicKey")
-
-    if resolvedSigner != publickey.toCanonicalAddress():
-      return err("signer does not match in secp256k1 scheme")
-
-    return ok(resolvedSigner)
-
-  if signatureScheme == SCHEME_P256:
-    if signature.len != 128:
-      return err("P256 signature must be 128 bytes")
-
-    let
-      r = UInt256.fromBytesBE(signature.toOpenArray(0, 31))
-      s = UInt256.fromBytesBE(signature.toOpenArray(32, 63))
-      sigHash = keccak256(signature.toOpenArray(64, 127))
-      expectedSigner = Address.copyFrom(sigHash.data, 12)
-
-    const
-      SECP256R1_N = UInt256.fromHex("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
-      SECP256R1halfN = SECP256R1_N div 2
-
-    if r >= SECP256R1_N:
-      return err("bad r in p256 scheme")
-    if s > SECP256R1halfN:
-      return err("bad s in p256 scheme")
-
-    if resolvedSigner != expectedSigner:
-      return err("signer does not match in p256 scheme")
-
-    if not verifyRaw(signature.toOpenArray(0, 63), message.data, signature.toOpenArray(64, 127)):
-      return err("cannot verify p256 signature")
-
-    return ok(resolvedSigner)
-
-  if signatureScheme == SCHEME_ARBITRARY:
-    if signer.len != 0:
-      return err("signer length should be zero for arbitrary schemes")
-    return ok(zeroAddress)
-
-  err("unsupported signature scheme")
+      frameVerifier = resolveFrameTarget(tx, frame).to(Bytes32)
+      claim = resolveClaim(frame, signatureHash)
+    if verifier == frameVerifier and
+       key == claim.key and
+       msg == claim.msg:
+      return true
+  false
 
 proc attemptApproval*(vmState: BaseVMState,
                      frame: TransactionFrame,
@@ -342,26 +272,12 @@ proc attemptApproval*(vmState: BaseVMState,
     vmState.senderApproved(true)
 
   if approvesPayment:
-    var
-      nonceStateGas = 0.GasInt
+    if ledger.isAccountEmpty(tx.sender):
+      ? vmState.chargeFrameStateGas(CREATE_ACCOUNT_STATE_GAS, "attemptApproval")
 
-    if tx.nonceKeys == LEGACY_NONCE_KEYS:
-      if vmState.balTrackerEnabled:
-        vmState.balTracker.trackAddressAccess(tx.sender)
-      let
-        senderNonce = ledger.getNonce(tx.sender)
-      if senderNonce >= MAX_NONCE_SEQ:
-        return err(evmErr(NonceOverflow))
-      if not ledger.isAccountEmpty(tx.sender):
-        nonceStateGas = 0.GasInt
-      else:
-        nonceStateGas = CREATE_ACCOUNT_STATE_GAS
-    else:
-      nonceStateGas = KEYED_NONCE_FIRST_USE *
-        countFirstUses(vmState, tx[])
-
-    ? vmState.chargeFrameStateGas(nonceStateGas, "attemptApproval")
-    consumeNonceSet(vmState, tx[])
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackIncNonceChange(tx.sender)
+    ledger.incNonce(tx.sender)
 
     let maxCost = vmState.getMaxCost()
     if vmState.balTrackerEnabled:
@@ -371,8 +287,3 @@ proc attemptApproval*(vmState: BaseVMState,
     vmState.payer(resolvedTarget)
 
   ok(true)
-
-func resolveFrameTarget*(tx: ptr Transaction, frame: ptr TransactionFrame): Address =
-  if frame.target.isNone:
-    return tx.sender
-  frame.target.value

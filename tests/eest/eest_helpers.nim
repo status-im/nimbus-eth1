@@ -69,7 +69,6 @@ proc newForkedChain*(
 
   config.chainId = unit.config.chainid
   config.blobSchedule = unit.config.blobSchedule
-  config.zeroNonceStorageAccounts = unit.config.zeroNonceStorageAccounts
 
   discard writeGenesisAlloc(unit.pre, memDB.baseTxFrame())
 

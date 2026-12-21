@@ -486,7 +486,7 @@ suite "Tx propagation":
       # Simulate eth_sendRawTransaction: just add to the pool.
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       # With a single peer the sqrt subset is that peer: full 0x02 send.
@@ -656,7 +656,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       # Delivered via 0x08 announce + GetPooledTransactions round trip.
@@ -695,7 +695,7 @@ suite "Tx propagation":
       for nonce in 0 ..< numTxs:
         let ptx = env1.makeSignedTx(nonce.AccountNonce)
         check env1.txPool.addTx(ptx).isOk
-        lastHash = ptx.tx.computeRlpHash
+        lastHash = ptx.tx.computeTxHash
       check env1.wire.pendingTxGossip.len == numTxs
 
       # Restart the worker and time the drain. Debounce-per-flush would
@@ -736,7 +736,7 @@ suite "Tx propagation":
       # env2 holds the announced tx and serves GetPooledTransactions.
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the announcement arriving mid-handshake.
@@ -782,7 +782,7 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the post-failure state: the (now gone) peer A and peer B
@@ -831,7 +831,7 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env2.txPool.addTx(ptx).isOk
 
       let packet = NewPooledTransactionHashesPacket(
@@ -842,6 +842,48 @@ suite "Tx propagation":
 
       check await env1.waitForPooled(txHash)
       check peer.connectionState == ConnectionState.Connected
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "a blob tx fetched before the tx filling its nonce gap is fetched again":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var env1 = newBroadcastTestEnv(genesisPath)
+      var env2 = newBroadcastTestEnv(genesisPath)
+
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        ptx0 = env2.makeSignedBlobTx(0)
+        ptx1 = env2.makeSignedBlobTx(1)
+        hash1 = ptx1.tx.computeRlpHash
+      check:
+        env2.txPool.addTx(ptx0).isOk
+        env2.txPool.addTx(ptx1).isOk
+
+      template announce(ptx: PooledTransaction) =
+        await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+          txTypes: @[ptx.tx.txType.byte],
+          txSizes: @[uint64(getEncodedLength(ptx))],
+          txHashes: @[ptx.tx.computeRlpHash]), peer)
+
+      # Fetched first, and rejected for the nonce gap
+      announce(ptx1)
+      var tries = 0
+      while env1.wire.seenTransactions.peek(hash1).isSome and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check hash1 notin env1.txPool
+
+      announce(ptx0)
+      check await env1.waitForPooled(ptx0.tx.computeRlpHash)
+      announce(ptx1)
+      check await env1.waitForPooled(hash1)
 
       await env2.close()
       await env1.close()
@@ -860,7 +902,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       let peer = await connectPair(env1, env2)
@@ -886,7 +928,7 @@ suite "Tx propagation":
       # inbound handler with env1's peer handle for env2).
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
         packet = TransactionsPacket(transactions: @[ptx.tx])
       await env1.wire.handleTransactionsBroadcast(packet, peer)
 
@@ -916,7 +958,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
       env1.txPool.removeTx(txHash)
 
@@ -942,7 +984,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = ptx.tx.computeTxHash
       check env1.txPool.addTx(ptx).isOk
 
       peer.connectionState = Disconnecting

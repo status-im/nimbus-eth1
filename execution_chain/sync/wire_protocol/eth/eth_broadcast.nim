@@ -248,8 +248,9 @@ proc peerQuota(wire: EthWireRef, peerId: NodeId): PeerGossipQuota =
 
 proc rememberRejected(wire: EthWireRef, txHash: Hash32, error: TxError) =
   ## Already known transactions are in the pool, an invalid blob may come
-  ## from a peer sending a wrong sidecar for a valid transaction.
-  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob}:
+  ## from a peer sending a wrong sidecar for a valid transaction, and a blob
+  ## transaction may arrive before the one filling its nonce gap.
+  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob, txErrorNonceGap}:
     wire.rejectedTxs.put(txHash, Moment.now())
 
 proc recentlyRejected(wire: EthWireRef, txHash: Hash32): bool =
@@ -305,13 +306,13 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
       ## import. Indices rather than copies of the transactions.
     inPool, rejected = 0
   for txIndex, tx in packet.transactions:
-    if tx.txType == TxEip4844:
+    if tx.isBlobCarrying:
       # Disallow blob transaction broadcast
       debug "Protocol Breach: Peer broadcast blob transaction",
         remote=peer.remote, clientId=peer.clientId
       await peer.disconnect(BreachOfProtocol, notifyRemote = true)
       return
-    let txHash = computeRlpHash(tx)
+    let txHash = computeTxHash(tx)
     if txHash in wire.txPool:
       inc inPool
       wire.markSeen(txHash, peerId)
@@ -531,7 +532,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
       # in the header, disconnect from the sending peer.
       let
         size = getEncodedLength(tx)  # PooledTransacion: Transaction + blobsBundle size
-        hash = computeRlpHash(tx.tx) # Only inner tx hash
+        hash = computeTxHash(tx.tx) # Only inner tx hash
       map.withValue(hash, val) do:
         if strictMeta and tx.tx.txType.byte != val.txType:
           debug "Protocol Breach: Received transaction with type differ from announced",
@@ -562,7 +563,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
         await wire.refetchFromAlternate(peer.id, packet)
         return
 
-      if tx.tx.txType == TxEip4844 and tx.blobsBundle.isNil:
+      if tx.tx.isBlobCarrying and tx.blobsBundle.isNil:
         debug "Protocol Breach: Received sidecar-less blob transaction",
           remote=peer.remote, clientId=peer.clientId
         await peer.disconnect(BreachOfProtocol, notifyRemote = true)
@@ -795,7 +796,7 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
       # Blob transactions are never sent in full (0x02), announce-only.
       # Cap the full-tx message size; overflow degrades to announcement.
       let txSize = getEncodedLength(item.tx)
-      if sendFull and item.tx.txType != TxEip4844 and
+      if sendFull and not item.tx.isBlobCarrying and
          fullBytes + txSize <= SOFT_RESPONSE_LIMIT:
         fullTxs.add item.tx
         fullHashes.add item.id

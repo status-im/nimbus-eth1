@@ -25,6 +25,11 @@ import
 const
   emptyProof = seq[ProofNode].default
 
+type
+  StoStateDesc = object
+    reqRng: ItemKeyRange
+    state: WalkStoMissingIntvData                   # download state
+
 declareGauge nec_snap_storage_coverage, "" &
   "Factor of accumulated storage slots ranges"
 
@@ -34,9 +39,17 @@ proc storageDownloadMetricsUpdate*(ctx: SnapCtxRef, info: static[string])
 # Private helpers for `downloadImpl()`
 # ------------------------------------------------------------------------------
 
+template accPath(w: StoStateDesc): untyped =
+  # Getter, shortcut
+  w.state.accPath
+
+template ranges(w: StoStateDesc): untyped =
+  # Getter, shortcut
+  w.state.data.ranges
+
 proc getStoAccsAndRoots(
     buddy: SnapPeerRef;
-    stoStatQ: openArray[WalkStoMissingIntvData];
+    stoStatQ: openArray[StoStateDesc];
     info: static[string];                           # Log message prefix
       ): Result[(seq[ItemKey],seq[StoreRoot]),ErrorType] =
   ## For the argument `stoStatQ[]`, collect
@@ -62,17 +75,21 @@ proc getStoAccsAndRoots(
 proc storeValidatedSlots(
     buddy: SnapPeerRef;                             # Snap peer
     stoRoots: openArray[StoreRoot];                 # storage roots
-    stoStatQ: var seq[WalkStoMissingIntvData];      # to be modified
+    stoStatQ: var seq[StoStateDesc];                # to be modified
     qStart: int;                                    # first root/queue item
     data: StorageRangesData;                        # fetch result
     ivReq: ItemKeyRange;                            # applies to last item
     info: static[string];                           # Log message prefix
-      ): Result[void,ErrorType] =
+      ): Result[int,ErrorType] =
   ## Process a storage slots reply message data from the fetch utility.
+  ##
+  ## On success, the function returns the number of saved slots
   ##
   let
     adb = buddy.ctx.pool.cacheDB
     peer {.inject,used.} = $buddy.peer              # logging only
+  var
+    nSlots {.inject.} = 0                           # return code
 
   # Validate and store sub-MPT data without proof records (i.e. full sub-MPTs)
   for n in 0 ..< data.slots.len:
@@ -81,11 +98,13 @@ proc storeValidatedSlots(
       stoRoot = stoRoots[qStart + n]
       accPath = stoStatQ[qStart + n].accPath
 
+    nSlots += slots.len                             # return code info
+
     # Validate full sub-MPT.
     stoRoot.validate(ivReq.minPt, slots, emptyProof).isOkOr:
       buddy.ctrl.zombie = true                      # peer not useful
       debug info & ": Storage full sub-MPT validation failed", peer,
-        accPath=accPath.toStr, nth=n, stoRoot=stoRoot.toStr,
+        accPath=accPath.toStr, nth=n, stoRoot=stoRoot.toStr, nSlots=slots.len,
         syncState=($buddy.syncState)
       # Stop here. Inevitably, the sub-MPT entries following will be lost.
       return err(EValidationError)
@@ -96,7 +115,7 @@ proc storeValidatedSlots(
         return err(ECacheError)
 
     # Mark the current sub-MPT complete in the local batch/cache.
-    stoStatQ[qStart + n].data.ranges.clear()        # set MPT complete
+    stoStatQ[qStart + n].ranges.clear()             # set MPT complete
 
   # Validate single last partial sub-MPT data with non-empty proof. The
   # entry `data.partial[]` is separate from the list `data.slots[[]]`.
@@ -117,12 +136,14 @@ proc storeValidatedSlots(
       stoRoot = stoRoots[qStart + topInx]
       accPath = stoStatQ[qStart + topInx].accPath
 
+    nSlots += data.partial.len                      # return code info
+
     # Validate slots, some partial sub-MPT for this storage sub-MPT
     let mpt = stoRoot.validate(ivReq.minPt, data.partial, data.proof).valueOr:
       buddy.ctrl.zombie = true                      # peer not useful
       debug info & ": Storage partial sub-MPT validation failed", peer,
-        accPath=accPath.toStr, stoRoot=stoRoot.toStr, nPartial=data.partial.len,
-        nProof=data.proof.len, syncState=($buddy.syncState)
+        accPath=accPath.toStr, stoRoot=stoRoot.toStr, nSlots,
+          nProof=data.proof.len, syncState=($buddy.syncState)
       return err(EValidationError)
 
     # Store probably partial sub-MPT
@@ -131,13 +152,13 @@ proc storeValidatedSlots(
         return err(ECacheError)
 
     # Modify `stoStatQ[]` ranges
-    let rngRef = stoStatQ[qStart + topInx].data.ranges
+    let rngRef = stoStatQ[qStart + topInx].ranges
     if mpt.rightMost():                             # no more right leafs
       rngRef.clear()                                # set MPT complete
     else:
       discard rngRef.reduce(ivReq.minPt, data.partial[^1].slotHash.to(ItemKey))
 
-  ok()
+  ok(nSlots)
 
 # ------------------------------------------------------------------------------
 # Private helpers for `queueAndDownload()`
@@ -145,8 +166,9 @@ proc storeValidatedSlots(
 
 proc fetchAndLockStoList(
     buddy: SnapPeerRef;
+    stateRoot: StateRoot;                           # for logging only
     info: static[string];                           # Log message prefix
-      ): Result[seq[WalkStoMissingIntvData],ErrorType] =
+      ): Result[seq[StoStateDesc],ErrorType] =
   ## Collect storage sub-MPT missing slot intervals records from the cache
   ## DB and remove these records. So the current peer is guaranteed unique
   ## access to these records.
@@ -164,8 +186,8 @@ proc fetchAndLockStoList(
   let
     adb = buddy.ctx.pool.cacheDB
   var
-    stoFullQ = newSeqOfCap[WalkStoMissingIntvData](fetchStorageBatchMax)
-    stoPartQ = newSeqOfCap[WalkStoMissingIntvData](1)
+    stoFullQ = newSeqOfCap[StoStateDesc](fetchStorageBatchMax)
+    stoPartQ = newSeqOfCap[StoStateDesc](1)
 
   # Collect as full and partial storage sub-MPTs in different queues.
   for w in adb.walkStoMissingIntv:
@@ -176,15 +198,24 @@ proc fetchAndLockStoList(
     # Check whether the storage sub-MPT for this account was cached at a
     # previous session and the corresponding data record for this account
     # has not been updated, yet.
-    if buddy.ctx.accUnproc.covered w.accPath.to(ItemKey):
+    if buddy.ctx.pool.sharedDownload.accUnproc.covered w.accPath.to(ItemKey):
       continue                                      # come back later
 
     if w.data.ranges.isFullRange():
-      stoFullQ.add w
+      stoFullQ.add StoStateDesc(
+        reqRng: ItemKeyRangeMax,
+        state:  w)
       if fetchStorageBatchMax <= stoFullQ.len:      # add item unless seq-max
         break
     else:                                           # => partial MPT
-      stoPartQ.add w
+      let reqRng = w.data.ranges.ge().valueOr:      # download partial sub-MPT
+        raiseAssert "Empty range unexpected" &
+          ", peer=" & $buddy.peer &
+          ", root=" & stateRoot.toStr &
+          ", pivot=" & $buddy.ctx.pool.pivotNum
+      stoPartQ.add StoStateDesc(
+        reqRng: reqRng,
+        state:  w)
       break                                         # only a single item queue
 
   # Remove storage items from cache DB. So there is unique access for
@@ -205,27 +236,30 @@ proc fetchAndLockStoList(
   for w in stoFullQ:
     adb.putStoLock(w.accPath, info).isOkOr:         # mark sub-MPT in-use
       return err(ECacheError)                       # cannot do much, here
-    adb.delStoMissingIntv(w.accPath, info).isOkOr:  # remove sub-MPT record
+    adb.delStoMissingIntv(w.accPath, info).isOkOr:
       return err(ECacheError)                       # cannot do much, here
 
   ok(stoFullQ)
 
 proc saveStoUpdates(
     buddy: SnapPeerRef;
-    stoStatQ: openArray[WalkStoMissingIntvData];
+    stoStatQ: openArray[StoStateDesc];
     info: static[string];                           # Log message prefix
       ): Result[int,ErrorType] =
   ## Post process updated storage sub-MPT. The corresponding accounting data
   ## are updated on the cache DB.
   ##
+  ## On success, the function returns the number of partial sub-MPTs
+  ## updated.
+  ##
   let adb = buddy.ctx.pool.cacheDB
   var (nPartial, nErrors) = (0,0)
   for w in stoStatQ:
-    if 0 < w.data.ranges.chunks():
+    if 0 < w.ranges.chunks():
       # Save back incomplete sub-MPT. Store updated interval of missing slots.
       # The corresounding accounts record needs not to be updated.
       nPartial.inc
-      adb.putStoMissingIntv(w.accPath, w.data, info).isOkOr:
+      adb.putStoMissingIntv(w.accPath, w.state.data, info).isOkOr:
         nErrors.inc                                 # cannot do much, here
 
     adb.delStoLock(w.accPath, info).isOkOr:         # clear sub-MPT lock
@@ -243,24 +277,29 @@ proc saveStoUpdates(
 template downloadImpl(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
-    stoStatQ: var seq[WalkStoMissingIntvData];      # to be modified
-    ivReq: ItemKeyRange;                            # Interval to fetch
+    stoStatQ: var seq[StoStateDesc];                # to be modified
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
   ##
-  var bodyRc = Result[void,ErrorType].err(EGeneric)
+  ## On success, the function returns the number of slots cached on DB.
+  ##
+  var bodyRc = Result[int,ErrorType].err(EGeneric)
   block body:
     let
       (accKeys, stoRoots) = buddy.getStoAccsAndRoots(stoStatQ, info).valueOr:
         bodyRc = typeof(bodyRc).err(error)
         break body
-      peer {.inject,used.} = $buddy.peer            # logging only
-      root {.inject,used.} = stateRoot.toStr        # logging only
+
+      # If the first entry is a full missing sub-MPT, then all queue entries
+      # are the same. If the first entry is a partial sub-MPT, then the
+      # `stoStatQ[]` is a single entry list.
+      ivReq = stoStatQ[0].reqRng
 
     # Fetch storage slots from list `accKeys[]`
-    var start = 0
+    var
+      start = 0
+      nSlots = 0
     while start < accKeys.len:
       let accKeysLeft = accKeys[start .. ^1]
 
@@ -272,10 +311,11 @@ template downloadImpl(
         break body                                  # error => return
 
       # Store and validate data
-      buddy.storeValidatedSlots(
-           stoRoots, stoStatQ, start, data, ivReq, info).isOkOr:
+      let n = buddy.storeValidatedSlots(
+           stoRoots, stoStatQ, start, data, ivReq, info).valueOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # exit => error
+      nSlots += n                                   # update counter
 
       # Prepare next cycle
       start += data.slots.len + (0 < data.proof.len).ord
@@ -284,7 +324,7 @@ template downloadImpl(
         break
       # End `while` accounts left
 
-    bodyRc = typeof(bodyRc).ok()
+    bodyRc = typeof(bodyRc).ok(nSlots)
     # End `body`
 
   bodyRc                                            # return code
@@ -292,7 +332,6 @@ template downloadImpl(
 template queueAndDownload(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -302,30 +341,18 @@ template queueAndDownload(
     let
       peer {.inject,used.} = $buddy.peer            # logging only
       root {.inject,used.} = stateRoot.toStr        # logging only
+      pivot {.inject,used.} = buddy.ctx.pool.pivotNum
 
     # Collect some missing storage intervals from cache. If the function
     # `fetchAndLockStoList()` succeeds, it will return a non-empty list.
-    var stoStatQ = buddy.fetchAndLockStoList(info).valueOr:
+    var stoStatQ = buddy.fetchAndLockStoList(stateRoot, info).valueOr:
       bodyRc = typeof(bodyRc).err(error)            # maybe completed, already
       break body
-
-    let
-      reqRef = stoStatQ[0].data.ranges
-      ivReq =
-        # If the first entry is a fully missing sub-MPT, then all queue enties
-        # are fully missing sub-MPTs (no partial storage sub-MPT.)
-        if reqRef.isFullRange():
-          ItemKeyRangeMax                           # sort of `don't care` entry
-        else:
-          reqRef.ge().valueOr:                      # download partial sub-MPT
-            raiseAssert "Empty range unexpected, peer=" & peer &
-              ", root=" & root &
-              ", pivot=" & $number
 
     # Download a list of full sub-MPTs, or a single one with a sub-range.
     # The `downloadImpl()` directive below will store any success in the
     # `stoStatQ[]` list.
-    buddy.downloadImpl(stateRoot, number, stoStatQ, ivReq, info).isOkOr:
+    let nSlots {.inject.} = buddy.downloadImpl(stateRoot,stoStatQ,info).valueOr:
       buddy.saveStoUpdates(stoStatQ, info).isOkOr:  # restore by `stoStatQ[]`
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body                                  # oops, serious error
@@ -334,14 +361,14 @@ template queueAndDownload(
 
     # Save rest if there is any (i.e. partially completes storage tries)
     let nPartial {.inject,used.} = buddy.saveStoUpdates(stoStatQ, info).valueOr:
-      trace info & ": Storage processing failed", peer, root, pivot=number,
-        syncState=($buddy.syncState), `error`=bodyRc.error
+      trace info & ": Storage processing failed", peer, root, pivot,
+        nSlots, syncState=($buddy.syncState), `error`=bodyRc.error
       bodyRc = typeof(bodyRc).err(error)
       break body
 
     debug info & ": Storage sub-MPTs saved", peer, root,
-      pivot=number, nComplete=(stoStatQ.len - nPartial), nPartial,
-      syncState=($buddy.syncState)
+      pivot, nComplete=(stoStatQ.len - nPartial), nPartial,
+      nSlots, syncState=($buddy.syncState)
 
     ctx.storageDownloadMetricsUpdate(info)          # update metrics
 
@@ -386,13 +413,14 @@ template storageDownloadCommit*(
   ##
   var bodyRc = Result[void,ErrorType].err(EGeneric)
   block body:
-    if not ctx.accUnproc.synced():
+    if not ctx.pool.sharedDownload.accUnproc.synced():
       error info & ": Cannot commit while unsynced accounts ranges"
-      bodyRc = typeof(bodyRc).err(ENoDataAvailable)
+      bodyRc = typeof(bodyRc).err(EAccountUnsynced)
       break body
-    if ctx.accUnproc.borrowed.chunks != 0:          # clean accounts registry?
+    # Check for clean accounts registry.
+    if ctx.pool.sharedDownload.accUnproc.borrowed.chunks != 0:
       error info & ": Cannot update while processing account ranges",
-        nLockedAccountRanges=ctx.accUnproc.borrowed.chunks
+        nLockedAccountRanges=ctx.pool.sharedDownload.accUnproc.borrowed.chunks
       bodyRc = typeof(bodyRc).err(EAccountLock)
       break body                                    # failed
 
@@ -412,7 +440,8 @@ template storageDownloadCommit*(
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body
       # Mark account deleted while leaving the record in the database.
-      discard ctx.accUnproc.unprocessed.merge(w.accPath.to(ItemKey))
+      discard ctx.pool.sharedDownload.accUnproc.unprocessed.merge(
+                                                     w.accPath.to(ItemKey))
       nPartMpt.inc
       timer.yieldThread()
 
@@ -427,7 +456,6 @@ template storageDownloadCommit*(
 template storageDownload*(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -441,7 +469,7 @@ template storageDownload*(
   block body:
 
     while not buddy.ctrl.stopped:
-      buddy.queueAndDownload(stateRoot, number, info).isOkOr:
+      buddy.queueAndDownload(stateRoot, info).isOkOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # return error
 

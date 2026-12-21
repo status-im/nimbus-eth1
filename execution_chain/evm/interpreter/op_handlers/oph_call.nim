@@ -19,6 +19,7 @@ import
   ../../../constants,
   ../../../common/evmforks,
   ../../../core/[eip7702, eip8037],
+  ../../protocol_verifiers,
   ../../computation,
   ../../precompiles,
   ../../evm_errors,
@@ -116,7 +117,11 @@ proc gasCallDelegate(c: Computation, codeAddress: Address, flags: set[MsgFlags])
         c.msg.delegateTo = codeAddress
         return 0.GasInt
 
-      let delegateTo = parseDelegationAddress(c.getCode(codeAddress)).valueOr:
+      if c.fork >= FkBogota and codeAddress in PROTOCOL_VERIFIERS:
+        c.msg.delegateTo = codeAddress
+        return 0.GasInt
+
+      let delegateTo = parseDelegationAddress(c.getCode(codeAddress), c.fork).valueOr:
         c.msg.delegateTo = codeAddress
         return 0.GasInt
       c.msg.flags.incl MsgFlags.Delegated
@@ -293,7 +298,12 @@ proc callOp(cpt: VmCpt): EvmResultVoid =
       # https://github.com/ethereum/execution-specs/pull/2526/changes#diff-28a1b575fd7c3d82832c0826cf58a881101643543d35c123c78ca65202152c23R456
       # And it also make EVM tracer produce two traces of call or weird result.
       # So we check it here before actually charging state gas and keep the tracer produce single trace of call.
-      ? cpt.gasMeter.checkGas(gasCost1, CREATE_ACCOUNT_STATE_GAS)
+      if cpt.vmState.frameEnabled:
+        # A frame transaction draws state gas from the frame's pool only,
+        # which `chargeStateGas` checks.
+        ? cpt.gasMeter.checkGas(gasCost1)
+      else:
+        ? cpt.gasMeter.checkGas(gasCost1, CREATE_ACCOUNT_STATE_GAS)
       ? cpt.chargeStateGas(CREATE_ACCOUNT_STATE_GAS,
         reason = "CALL: State gas new account")
 
@@ -500,6 +510,14 @@ proc staticCallOp(cpt: VmCpt): EvmResultVoid =
   ## 0xfa, Static message-call into an account.
   var p: LocalParams
   ?cpt.staticCallParams(p)
+
+  if cpt.vmState.fork >= FkBogota and cpt.isPureContext:
+    if not isPrecompile(cpt.vmState.fork, p.currentTarget):
+      return err(opErr(InvalidInpureContext))
+
+    if p.currentTarget in STATE_READING_PRE_COMPILED_CONTRACTS:
+      return err(opErr(InvalidInpureContext))
+
   let
     params1 = GasParamsCall1(
       kind:            StaticCall,

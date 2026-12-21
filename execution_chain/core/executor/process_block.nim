@@ -19,7 +19,7 @@ import
   ../../transaction,
   ../../evm/[state, types],
   ../../block_access_list/[bal_tracker, bal_validation],
-  ../[dao, eip6110, eip8253],
+  ../[dao, eip6110],
   ./[calculate_reward, executor_helpers, process_transaction],
   eth/common/[keys, transaction_utils],
   results
@@ -77,6 +77,8 @@ type
     consolidation*: seq[byte]
     builderDeposit*: seq[byte]
     builderExit*: seq[byte]
+    validatorPQRegistration*: seq[byte]
+    builderPQRegistration*: seq[byte]
 
 proc processBlockRequests*(
     vmState: BaseVMState, reqs: var BlockRequests
@@ -90,11 +92,24 @@ proc processBlockRequests*(
     if vmState.fork >= FkAmsterdam:
       reqs.builderDeposit = ?processBuilderDepositRequests(vmState)
       reqs.builderExit = ?processBuilderExitRequests(vmState)
+      if vmState.fork >= FkBogota:
+        reqs.validatorPQRegistration = ?processValidatorPQRegistrationRequests(vmState)
+        reqs.builderPQRegistration = ?processBuilderPQRegistrationRequests(vmState)
   ok()
 
 func calcRequestsHash*(reqs: BlockRequests, fork: EVMFork): Hash32 =
   ## Hash of the execution requests (EIP-7685) carried by `reqs`.
-  if fork >= FkAmsterdam:
+  if fork >= FkBogota:
+    calcRequestsHash(
+      (DEPOSIT_REQUEST_TYPE, reqs.deposit),
+      (WITHDRAWAL_REQUEST_TYPE, reqs.withdrawal),
+      (CONSOLIDATION_REQUEST_TYPE, reqs.consolidation),
+      (BUILDER_DEPOSIT_REQUEST_TYPE, reqs.builderDeposit),
+      (BUILDER_EXIT_REQUEST_TYPE, reqs.builderExit),
+      (VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, reqs.validatorPQRegistration),
+      (BUILDER_PQ_REGISTRATION_REQUEST_TYPE, reqs.builderPQRegistration),
+    )
+  elif fork >= FkAmsterdam:
     calcRequestsHash(
       (DEPOSIT_REQUEST_TYPE, reqs.deposit),
       (WITHDRAWAL_REQUEST_TYPE, reqs.withdrawal),
@@ -125,8 +140,11 @@ func executionRequests*(reqs: BlockRequests, fork: EVMFork): seq[seq[byte]] =
   if fork >= FkAmsterdam:
     append(BUILDER_DEPOSIT_REQUEST_TYPE, reqs.builderDeposit)
     append(BUILDER_EXIT_REQUEST_TYPE, reqs.builderExit)
+    if fork >= FkBogota:
+      append(VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, reqs.validatorPQRegistration)
+      append(BUILDER_PQ_REGISTRATION_REQUEST_TYPE, reqs.builderPQRegistration)
 
-proc processTransactions(
+proc processTransactions*(
     vmState: BaseVMState,
     header: Header,
     transactions: seq[Transaction],
@@ -182,7 +200,7 @@ proc processTransactions(
 
   ok()
 
-proc procBlkPreamble(vmState: BaseVMState, blk: Block): Result[void, string] =
+proc procBlkPreamble*(vmState: BaseVMState, blk: Block): Result[void, string] =
   template header(): Header =
     blk.header
 
@@ -196,9 +214,6 @@ proc procBlkPreamble(vmState: BaseVMState, blk: Block): Result[void, string] =
   vmState.mutateLedger:
     if com.daoForkSupport and com.daoForkBlock == Opt.some(header.number):
       ledger.applyDAOHardFork()
-
-    if com.transitionToBogota(vmState.parent.timestamp, header.timestamp):
-      vmState.bumpZeroNonceStorageAccounts()
 
   if header.parentBeaconBlockRoot.isSome():
     vmState.processBeaconBlockRoot(header.parentBeaconBlockRoot[])
@@ -287,7 +302,7 @@ proc procBlkEpilogue(
         return err(mismatch("blockAccessListHash", header.blockAccessListHash.get, balHash))
 
       if vmState.com.balPostExecValidation:
-        bal.validate(header.blockAccessListHash.get, vmState.fork >= FkBogota, header.gasLimit).isOkOr:
+        bal.validate(header.blockAccessListHash.get, vmState.fork, header.gasLimit).isOkOr:
           return err("blockAccessList failed post-execution validation: " & $error)
 
     if skipStateRootCheck notin flags:

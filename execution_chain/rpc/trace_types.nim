@@ -146,3 +146,5 @@ type
     ttTrace, ttStateDiff, ttVmTrace
 
 TraceFilterRequest.useDefaultSerializationIn EthJson
+
+EthJson.automaticSerialization(int, true)

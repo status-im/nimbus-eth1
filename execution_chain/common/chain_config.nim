@@ -18,8 +18,7 @@ import
   json_serialization/pkg/results,
   json_serialization/std/tables,
   json_serialization/lexer,
-  ./[genesis_alloc, hardforks],
-  ./zero_nonce_storage_accounts
+  ./[genesis_alloc, hardforks]
 
 export
   tables, hardforks
@@ -213,7 +212,7 @@ func defaultBlobSchedule*(): array[Cancun..HardFork.high, Opt[BlobSchedule]] =
     Bpo2  : Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Amsterdam: Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Bpo3  : Opt.none(BlobSchedule),
-    Bpo4  : Opt.none(BlobSchedule),    
+    Bpo4  : Opt.none(BlobSchedule),
     Bogota: Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Bpo5  : Opt.none(BlobSchedule),
   ]
@@ -256,7 +255,6 @@ func chainConfigForNetwork*(id: NetworkId): ChainConfig =
       bpo2Time:            Opt.some(1_767_747_671.EthTime),  # 2026-01-07 01:01:11 UTC
       depositContractAddress: Opt.some(MAINNET_DEPOSIT_CONTRACT_ADDRESS),
       blobSchedule:        defaultBlobSchedule(),
-      zeroNonceStorageAccounts: @MAINNET_ZERO_NONCE_STORAGE_ACCOUNTS,
     )
   elif id == SepoliaNet:
     # https://github.com/eth-clients/sepolia/blob/f5e3652be045250fd2de1631683b110317592bd3/metadata/genesis.json
