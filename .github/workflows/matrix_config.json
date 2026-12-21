@@ -7,7 +7,7 @@
   {
     "os": "linux",
     "cpu": "amd64",
-    "branch": "upstream/version-2-4",
+    "branch": "v2.4.4",
     "branch-short": "version-2-4",
     "builder": "ubuntu-22.04"
   },
