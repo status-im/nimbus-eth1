@@ -660,7 +660,7 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
     tx                : params.tx,
   )
 
-  vmState.frameCtx.signatureHash = RlpBuf.computeHashForSigning(params.tx[], true)
+  vmState.frameCtx.signatureHash = computeFrameSignatureHash(params.tx[])
   ok()
 
 proc processFrameTransaction*(params: CallParams): Result[GasSettlement, string] =

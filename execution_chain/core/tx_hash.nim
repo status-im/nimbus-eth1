@@ -16,6 +16,10 @@ import
   ./pooled_txs
 
 template computeTxHash*(tx: Transaction): Hash32 =
+  ## Upstream nim-eth support calculation of transaction hash
+  ## for every supported transaction types. But lesson learned from
+  ## Frame Transaction, there might be case where
+  ## the computation might need special handling too.
   RlpBuf.computeHash(tx)
 
 template computeTxHash*(tx: PooledTransaction): Hash32 =
@@ -39,3 +43,8 @@ proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =
     ok(computeTxHash(tx))
   else:
     ok(keccak256(encodedTx))
+
+template computeFrameSignatureHash*(tx: Transaction): Hash32 =
+  ## Repurpose `computeHashForSigning` to compute Frame Transaction's
+  ## signature hash
+  RlpBuf.computeHashForSigning(tx, true)
