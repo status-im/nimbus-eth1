@@ -37,26 +37,42 @@ template read*(c: var CodeStream, size: int): openArray[byte] =
     c.pc = c.bytes.len
     c.code.bytes.toOpenArray(pos, c.bytes.high)
 
+func readTruncatedVmWord(c: var CodeStream, n: int): UInt256 {.noinline.} =
+  ## Cold path of `readVmWord`: fewer than `n` bytes are left in the code, so
+  ## the missing low-order bytes of the immediate are read as zeros.
+  var buf: array[32, byte]
+  let
+    pos = c.pc
+    bytes {.cursor.} = c.code.bytes
+  for i in 0 ..< bytes.len - pos:
+    buf[i] = bytes[pos + i]
+  c.pc = bytes.len
+  UInt256.fromBytesBE(buf.toOpenArray(0, n - 1))
+
 template readVmWord*(c: var CodeStream, n: static int): UInt256 =
-  ## Reads `n` bytes from the code stream and pads
-  ## the remaining bytes with zeros.
-  when n <= 8:
-    # Values of up to 8 bytes fit a single limb - folding the bytes directly
-    # avoids the generic openArray conversion on this hot path (PUSH1..PUSH8)
-    block:
-      let
-        pos = c.pc
-        bytes {.cursor.} = c.code.bytes
-        last = min(pos + n, bytes.len)
-      var v = 0'u64
-      {.push checks: off.}
-      for i in pos ..< last:
-        v = (v shl 8) or uint64(bytes[i])
-      {.pop.}
+  ## Reads `n` bytes from the code stream as a big-endian word. If the code
+  ## ends early, the missing bytes are read as zeros on the right.
+  block:
+    let
+      pos = c.pc
+      bytes {.cursor.} = c.code.bytes
+      last = pos + n
+    if likely(last <= bytes.len):
       c.pc = last
-      v.u256
-  else:
-    UInt256.fromBytesBE(c.read(n))
+      when n <= 8:
+        # Values of up to 8 bytes fit a single limb - folding the bytes
+        # directly avoids the generic openArray conversion on this hot path
+        # (PUSH1..PUSH8)
+        var v = 0'u64
+        {.push checks: off.}
+        for i in pos ..< last:
+          v = (v shl 8) or uint64(bytes[i])
+        {.pop.}
+        v.u256
+      else:
+        UInt256.fromBytesBE(bytes.toOpenArray(pos, last - 1))
+    else:
+      c.readTruncatedVmWord(n)
 
 func len*(c: CodeStream): int =
   len(c.code)
