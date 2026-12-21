@@ -12,7 +12,7 @@ import
   stew/byteutils,
   eth/common,
   eth/rlp,
-  ../execution_chain/core/[eip8141_hash, tx_hash]
+  ../execution_chain/core/tx_hash
 
 const
   # assets/eip-8141/transaction-hash-vectors.json of ethereum/EIPs at

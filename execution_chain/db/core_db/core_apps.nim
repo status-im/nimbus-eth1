@@ -19,12 +19,12 @@ import
   eth/[common, rlp],
   stew/[assign2, byteutils, endians2],
   results,
-  "../.."/[constants],
-  "../.."/core/eip8141_hash,
-  "../.."/stateless/witness_types,
-  ".."/[aristo, storage_types],
-  "../kvt"/[kvt_desc, kvt_utils],
-  "."/base
+  ../../[constants],
+  ../../core/tx_hash,
+  ../../stateless/witness_types,
+  ../[aristo, storage_types],
+  ../kvt/[kvt_desc, kvt_utils],
+  ./base
 
 logScope:
   topics = "core_db"
@@ -275,7 +275,7 @@ proc persistTransactions*(
     let
       encodedTx = rlp.encode(tx)
       txHash =
-        if tx.txType == TxEip8141: computeFrameTransactionHash(tx)
+        if tx.txType == TxEip8141: computeTxHash(tx)
         else: keccak256(encodedTx)
       key = hashIndexKey(txRoot, idx.uint16)
 
