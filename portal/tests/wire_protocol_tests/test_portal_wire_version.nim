@@ -50,7 +50,8 @@ suite "Portal Wire Protocol Version":
       localPortalEnrField = PortalEnrField.init(0'u8, 1'u8, 1.chainId())
       portalEnrField = PortalEnrField.init(2'u8, 255'u8, 2.chainId())
 
-      customEnrFields = [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte]))]
+      customEnrFields =
+        [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte]))]
       enr = Record.init(1, pk, ip, port, port, port, customEnrFields).expect(
           "Valid ENR init"
         )
@@ -63,7 +64,8 @@ suite "Portal Wire Protocol Version":
       localPortalEnrField = PortalEnrField.init(0'u8, 1'u8, 1.chainId())
       portalEnrField = PortalEnrField.init(1'u8, 3'u8, 1.chainId())
 
-      customEnrFields = [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte]))]
+      customEnrFields =
+        [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte]))]
       enr = Record.init(1, pk, ip, port, port, port, customEnrFields).expect(
           "Valid ENR init"
         )
@@ -92,7 +94,8 @@ suite "Portal Wire Protocol Version":
     let
       localPortalEnrField = PortalEnrField.init(0'u8, 2'u8, 1.chainId())
       portalEnrField = PortalEnrField.init(0'u8, 3'u8, 1.chainId())
-      customEnrFields = [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte])]
+      customEnrFields =
+        [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte]))]
       enr = Record.init(1, pk, ip, port, port, port, customEnrFields).expect(
           "Valid ENR init"
         )
@@ -106,7 +109,8 @@ suite "Portal Wire Protocol Version":
     let
       localPortalEnrField = PortalEnrField.init(0'u8, 1'u8, 1.chainId())
       portalEnrField = PortalEnrField.init(2'u8, 1'u8, 1.chainId())
-      customEnrFields = [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte])]
+      customEnrFields =
+        [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte]))]
       enr = Record.init(1, pk, ip, port, port, port, customEnrFields).expect(
           "Valid ENR init"
         )
@@ -119,7 +123,8 @@ suite "Portal Wire Protocol Version":
       localPortalEnrField = PortalEnrField.init(0'u8, 1'u8, 1.chainId())
       portalEnrField = PortalEnrField.init(1'u8, 3'u8, 2.chainId())
 
-      customEnrFields = [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte])]
+      customEnrFields =
+        [toFieldPair(portalEnrKey, RlpBuf.encode(portalEnrField, seq[byte]))]
       enr = Record.init(1, pk, ip, port, port, port, customEnrFields).expect(
           "Valid ENR init"
         )
