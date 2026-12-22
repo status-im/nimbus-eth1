@@ -95,6 +95,21 @@ const
     Push1 "0x1C"
     Revert
   revertAddress = address"0x000000000000000000000000000000000000beef"
+  # Init code that returns the balance of the zero address as the created code
+  zeroBalanceCode = evmByteCode:
+    Push1 "0x00"
+    Balance
+    Push1 "0x00"
+    Mstore
+    Push1 "0x20"
+    Push1 "0x00"
+    Return
+  # Init code that loads the storage slot numbered by that balance
+  zeroBalanceSlotCode = evmByteCode:
+    Push1 "0x00"
+    Balance
+    Sload
+    Stop
   keyStore = "tests/keystore"
   signer = address"0x0e69cde81b1aa07a45c32c6cd85d67229d36bb1b"
   contractAddress = address"0xa3b2222afa5c987da6ef773fde8d01b9f23d481f"
@@ -242,7 +257,12 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       commitments: @[pooled_txs.KzgCommitment(commitment.bytes)],
       proofs: @[pooled_txs.KzgProof(proof.bytes)]))
 
-proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): TestEnv =
+proc setupEnv(
+    envFork: HardFork = MergeFork,
+    gasCap = DEFAULT_RPC_GAS_CAP,
+    baseDistance = 128'u64,
+    persistBatchSize = 4'u64,
+): TestEnv =
   doAssert(envFork >= MergeFork)
 
   let
@@ -302,7 +322,7 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
 
   let
     com   = setupCom(params)
-    chain = ForkedChainRef.init(com)
+    chain = ForkedChainRef.init(com, baseDistance, persistBatchSize)
     txPool = TxPoolRef.new(chain)
     server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
       echo "Failed to create rpc server: ", error
@@ -361,7 +381,7 @@ proc generateBlock(env: var TestEnv) =
   # generate block
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
-  xp.timestamp = EthTime.now()
+  xp.timestamp = max(EthTime.now(), chain.latestHeader.timestamp + 1)
 
   let bundle = xp.assembleBlock(xp.chain.latestHash).valueOr:
     debugEcho error
@@ -1548,6 +1568,72 @@ proc rpcMain*() =
       ec.gas = Opt.some(w3Qty(2_000_000_000'u64))
       check UInt256.fromBytesBE(await client.eth_call(ec, "latest")) ==
         (2_000_000_000'u64 - 21_000 - 2).u256
+
+    env.close()
+
+  suite "Remote Procedure Calls - blocks below the base":
+    # Every generated block adds 3 wei to the zero address, so its balance shows
+    # which state a call ran on: 3 at block 1, 6 at the base, 12 at the head.
+    var env = setupEnv(Prague, baseDistance = 0, persistBatchSize = 1)
+    let
+      client = env.client
+      chain = env.chain
+      callArgs = %*{"data": zeroBalanceCode.to0xHex}
+      accessListArgs = %*{"data": zeroBalanceSlotCode.to0xHex}
+    var hashes: seq[Hash32]
+    for _ in 1 .. 3:
+      env.generateBlock()
+      hashes.add env.blockHash
+
+    # An empty sibling of block 4, left on a fork: the balance there is 9
+    env.txPool.timestamp = chain.latestHeader.timestamp + 1
+    let forkBlock = env.txPool.assembleBlock(chain.latestHash).expect("fork block").blk
+    env.generateBlock()
+    doAssert (waitFor chain.importBlock(forkBlock)).isOk
+    let forkHash = forkBlock.header.computeBlockHash
+
+    chain.forkChoice(env.blockHash, hashes[1], hashes[1]).expect("finalize block 2")
+    waitFor chain.flushBaseLoop()
+    doAssert chain.baseNumber == 2
+
+    proc callBalance(blk: JsonNode): Future[UInt256] {.async.} =
+      let res = await client.call("eth_call", %[callArgs, blk], EthJson)
+      UInt256.fromBytesBE(hexToSeqByte(parseJson(res.string).getStr))
+
+    proc accessListBalance(blk: JsonNode): Future[UInt256] {.async.} =
+      let
+        res = await client.call("eth_createAccessList", %[accessListArgs, blk], EthJson)
+        slot = parseJson(res.string)["accessList"][0]["storageKeys"][0]
+      UInt256.fromBytesBE(hexToSeqByte(slot.getStr))
+
+    test "eth_call below the base does not run on the base state":
+      for blk in [%"0x1", %(hashes[0].to0xHex)]:
+        try:
+          check (await callBalance(blk)) == 3.u256
+        except RpcResponseError as exc:
+          check exc.msg == "Historical data not available"
+
+    test "eth_createAccessList below the base does not run on the base state":
+      for blk in [%"0x1", %(hashes[0].to0xHex)]:
+        try:
+          check (await accessListBalance(blk)) == 3.u256
+        except RpcResponseError as exc:
+          check exc.msg == "Historical data not available"
+
+    test "eth_call and eth_createAccessList from the base up":
+      for (blk, balance) in [
+          (%"0x2", 6.u256),
+          (%"finalized", 6.u256),
+          (%"safe", 6.u256),
+          (%(hashes[1].to0xHex), 6.u256),
+          (%"0x3", 9.u256),
+          (%(forkHash.to0xHex), 9.u256),
+          (%"0x4", 12.u256),
+          (%"latest", 12.u256),
+          (%"pending", 12.u256)]:
+        check:
+          (await callBalance(blk)) == balance
+          (await accessListBalance(blk)) == balance
 
     env.close()
 

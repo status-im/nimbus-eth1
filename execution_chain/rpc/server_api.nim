@@ -414,8 +414,8 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       let
         header = api.headerFromTag(blockTag.get(defaultTag)).valueOr:
           raise newGenericException("Block not found")
-        headerHash = header.computeBlockHash
-        txFrame = api.chain.txFrame(headerHash)
+        txFrame = api.frameFromHeader(header).valueOr:
+          raise newGenericException("Historical data not available")
         res = rpcCallEvm(args, header, api.com, txFrame, api.gasCap).valueOr:
           raise newGenericException("rpcCallEvm error: " & error)
       if res.isError:
@@ -781,9 +781,12 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       args: TransactionArgs, quantityTag: Opt[BlockTag]
     ): AccessListResult {.raises: [RpcResponseError].} =
       ## Generates an access list for a transaction.
-      let header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
-        raise newGenericException("Block not found")
-      result = createAccessList(header, api.com, api.chain, args, api.gasCap).valueOr:
+      let
+        header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
+          raise newGenericException("Block not found")
+        txFrame = api.frameFromHeader(header).valueOr:
+          raise newGenericException("Historical data not available")
+      result = createAccessList(header, api.com, txFrame, args, api.gasCap).valueOr:
         raise newGenericException(error)
 
     proc eth_baseFee(): UInt256 {.raises: [ValueError].} =
