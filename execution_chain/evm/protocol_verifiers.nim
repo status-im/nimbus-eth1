@@ -26,9 +26,14 @@ const
   ]
 
   PROTOCOL_VERIFIER_SECP256K1   = 3000.GasInt
-  PROTOCOL_VERIFIER_LEANSPHINCS = 21200.GasInt
+  PROTOCOL_VERIFIER_LEANSPHINCS = 23500.GasInt
 
   SECP256K1_INPUT_LENGTH = 2 + 32 + 32 + 65
+  LEANSPHINCS_INPUT_LENGTH =
+    2 + LeanSphincsPublicKeySize + LeanSphincsMessageSize + LeanSphincsSignatureSize
+
+static:
+  doAssert LEANSPHINCS_INPUT_LENGTH == 6854
 
 type
   ProtocolVerifier* = object
@@ -78,26 +83,25 @@ proc leansphincsVerifier(data: openArray[byte]): bool =
   ## Check whether the proof in `data`, the input `k || m || key || msg ||
   ## proof`, is a leanSPHINCS signature of `msg` by the public key `key`.
   ##
-  ## The verifier accepts only a `key` that is a public key, the scheme's
-  ## `PK.seed || PK.root`, and a 32-byte `msg`. The proof is the signature.
-  ## The scheme signs messages longer than `msg`, so the signed message is
-  ## `msg` followed by zero bytes. Every string of the signature's length
-  ## encodes exactly one signature, and the scheme is strongly
-  ## unforgeable, so a valid signature cannot be altered without the
-  ## secret key.
-
-  const
-    msgLength = 32
-    pkEnd = 2 + LeanSphincsPublicKeySize
-    msgEnd = pkEnd + msgLength
-
-  if len(data) != msgEnd + LeanSphincsSignatureSize or
-     data[0].int != LeanSphincsPublicKeySize or data[1].int != msgLength:
+  ## The verifier accepts only a 40-byte `key` that is a public key, the
+  ## scheme's `PK.seed || PK.root`, and a 40-byte `msg`, which is the message
+  ## the scheme signs, unchanged. The proof is the signature. Every string
+  ## of the signature's length encodes exactly one signature, and the scheme
+  ## is strongly unforgeable, so a valid signature cannot be altered without
+  ## the secret key.
+  if data.len != LEANSPHINCS_INPUT_LENGTH or
+     data[0].int != LeanSphincsPublicKeySize or
+     data[1].int != LeanSphincsMessageSize:
     return false
 
-  var msg: array[LeanSphincsMessageSize, byte]
-  assign(msg.toOpenArray(0, msgLength - 1), data.toOpenArray(pkEnd, msgEnd - 1))
-  verifyRaw(data.toOpenArray(2, pkEnd - 1), msg, data.toOpenArray(msgEnd, data.len-1))
+  const
+    pkEnd = 2 + LeanSphincsPublicKeySize
+    msgEnd = pkEnd + LeanSphincsMessageSize
+
+  verifyRaw(
+    data.toOpenArray(2, pkEnd - 1),
+    data.toOpenArray(pkEnd, msgEnd - 1),
+    data.toOpenArray(msgEnd, data.high))
 
 const
   secp256k1_pv = Opt.some(ProtocolVerifier(

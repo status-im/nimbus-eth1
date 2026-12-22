@@ -23,10 +23,10 @@ import
 # Signature layout
 # ------------------------------------------------------------
 #
-# R | 16 FORS openings | 3 layers, bottom first
+# R | 17 FORS openings | 3 layers, bottom first
 # - FORS opening: secret | 10 path nodes
-# - layer: counter BE_32(c) | 36 chain values | h path nodes
-# - the top layer's path: b kept nodes, then 18 - b surrogates
+# - layer: counter BE_32(c) | 40 chain values | h path nodes
+# - the top layer's path: b kept nodes, then 20 - b surrogates
 #
 # Every offset comes from here and the constants of `primitives`:
 # a layout change is a change there only.
@@ -123,8 +123,9 @@ func forsNodeAdrs*(base: Adrs, c, z, j: int): Adrs =
 # The message digest
 # ------------------------------------------------------------
 #
-# What a message digest picks (FIPS 205 Algorithm 19), from its first 24 bytes:
-# - one leaf per FORS tree: `a` bits each, most significant first
+# What a message digest picks (FIPS 205 Algorithm 19), from its first 27 bytes:
+# - one leaf per FORS tree: `a` bits each, most significant first.
+#   170 bits: the last 6 bits of their 22 bytes are unused.
 # - the index: the bottom layer's tree, then its leaf,
 #   big-endian integers cut to their bits
 
@@ -153,7 +154,7 @@ func digestLeaves*(digest: MessageDigest): array[ForsTrees, int] =
 # Digits
 # ------------------------------------------------------------
 #
-# A one-time key signs the first 36 hexadecimal digits of a Keccak-256 digest:
+# A one-time key signs the first 40 hexadecimal digits of a Keccak-256 digest:
 # its first n bytes, the high half of each byte first.
 
 static:

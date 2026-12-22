@@ -12,7 +12,7 @@
 ## 1. Standard profile, one thread: key generation, signing with a signing key,
 ##    verify
 ## 2. The same on the taskpool. Verify has no parallel version.
-## 3. Automated profile, one thread: the same. Its key alone takes ~10 s.
+## 3. Automated profile, one thread: the same. Its key alone takes ~45 s.
 ## 4. Automated profile, on the taskpool
 ## 5. Other ways to sign: a signing key's build, signing from the secret key
 ## Then the Keccak-256 of the 64 standard signatures, to compare runs.
@@ -129,7 +129,7 @@ proc main() {.raises: [CatchableError].} =
   doAssert signed and parallelSigs == sigs
   signingKey.clear()
 
-  # 3. Automated profile, one thread: its key is ~145 million permutations
+  # 3. Automated profile, one thread: its key is ~644 million permutations
 
   var
     automated = sk

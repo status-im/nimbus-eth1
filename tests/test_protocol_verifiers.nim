@@ -6,10 +6,22 @@
 # at your option. This file may not be copied, modified, or distributed except according to those terms.
 
 import
+  std/json,
   unittest2,
-  stew/byteutils,
-  eth/common/[addresses, base, hashes, keys],
-  ../execution_chain/evm/protocol_verifiers
+  stew/[arrayops, byteutils],
+  eth/common/[addresses, base, hashes, keys, transactions_rlp],
+  macro_assembler,
+  ../execution_chain/common/common,
+  ../execution_chain/core/eip8141,
+  ../execution_chain/crypto/lean_sphincs,
+  ../execution_chain/evm/[protocol_verifiers, state, types],
+  ../execution_chain/transaction/frame_processing {.all.}
+
+const
+  # assets/eip-8141/mixed-signatures.json of ethereum/EIPs at
+  # 9d3f9505124460a9c2bfe1b5e3a78b052c1b16c1: a transaction with a secp256k1
+  # and a leanSPHINCS proof frame, each with just the gas its claim costs
+  mixedSignaturesFile = "tests/fixtures/eip8141/mixed-signatures.json"
 
 proc verify(verifier: Address, data: openArray[byte]): bool =
   getProtocolVerifier(verifier).expect("protocol verifier").verify(data)
@@ -21,9 +33,9 @@ func secp256k1Input(key: Address, msg: Hash32, sig: openArray[byte]): seq[byte] 
   # 0x2020 || key || msg || v || r || s, with `sig` in `r || s || v` form
   @[32'u8, 32] & addressKey(key) & @(msg.data) & @[sig[64]] & @(sig.toOpenArray(0, 63))
 
-func leanSphincsInput(pk: openArray[byte], sigLen = 5646): seq[byte] =
-  # 36 || 32 || pk || msg || signature
-  @[36'u8, 32] & @pk & newSeq[byte](32) & newSeq[byte](sigLen)
+func leanSphincsInput(pk, msg, sig: openArray[byte]): seq[byte] =
+  # k || m || pk || msg || signature
+  @[byte pk.len, byte msg.len] & @pk & @msg & @sig
 
 suite "EIP-8141 protocol verifiers":
   let
@@ -60,11 +72,83 @@ suite "EIP-8141 protocol verifiers":
     otherLengths[1] = 33
     check not verify(SECP256K1_VERIFIER_ADDRESS, otherLengths)
 
-  let pk = newSeq[byte](36)
+  let
+    mixed = parseFile(mixedSignaturesFile)
+    mixedTx = rlp.decode(hexToSeqByte(mixed["rawTransaction"].getStr), Transaction)
+    mixedSigHash = array[40, byte].fromHex(mixed["wideSigHash"].getStr)
+    # The leanSPHINCS frame's claim, 40 || 40 || pk || msg, then its signature
+    lsClaim = hexToSeqByte(mixed["resolvedClaims"][1].getStr)
+    lsPk = lsClaim[2 ..< 42]
+    lsMsg = lsClaim[42 ..< 82]
+    lsSig = mixedTx.frames[1].data[82 .. ^1]
+
+  test "leanSPHINCS claim holds for a signature of its 40-byte msg":
+    let input = leanSphincsInput(lsPk, lsMsg, lsSig)
+    check:
+      input.len == 6854
+      input[0 ..< 82] == lsClaim
+      lsMsg == @mixedSigHash
+      verify(LEANSPHINCS_VERIFIER_ADDRESS, input)
+
+  test "leanSPHINCS claim fails with a bit flipped in key, msg or signature":
+    let input = leanSphincsInput(lsPk, lsMsg, lsSig)
+    # The first and last byte of each, and the first of msg's last 8
+    for i in [2, 41, 42, 74, 81, 82, 6853]:
+      checkpoint "byte " & $i
+      var flipped = input
+      flipped[i] = flipped[i] xor 1
+      check not verify(LEANSPHINCS_VERIFIER_ADDRESS, flipped)
+
+  test "leanSPHINCS rejects claims whose lengths are not 40 and 40":
+    # The valid input under every pair of length bytes: only its own holds
+    var
+      input = leanSphincsInput(lsPk, lsMsg, lsSig)
+      accepted: seq[(int, int)]
+    for k in 0 .. 255:
+      for m in 0 .. 255:
+        input[0] = byte k
+        input[1] = byte m
+        if verify(LEANSPHINCS_VERIFIER_ADDRESS, input):
+          accepted.add (k, m)
+    check accepted == @[(40, 40)]
+
+  test "leanSPHINCS does not pad a 32-byte msg":
+    # A signature of the msg followed by zeros, by the vector's key: its seed is
+    # all zeros
+    let padded = lsMsg[0 ..< 32] & newSeq[byte](8)
+    var sig: LeanSphincsSignature
+    check:
+      sig.sign(LeanSphincsSecretKey(), array[40, byte].initCopyFrom(padded))
+      verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(lsPk, padded, sig.raw))
+      not verify(LEANSPHINCS_VERIFIER_ADDRESS,
+        leanSphincsInput(lsPk, lsMsg[0 ..< 32], sig.raw))
 
   test "leanSPHINCS rejects proofs of another length":
-    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(pk, 5645))
-    check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(pk, 5647))
+    for sig in [newSeq[byte](), lsSig[0 ..< 5646], lsSig[0 ..< 6771], lsSig & 0'u8]:
+      checkpoint $sig.len & " bytes"
+      check not verify(LEANSPHINCS_VERIFIER_ADDRESS, leanSphincsInput(lsPk, lsMsg, sig))
+
+  test "a proof frame holds with the gas of its claim, not with less":
+    # A warm access, 100, then the verifier: 3000 for secp256k1, 23500 for
+    # leanSPHINCS. The signature hash is the vector's.
+    let vmState = initVMEnv("Bogota")
+    defer: vmState.dispose()
+    var tx = mixedTx
+    vmState.txCtx.tx = addr tx
+    vmState.enableFrame()
+    vmState.frameCtx.signatureHash = mixedSigHash
+
+    for i, gas in [3_100.GasInt, 23_600.GasInt]:
+      checkpoint "frame " & $i
+      var frame = tx.frames[i]
+      check:
+        resolveClaim(frame.data, mixedSigHash) ==
+          hexToSeqByte(mixed["resolvedClaims"][i].getStr)
+        frame.gasLimit == gas
+        vmState.verifyClaim(frame)
+      frame.gasLimit = gas - 1
+      check not vmState.verifyClaim(frame)
+    vmState.txCtx.tx = nil
 
   test "0x81a2 is not a protocol verifier":
     const address81a2 = address"0x00000000000000000000000000000000000081a2"

@@ -11,8 +11,8 @@
 ## leanSPHINCS: the stateless hash-based signature of lean Ethereum.
 ##
 ## Interface:
-## - `keyGen(pk, sk)`: the 36-byte public key of a secret key
-## - `sign(sig, sk, msg)`: sign a 36-byte message; true unless signing failed
+## - `keyGen(pk, sk)`: the 40-byte public key of a secret key
+## - `sign(sig, sk, msg)`: sign a 40-byte message; true unless signing failed
 ## - `verify(pk, msg, sig)`: true for a valid signature, of either profile.
 ##   Also on raw bytes, three `openArray[byte]`: false if a length is wrong.
 ## - many messages: `init` a `LeanSphincsSigningKey`, `sign` with it, `clear` it
@@ -20,29 +20,31 @@
 ##
 ## Two kinds of keys, picked by the secret key's `profile`:
 ## - `standard`, the default: for users who sign now and then.
-##   Up to 340 000 signatures. Quick to create (~40 ms on an M4), 37 KiB.
+##   Up to 130 687 signing requests. Quick to create (~45 ms on an M4), 40 KiB.
 ## - `automated`: for services that sign all the time.
-##   Up to 32 610 000 signatures. Slow to create (~1 s on 14 threads), 9 MiB.
+##   Up to 33 981 680 signing requests. Slow to create (~45 s of one M4 core:
+##   use a taskpool), 40 MiB.
+## - Every signing request counts, repeated ones included. No limit is enforced.
 ## - The difference: how much of the top tree the key builds.
-##   Standard builds 1 024 of its 262 144 leaves, placeholders above them;
+##   Standard builds 1 024 of its 1 048 576 leaves, placeholders above them;
 ##   automated builds them all.
-## - Both: 143-bit security, the same signatures, the same `verify`.
+## - Both: 159-bit security, the same signatures, the same `verify`.
 ## - The same seed gives a different public key under each profile.
 ##
 ## E.g. `LeanSphincsSecretKey(seed: seed, profile: automated)`.
 ##
 ## The scheme:
-## - SLH-DSA (FIPS 205) over Keccak-256, truncated to n = 18 bytes;
+## - SLH-DSA (FIPS 205) over Keccak-256, truncated to n = 20 bytes;
 ##   secrets from SHAKE256
-## - WOTS+C one-time signatures: 36 digits of 4 bits, of sum 340, with a counter
-## - a hypertree of 3 layers, of heights 5, 5 and 18 (bottom first);
+## - WOTS+C one-time signatures: 40 digits of 4 bits, of sum 375, with a counter
+## - a hypertree of 3 layers, of heights 5, 5 and 20 (bottom first);
 ##   the top tree pruned to the profile's kept part
-## - FORS few-time signatures: 16 trees of height 10
+## - FORS few-time signatures: 17 trees of height 10
 ##
 ## Sizes:
-## - public key: 36 bytes
-## - signature: 5646 bytes
-## - verification: 829 Keccak-f[1600] permutations
+## - public key: 40 bytes
+## - signature: 6772 bytes
+## - verification: 920 Keccak-f[1600] permutations
 ##
 ## Signing is deterministic and stateless.
 ##
@@ -54,7 +56,7 @@
 ## - R = R0 + i is in the signature, so that reveals R0, roughly.
 ##   Harmless: R0 is a keyed hash of the message: unpredictable without SK.prf,
 ##   and telling nothing of it.
-## - Standard profile: ~256 tries on average. Automated: always one.
+## - Standard profile: ~1 024 tries on average. Automated: always one.
 ##
 ## Threads:
 ## - A prepared `LeanSphincsSigningKey` is read-only while it signs:
