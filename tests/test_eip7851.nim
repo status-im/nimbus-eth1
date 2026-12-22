@@ -10,17 +10,14 @@
 
 import
   unittest2,
-  stew/byteutils,
   eth/common/[keys, transaction_utils],
   macro_assembler,
   ../execution_chain/[constants, transaction],
   ../execution_chain/common/common,
-  ../execution_chain/evm/[state, types, protocol_verifiers],
-  ../execution_chain/evm/interpreter/gas_meter,
+  ../execution_chain/evm/[state, types],
   ../execution_chain/db/ledger,
   ../execution_chain/core/[eip7702, eip8037],
-  ../execution_chain/transaction/call_evm,
-  ../execution_chain/transaction/frame_processing {.all.}
+  ../execution_chain/transaction/call_evm
 
 const
   wallet = address"0x00000000000000000000000000000000000a0002"
@@ -154,67 +151,3 @@ suite "EIP-7851 SETSELFDELEGATE in initcode":
     check res.isError
     check vmState.ledger.getCode(res.contractAddress).len == 0
     check vmState.ledger.getPendingDelegation(res.contractAddress).isNone
-
-suite "EIP-8141 set-delegate operation":
-  let
-    selector = @[0xca'u8, 0x5e, 0xb5, 0xe1]
-
-  proc run(data: seq[byte], claim = true, msgLength = 32'u8): (uint, GasInt, BaseVMState) =
-    # The proof frame claims a secp256k1 signature of `sender` over the
-    # signature hash (a zero `msg` resolves to it); claims are checked
-    # before frames run, so the proof itself is not verified here.
-    var tx = Transaction(
-      txType: TxEip8141,
-      sender: sender,
-      frames: @[TransactionFrame(mode: SENDER_MODE, target: Opt.some(sender), data: data)])
-    if claim:
-      tx.frames.insert(TransactionFrame(
-        mode: PROOF_MODE,
-        target: Opt.some(SECP256K1_VERIFIER_ADDRESS),
-        data: @[32'u8, msgLength] & @(sender.to(Bytes32).data) &
-          newSeq[byte](msgLength.int + 65)), 0)
-    let vmState = initVMEnv("Bogota")
-    vmState.mutateLedger:
-      ledger.setBalance(sender, 1.u256)
-    vmState.txCtx.tx = addr tx
-    vmState.enableFrame()
-    vmState.frameCtx.signatureHash[0 .. 31] = keccak256("signature hash".toBytes).data
-    vmState.frameCtx.snapshot.stateGasLeft = 1_000_000
-    var gasMeter = GasMeter.init(100_000)
-    let status = executeDefaultSetDelegateCode(vmState, tx.frames[^1], gasMeter)
-      .expect("no exceptional halt")
-    vmState.txCtx.tx = nil
-    (status, 100_000 - gasMeter.executionGasLeft, vmState)
-
-  test "selector || delegate records the ECDSA-disabled delegation":
-    let (status, gasUsed, vmState) = run(selector & @(delegate.data))
-    defer: vmState.dispose()
-    check status == FRAME_STATUS_SUCCESS
-    check gasUsed == 9_000
-    check vmState.ledger.getPendingDelegation(sender) ==
-      Opt.some(@(addressToDisabledDelegation(delegate)))
-
-  test "data of another length reverts":
-    for data in [selector & @(delegate.data) & @[0'u8],
-                 selector & newSeq[byte](12) & @(delegate.data)]:
-      let (status, _, vmState) = run(data)
-      defer: vmState.dispose()
-      check status == FRAME_STATUS_FAILURE
-      check vmState.ledger.getPendingDelegation(sender).isNone
-
-  test "a zero delegate reverts":
-    let (status, _, vmState) = run(selector & @(zeroAddress.data))
-    defer: vmState.dispose()
-    check status == FRAME_STATUS_FAILURE
-
-  test "without a secp256k1 claim of the sender it reverts":
-    let (status, _, vmState) = run(selector & @(delegate.data), claim = false)
-    defer: vmState.dispose()
-    check status == FRAME_STATUS_FAILURE
-    check vmState.ledger.getPendingDelegation(sender).isNone
-
-  test "a claim over the 40-byte signature hash does not count":
-    let (status, _, vmState) = run(selector & @(delegate.data), msgLength = 40)
-    defer: vmState.dispose()
-    check status == FRAME_STATUS_FAILURE
-    check vmState.ledger.getPendingDelegation(sender).isNone

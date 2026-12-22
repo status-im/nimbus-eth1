@@ -151,6 +151,12 @@ const
   FRAME_ENTRY_POINT*      = address"0x00000000000000000000000000000000000000aa"
   EXPIRY_VERIFIER_ADDRESS* = address"0x81413F0CF12E9B6A49B1D0439E081C577D57FFFF"
   EXPIRY_DATA_LENGTH*      = 8
+
+  # Stands for the protocol default code. It holds no code.
+  DEFAULT_ACCOUNT*        = address"0x0000000000000000000000000000000000008141"
+  # First storage slot of the key of an account delegated to `DEFAULT_ACCOUNT`
+  KEY_SLOT*               = UInt256.fromHex(
+    "0x4CF110AF0614B7ABFDF5BFD60516D2AF6541BC1D8BEA938B4179B8D8C495C500")
   # EIP-8141 constants end
 
 # End
