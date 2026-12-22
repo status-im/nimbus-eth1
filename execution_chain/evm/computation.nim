@@ -133,6 +133,12 @@ template getTransientStorage*(c: Computation, slot: UInt256): UInt256 =
   c.vmState.transientStorage.getStorage(
     c.msg.currentTarget, c.transientAddressHash, slot)
 
+template setVouchStorage*(c: Computation, key, val: UInt256) =
+  # Keyed like the transient storage of the same account, so both can share
+  # the cached hash of its address.
+  c.vmState.vouchStorage.setStorage(
+    c.msg.currentTarget, c.transientAddressHash, key, val, c.vouchSnapshot)
+
 func chargeStateGas*(c: Computation, amount: GasInt, reason: string): EvmResultVoid =
   if c.vmState.frameEnabled:
     c.vmState.chargeFrameStateGas(amount, reason)
@@ -219,6 +225,7 @@ proc beginSavePoint*(c: Computation) =
     c.vmState.balTracker.beginCallFrame()
   c.savePoint = c.vmState.ledger.beginSavePoint()
   c.transientSnapshot = c.vmState.transientStorage.snapshot()
+  c.vouchSnapshot = c.vmState.vouchStorage.snapshot()
 
 proc commit*(c: Computation) =
   if c.balTrackerEnabled:
@@ -256,6 +263,7 @@ proc rollback*(c: Computation) =
     c.vmState.balTracker.rollbackCallFrame()
   c.vmState.ledger.rollback(c.savePoint)
   c.vmState.transientStorage.revert(c.transientSnapshot)
+  c.vmState.vouchStorage.revert(c.vouchSnapshot)
   c.savePoint = nil
   c.vmState.restoreFrameContext(c.frameSnapshot)
   c.frameSnapshot = nil

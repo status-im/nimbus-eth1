@@ -971,6 +971,31 @@ proc opMemoryMain*() =
       fork: Cancun
 
     assembler:
+      title: "Vouch keeps nothing on the stack and costs as much as Tstore"
+      code:
+        Push1 "0xAA"
+        Push1 "0xBB"
+        Vouch
+        Push1 "0xBB"
+        Tload # Vouch storage is not transient storage
+      stack:
+        "0x0000000000000000000000000000000000000000000000000000000000000000"
+      gasused: 209
+      fork: Bogota
+
+    assembler:
+      title: "Vouch is undefined before Bogota"
+      code:
+        Push1 "0xAA"
+        Push1 "0xBB"
+        Vouch
+      stack:
+        "0x00000000000000000000000000000000000000000000000000000000000000AA"
+        "0x00000000000000000000000000000000000000000000000000000000000000BB"
+      success: false
+      fork: Amsterdam
+
+    assembler:
       title: "Tload stack underflow not crash"
       code:
         Push1 "0xAA"

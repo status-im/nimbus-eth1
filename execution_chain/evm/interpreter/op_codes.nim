@@ -176,7 +176,9 @@ type
 
     Log4 =           0xa4, ## Append log record with four topics.
 
-    Nop0xA5, Nop0xA6,
+    Vouch =          0xa5, ## Vouch for an ecRecover input.
+
+    Nop0xA6,
 
     SetSelfDelegate = 0xa7, ## The opcode updates only authority.
 

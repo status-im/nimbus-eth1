@@ -694,6 +694,9 @@ template gasCosts(fork: EVMFork, prefix, ResultGasCostsName: untyped) =
           Log3:           memExpansion `prefix gasLog3`,
           Log4:           memExpansion `prefix gasLog4`,
 
+          # a5: Vouch
+          Vouch:          fixed GasWarmStorageRead,
+
           # a7: SetSelfDelegate
           SetSelfDelegate: later GasZero,
 

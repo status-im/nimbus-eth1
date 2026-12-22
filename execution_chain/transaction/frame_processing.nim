@@ -402,6 +402,7 @@ type
     firstFrameIndex: int
     stateSnapshot  : LedgerSpRef
     frameSnapshot  : FrameSnapshotRef
+    vouchSnapshot  : TransientSnapshot
     refundCounter  : int64
 
   TransactionOutput = object
@@ -416,6 +417,7 @@ template unrollBatch(vmState: BaseVMState, batch: var AtomicBatch) =
   if vmState.balTrackerEnabled:
     vmState.balTracker.rollbackCallFrame()
   vmState.ledger.rollback(batch.stateSnapshot)
+  vmState.vouchStorage.revert(batch.vouchSnapshot)
   vmState.restoreFrameContext(batch.frameSnapshot)
   vmState.refundCounter = batch.refundCounter
 
@@ -483,6 +485,7 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
         firstFrameIndex: index,
         stateSnapshot  : ledger.beginSavePoint(),
         frameSnapshot  : vmState.copyFrameContext(),
+        vouchSnapshot  : vmState.vouchStorage.snapshot(),
         refundCounter  : vmState.refundCounter,
       ))
 
@@ -643,6 +646,7 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
   # reset global gasRefunded counter each time
   # EVM called for a new transaction
   vmState.refundCounter = 0
+  vmState.vouchStorage.dispose()
 
   vmState.enableFrame()
 
