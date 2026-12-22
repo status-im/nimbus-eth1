@@ -14,7 +14,7 @@ import
   stew/byteutils, ../execution_chain/common/common,
   ../execution_chain/[evm/state, constants],
   ../execution_chain/db/ledger,
-  ../execution_chain/evm/[computation, interpreter_dispatch, memory, stack, types],
+  ../execution_chain/evm/[computation, evm_errors, interpreter_dispatch, memory, stack, types],
   ../execution_chain/evm/interpreter/op_handlers/oph_eip8141 {.all.}
 
 proc opEnvMain*() =
@@ -604,6 +604,40 @@ proc opEnvMain*() =
       check txParam(0x07)
       check not txParam(0x08)
       check txParam(0x09)
+
+    test "APPROVE halts in a static context, except in a VERIFY frame":
+      const account = address"0x0000000000000000000000000000000000001234"
+
+      proc approve(mode: uint8, flags: set[MsgFlags], nonce = 0.AccountNonce): EvmResultVoid =
+        var tx = Transaction(
+          txType: TxEip8141,
+          sender: account,
+          frames: @[TransactionFrame(mode: mode, flags: APPROVE_SCOPE_MASK)])
+        let vmState = initVMEnv("Bogota")
+        defer: vmState.dispose()
+        vmState.txCtx.tx = tx.addr
+        vmState.enableFrame()
+        vmState.frameCtx.snapshot.stateGasLeft = 1_000_000
+        vmState.mutateLedger:
+          ledger.setNonce(account, nonce)
+        let cpt = newComputation(vmState, false,
+          Message(kind: CallKind.Call, gas: 100_000, currentTarget: account, flags: flags),
+          CodeBytesRef.init(@[0'u8]))
+        defer: cpt.dispose()
+        # APPROVE(0, 0, scope)
+        for word in [APPROVE_SCOPE_MASK.u256, 0.u256, 0.u256]:
+          doAssert cpt.stack.push(word).isOk
+        let res = approveOp(cpt)
+        check vmState.payer.isSome == res.isOk
+        res
+
+      check:
+        approve(VERIFY_MODE, {MsgFlags.Static}).isOk
+        approve(DEFAULT_MODE, {}).isOk
+        approve(DEFAULT_MODE, {MsgFlags.Static}).error.code == StaticContext
+        # The payment approval increments the sender's nonce.
+        approve(VERIFY_MODE, {}, high(AccountNonce) - 1).isOk
+        approve(VERIFY_MODE, {}, high(AccountNonce)).error.code == NonceOverflow
 
     test "SELFDESTRUCT reverts in a frame transaction before reading the stack":
       const target = address"0x0000000000000000000000000000000000001234"

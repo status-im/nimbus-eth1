@@ -19,7 +19,8 @@ import
   ../../types,
   ../gas_costs,
   ../op_codes,
-  ./oph_defs
+  ./oph_defs,
+  ./oph_helpers
 
 from ../../../core/eip8141 import
   resolveFrameTarget,
@@ -33,7 +34,8 @@ from ../../../constants import
   CLAIM_LENGTHS_SIZE,
   MAX_CLAIM_FIELD_LENGTH,
   MIN_CLAIM_FIELD_LENGTH,
-  PROOF_MODE
+  PROOF_MODE,
+  VERIFY_MODE
 
 proc approveOp(cpt: VmCpt): EvmResultVoid =
   ## 0xaa, Exits current EVM call frame successfully.
@@ -59,6 +61,10 @@ proc approveOp(cpt: VmCpt): EvmResultVoid =
     frameIndex = vmState.getCurrentFrameIndex()
     frame = vmState.getFrame(frameIndex)
     resolvedTarget = tx[].resolveFrameTarget(frame[])
+
+  # Only a `VERIFY` frame lets `APPROVE` write in a static context.
+  if frame.mode != VERIFY_MODE:
+    ? cpt.checkInStaticContext()
 
   # Only the frame's resolved target may approve.
   if cpt.msg.currentTarget != resolvedTarget:

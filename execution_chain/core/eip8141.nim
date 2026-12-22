@@ -341,6 +341,11 @@ proc attemptApproval*(vmState: BaseVMState,
     if payerBalance < vmState.getMaxCost():
       return ok(false)
 
+    # The sender's nonce has no room for the increment: earlier frames can
+    # bring it to its maximum by creating contracts from the sender.
+    if ledger.getNonce(tx.sender) == high(AccountNonce):
+      return err(opErr(NonceOverflow))
+
   if approvesExecution:
     vmState.senderApproved(true)
 
