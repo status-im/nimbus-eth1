@@ -157,7 +157,8 @@ proc getPooledTransactions*(ctx: EthWireRef,
     if i >= MAX_TXS_SERVE:
       break
 
-    let item = txPool.getItem(txHash).valueOr:
+    # Peers request a frame transaction by its payload hash (EIP-8141).
+    let item = txPool.getItemByWireHash(txHash).valueOr:
       trace "handlers.getPooledTxs: tx not found", txHash
       continue
 

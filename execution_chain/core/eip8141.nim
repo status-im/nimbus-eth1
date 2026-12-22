@@ -65,19 +65,16 @@ func claimLength*(data: openArray[byte]): Opt[int] =
     return Opt.none(int)
   Opt.some(msgEnd)
 
-func encodeClaim*[K, M: static int](
-    key: array[K, byte], msg: array[M, byte]
-): array[CLAIM_LENGTHS_SIZE + K + M, byte] =
+func encodeClaim*(key, msg: openArray[byte]): seq[byte] =
   ## Encode the claim of `key` and `msg`, each preceded in turn by its
   ## length (see `claim_length`).
-  static:
-    doAssert K in MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH
-    doAssert M in MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH
-  var claim {.noinit.}: array[CLAIM_LENGTHS_SIZE + K + M, byte]
-  claim[0] = byte(K)
-  claim[1] = byte(M)
-  assign(claim.toOpenArray(CLAIM_LENGTHS_SIZE, CLAIM_LENGTHS_SIZE + K - 1), key)
-  assign(claim.toOpenArray(CLAIM_LENGTHS_SIZE + K, claim.high), msg)
+  doAssert key.len in MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH
+  doAssert msg.len in MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH
+  var claim = newSeqUninit[byte](CLAIM_LENGTHS_SIZE + key.len + msg.len)
+  claim[0] = byte(key.len)
+  claim[1] = byte(msg.len)
+  assign(claim.toOpenArray(CLAIM_LENGTHS_SIZE, CLAIM_LENGTHS_SIZE + key.len - 1), key)
+  assign(claim.toOpenArray(CLAIM_LENGTHS_SIZE + key.len, claim.high), msg)
   claim
 
 func standsForSignatureHash(claim: openArray[byte]): bool =

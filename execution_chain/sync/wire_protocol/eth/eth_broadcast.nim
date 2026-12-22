@@ -250,8 +250,18 @@ proc rememberRejected(wire: EthWireRef, txHash: Hash32, error: TxError) =
   ## Already known transactions are in the pool, an invalid blob may come
   ## from a peer sending a wrong sidecar for a valid transaction, and a blob
   ## transaction may arrive before the one filling its nonce gap.
-  if error notin {txErrorAlreadyKnown, txErrorInvalidBlob, txErrorNonceGap}:
-    wire.rejectedTxs.put(txHash, Moment.now())
+  case error
+  of txErrorInvalidBlob, txErrorNonceGap:
+    return
+  of txErrorAlreadyKnown:
+    # EIP-8141: unless it is a frame transaction of which the pool holds a
+    # variant that carries other proofs. Peers identify the two by different
+    # hashes, so this one would be fetched and dropped time and again.
+    if wire.txPool.containsWireHash(txHash):
+      return
+  else:
+    discard
+  wire.rejectedTxs.put(txHash, Moment.now())
 
 proc recentlyRejected(wire: EthWireRef, txHash: Hash32): bool =
   let rejectedAt = wire.rejectedTxs.peek(txHash).valueOr:
@@ -312,8 +322,10 @@ proc handleTransactionsBroadcast*(wire: EthWireRef,
         remote=peer.remote, clientId=peer.clientId
       await peer.disconnect(BreachOfProtocol, notifyRemote = true)
       return
-    let txHash = computeTxHash(tx)
-    if txHash in wire.txPool:
+    # EIP-8141: a frame transaction is tracked by its payload hash, as its
+    # transaction hash is shared by variants that carry other proofs.
+    let txHash = computeWireHash(tx)
+    if wire.txPool.containsWireHash(txHash):
       inc inPool
       wire.markSeen(txHash, peerId)
     elif wire.recentlyRejected(txHash):
@@ -387,7 +399,7 @@ proc refetchFromAlternate*(wire: EthWireRef, failedId: NodeId,
     candidates: HashSet[NodeId]
   for i in 0 ..< packet.txHashes.len:
     let h = packet.txHashes[i]
-    if h in wire.txPool:
+    if wire.txPool.containsWireHash(h):
       continue
     let seen = wire.seenTransactions.peek(h)
     if seen.isSome():
@@ -475,7 +487,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
           # than breaking with an empty msg, which would leave `i`
           # un-advanced and spin this loop forever without ever awaiting.
           let txHash = packet.txHashes[i]
-          if txHash notin wire.txPool:
+          if not wire.txPool.containsWireHash(txHash):
             msg.txHashes.add txHash
             sumSize += size
             map[txHash] = SizeType(
@@ -487,7 +499,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
         break
 
       let txHash = packet.txHashes[i]
-      if txHash notin wire.txPool:
+      if not wire.txPool.containsWireHash(txHash):
         msg.txHashes.add txHash
         sumSize += size
         map[txHash] = SizeType(
@@ -532,7 +544,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
       # in the header, disconnect from the sending peer.
       let
         size = getEncodedLength(tx)  # PooledTransacion: Transaction + blobsBundle size
-        hash = computeTxHash(tx.tx) # Only inner tx hash
+        hash = computeWireHash(tx.tx) # Only inner tx hash
       map.withValue(hash, val) do:
         if strictMeta and tx.tx.txType.byte != val.txType:
           debug "Protocol Breach: Received transaction with type differ from announced",
@@ -608,7 +620,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
     # until cleanupSeenTransactions ages it out twenty minutes later, and the
     # transaction never reaches the pool.
     for h in msg.txHashes:
-      if h notin wire.txPool:
+      if not wire.txPool.containsWireHash(h):
         wire.seenTransactions.del(h)
       awaitQuota(wire, hashLookupCost, "check transaction exists in pool")
 
@@ -689,7 +701,7 @@ proc handleTxHashesBroadcast*(wire: EthWireRef,
     rejected, overCap = 0
   for i in 0 ..< packet.txHashes.len:
     let h = packet.txHashes[i]
-    if h in wire.txPool:
+    if wire.txPool.containsWireHash(h):
       continue
     if wire.recentlyRejected(h):
       inc rejected
@@ -761,7 +773,9 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
     let item = wire.txPool.getItem(txHash).valueOr:
       continue
     items.add item
-    let seen = wire.seenTransactions.peek(txHash)
+    # Peers are tracked by the hash that identifies the transaction to them:
+    # the payload hash of a frame transaction (EIP-8141).
+    let seen = wire.seenTransactions.peek(item.wireId)
     nec_txgossip_seen_peers_at_broadcast.observe(
       if seen.isSome(): seen[].peers.len.int64 else: 0'i64)
 
@@ -790,7 +804,7 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
       annHashes: seq[Hash32]
 
     for item in items:
-      let seen = wire.seenTransactions.peek(item.id)
+      let seen = wire.seenTransactions.peek(item.wireId)
       if seen.isSome() and peer.id in seen[].peers:
         continue
       # Blob transactions are never sent in full (0x02), announce-only.
@@ -799,14 +813,14 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
       if sendFull and not item.tx.isBlobCarrying and
          fullBytes + txSize <= SOFT_RESPONSE_LIMIT:
         fullTxs.add item.tx
-        fullHashes.add item.id
+        fullHashes.add item.wireId
         fullBytes += txSize
       else:
         annTypes.add item.tx.txType.byte
         # Announce the pooled encoding size (incl. blob sidecars): receivers
         # validate the announced size against the fetched PooledTransaction.
         annSizes.add uint64(getEncodedLength(item.pooledTx))
-        annHashes.add item.id
+        annHashes.add item.wireId
 
     try:
       if fullTxs.len > 0:
@@ -863,7 +877,7 @@ proc announcePooledTxsToPeer(wire: EthWireRef, peer: Peer)
   for item in wire.txPool.allItems:
     txTypes.add item.tx.txType.byte
     txSizes.add uint64(getEncodedLength(item.pooledTx))
-    txHashes.add item.id
+    txHashes.add item.wireId
 
   var i = 0
   while i < txHashes.len:

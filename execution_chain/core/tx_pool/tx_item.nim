@@ -45,6 +45,8 @@ type
   TxItemRef* = ref object
     ptx   : PooledTransaction  ## Transaction data
     id    : Hash32             ## Transaction hash
+    wireId: Hash32             ## Hash that identifies the transaction to
+                               ## peers, see `computeWireHash`
     time  : Time               ## Time when added
     sender: Address            ## Sender account address
     price : UInt256
@@ -63,13 +65,14 @@ proc utcNow*(): Time =
 
 proc new*(T: type TxItemRef;
           ptx: PooledTransaction,
-          id: Hash32,
+          hashes: TxHashes,
           sender: Address,
           rlpSize: uint64): T =
   ## Create item descriptor.
   T(
     ptx    : ptx,
-    id     : id,
+    id     : hashes.txHash,
+    wireId : hashes.wireHash,
     time   : utcNow(),
     sender : sender,
     rlpSize: rlpSize,
@@ -111,6 +114,10 @@ template tx*(item: TxItemRef): Transaction =
 template id*(item: TxItemRef): Hash32 =
   ## Getter
   item.id
+
+template wireId*(item: TxItemRef): Hash32 =
+  ## Getter
+  item.wireId
 
 template sender*(item: TxItemRef): Address =
   ## Getter
@@ -171,10 +178,10 @@ func validateTxGasBump*(current: TxItemRef, added: TxItemRef): Result[void, TxEr
 
 proc toItem*(tx: Transaction): Result[TxItemRef, string] =
   let
-    (size, id) = getEncodedLengthAndTxHash(tx)
+    (size, hashes) = getEncodedLengthAndTxHashes(tx)
     sender = tx.recoverSenderCached().valueOr:
       return err("invalid signature")
-    item = TxItemRef.new(PooledTransaction(tx: tx), id, sender, size.uint64)
+    item = TxItemRef.new(PooledTransaction(tx: tx), hashes, sender, size.uint64)
   ok(item)
 
 # ------------------------------------------------------------------------------

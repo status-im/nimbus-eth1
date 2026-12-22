@@ -27,8 +27,8 @@ import
   ../../execution_chain/core/pooled_txs,
   ../../execution_chain/sync/wire_protocol,
   ../../execution_chain/sync/wire_protocol/eth/eth_handler,
-  ../../execution_chain/conf,
-  ../transaction/tx_sender,
+  ../../execution_chain/[conf, constants],
+  ../transaction/[frame_proofs, tx_sender],
   ./stubloglevel
 
 # No explicit kzg trusted-setup load here: the kzg binding lazy-loads a
@@ -42,6 +42,11 @@ const
   # A genesis template with cancun enabled and a placeholder timestamp.
   # The actual timestamp is injected at test time so syncerRunning returns false.
   baseGenesisFile = "tests/customgenesis/cancun123.json"
+
+  # Pays for the frame transactions of `makeFrameTx`.
+  framePayer = address"0x0000000000000000000000000000000000008142"
+  # PUSH1 3 PUSH1 0 PUSH1 0 APPROVE: approves payment and execution
+  framePayerCode = [0x60'u8, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa]
 
 var nextTestPort = 31000
 
@@ -80,11 +85,13 @@ type
     wire: EthWireRef
     sender: TxSender
 
-proc newBroadcastTestEnv(genesisPath = ""): BroadcastTestEnv =
+proc newBroadcastTestEnv(
+    genesisPath = "", frameTxs = false): BroadcastTestEnv =
   ## `genesisPath` lets two-node tests share the exact same genesis file
   ## (the eth handshake rejects peers with a different genesis hash).
   ## TxSender accounts are derived deterministically, so both envs fund
   ## the same accounts and keep identical genesis state.
+  ## `frameTxs` enables the fork of EIP-8141 and funds `framePayer`.
   let
     path = if genesisPath.len > 0: genesisPath
            else: writeRecentGenesis()
@@ -95,6 +102,16 @@ proc newBroadcastTestEnv(genesisPath = ""): BroadcastTestEnv =
     params = config.computeNetworkParams()
     # Create the sender first, because it funds accounts in networkParams
     sender = TxSender.new(params, 10)
+  if frameTxs:
+    params.config.pragueTime = Opt.some(0.EthTime)
+    params.config.osakaTime = Opt.some(0.EthTime)
+    params.config.amsterdamTime = Opt.some(0.EthTime)
+    params.config.bogotaTime = Opt.some(0.EthTime)
+    params.genesis.alloc[framePayer] = GenesisAccount(
+      balance: 1_000_000_000_000_000_000.u256,
+      nonce: 1,
+      code: @framePayerCode)
+  let
     com = CommonRef.new(
       newCoreDbRef DefaultDbMemory,
       params
@@ -385,6 +402,23 @@ proc makeSignedBlobTx(env: BroadcastTestEnv, nonce: AccountNonce,
     blobID: 1,
   ))
 
+proc makeFrameTx(env: BroadcastTestEnv, variant: byte): Transaction =
+  ## A frame transaction of `framePayer` with a secp256k1 proof. Those made with
+  ## another `variant` have another valid proof, and the same transaction hash.
+  Transaction(
+    txType: TxEip8141,
+    chainId: env.chain.com.chainId,
+    nonce: 1,
+    maxFeePerGas: 10_000_000_000.u256,
+    maxPriorityFeePerGas: 1_000_000_000.u256,
+    sender: framePayer,
+    frames: @[TransactionFrame(
+      mode: VERIFY_MODE,
+      flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,
+      target: Opt.some(framePayer),
+      gasLimit: 50_000)]
+  ).withSecp256k1Proofs([env.sender.getAccount(0).key], variant)
+
 proc waitForPooled(env: BroadcastTestEnv, txHash: Hash32,
                    tries = 300): Future[bool] {.async.} =
   var waited = 0
@@ -639,6 +673,108 @@ suite "Tx propagation":
       env1.wire.rejectedTxs.put(txHash, Moment.now() - chronos.minutes(6))
       await env1.wire.handleTransactionsBroadcast(packet, peer)
       check env1.wire.rejectedTxs.peek(txHash).get() > rejectedAt
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "a frame transaction is requested and served by its payload hash":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var
+        env1 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+        env2 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # env2 serves the transaction but must not push it itself.
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        tx = env2.makeFrameTx(variant = 1)
+        txHash = tx.computeTxHash
+        payloadHash = tx.computeWireHash
+      check:
+        payloadHash != txHash
+        env2.txPool.addTx(tx).isOk
+
+      template announce(hash: Hash32) =
+        await env1.wire.handleTxHashesBroadcast(
+          NewPooledTransactionHashesPacket(
+            txTypes: @[tx.txType.byte],
+            txSizes: @[uint64(getEncodedLength(tx))],
+            txHashes: @[hash]), peer)
+        check await env1.wire.fetchDone(peer.id)
+
+      # The transaction hash does not identify it to peers, as the variants
+      # with other proofs share it: nothing is served for it.
+      announce(txHash)
+      check txHash notin env1.txPool
+
+      announce(payloadHash)
+      check:
+        txHash in env1.txPool
+        env1.txPool.containsWireHash(payloadHash)
+        peer.id in env1.wire.seenTransactions.peek(payloadHash).get().peers
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "a frame transaction variant is dropped and remembered by its payload hash":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var
+        env1 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+        env2 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      let
+        tx = env1.makeFrameTx(variant = 1)
+        variant = env1.makeFrameTx(variant = 2)
+        txHash = tx.computeTxHash
+        payloadHash = tx.computeWireHash
+        variantHash = variant.computeWireHash
+      check:
+        variant.computeTxHash == txHash
+        variantHash != payloadHash
+        env1.txPool.addTx(tx).isOk
+
+      # Pushed to the peer, which is tracked by the payload hash.
+      check:
+        await env2.waitForPooled(txHash)
+        env2.txPool.containsWireHash(payloadHash)
+        peer.id in env1.wire.seenTransactions.peek(payloadHash).get().peers
+        txHash notin env1.wire.seenTransactions
+
+      # The pool does not hold this payload, so the variant is imported, and
+      # dropped for its transaction hash.
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[variant]), peer)
+      check:
+        env1.txPool.containsWireHash(payloadHash)
+        not env1.txPool.containsWireHash(variantHash)
+        variantHash in env1.wire.rejectedTxs
+        peer.id in env1.wire.seenTransactions.peek(variantHash).get().peers
+        # Rejecting one variant does not reject another.
+        payloadHash notin env1.wire.rejectedTxs
+        txHash notin env1.wire.rejectedTxs
+
+      # Not fetched when announced either, also once no longer seen.
+      env1.wire.seenTransactions.del(variantHash)
+      await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+        txTypes: @[variant.txType.byte],
+        txSizes: @[uint64(getEncodedLength(variant))],
+        txHashes: @[variantHash]), peer)
+      check peer.id notin env1.wire.peerFetches
+
+      # The pooled transaction itself is skipped, not rejected.
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[tx]), peer)
+      check payloadHash notin env1.wire.rejectedTxs
 
       await env2.close()
       await env1.close()

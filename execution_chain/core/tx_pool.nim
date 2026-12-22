@@ -76,6 +76,7 @@ export
   tx,             # : Transaction
   pooledTx,       # : PooledTransaction
   id,             # : Hash32
+  wireId,         # : Hash32
   sender,         # : Address
   nonce,          # : AccountNonce
   time,           # : Time
@@ -126,6 +127,8 @@ export
 export
   addTx,
   getItem,
+  getItemByWireHash,
+  containsWireHash,
   getNonce,
   getPendingNonce,
   contains,
@@ -139,6 +142,8 @@ export
 # addTx(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError]
 # addTx(xp: TxPoolRef, tx: Transaction): Result[void, TxError]
 # getItem(xp: TxPoolRef, id: Hash32): Result[TxItemRef, TxError]
+# getItemByWireHash(xp: TxPoolRef, wireHash: Hash32): Result[TxItemRef, TxError]
+# containsWireHash(xp: TxPoolRef, wireHash: Hash32): bool
 # getNonce(xp: TxPoolRef; account: Address): AccountNonce
 # getPendingNonce(xp: TxPoolRef; account: Address): AccountNonce
 # contains(xp: TxPoolRef, id: Hash32): bool

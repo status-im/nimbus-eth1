@@ -18,6 +18,7 @@ import
   chronos,
   ./transaction/tx_sender,
   ./transaction/blobs,
+  ./transaction/frame_proofs,
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/db/ledger,
   ../execution_chain/db/storage_types,
@@ -340,7 +341,11 @@ suite "TxPool test suite":
     let ptx = mx.makeNextTx(tc)
     xp.checkAddTx(ptx)
     xp.checkAddTx(ptx, txErrorAlreadyKnown)
+    # Peers identify it by its transaction hash
+    check ptx.tx.computeWireHash == ptx.tx.computeTxHash
+    check xp.containsWireHash(ptx.tx.computeTxHash)
     xp.checkImportBlock(1, 0)
+    check not xp.containsWireHash(ptx.tx.computeTxHash)
 
   test "nonce too small":
     let tc = BaseTx(
@@ -2182,6 +2187,44 @@ suite "TxPool EIP-8141 nonce":
       txErrorInvalidBlob)
     xp.checkAddTx(PooledTransaction(tx: tx, blobsBundle: sidecar))
     xp.removeTx(tx.computeTxHash)
+
+  test "peers identify a frame transaction by its payload hash":
+    let
+      key = sender.getAccount(1).key
+      tx = frameTx(1).withSecp256k1Proofs([key], variant = 1)
+      variant = frameTx(1).withSecp256k1Proofs([key], variant = 2)
+      txHash = tx.computeTxHash
+      payloadHash = tx.computeWireHash
+    # The variant differs only in a proof of the same length.
+    check:
+      variant.computeTxHash == txHash
+      variant.computeWireHash != payloadHash
+      payloadHash != txHash
+
+    xp.checkAddTx(tx)
+    check:
+      txHash in xp
+      xp.containsWireHash(payloadHash)
+      xp.getItemByWireHash(payloadHash).expect("pooled").id == txHash
+      xp.getItem(txHash).expect("pooled").wireId == payloadHash
+      # The transaction hash does not tell the variants apart.
+      not xp.containsWireHash(txHash)
+      not xp.containsWireHash(variant.computeWireHash)
+
+    # The pool holds a transaction with the same transaction hash.
+    xp.checkAddTx(variant, txErrorAlreadyKnown)
+    check not xp.containsWireHash(variant.computeWireHash)
+
+    xp.removeTx(txHash)
+    check:
+      txHash notin xp
+      not xp.containsWireHash(payloadHash)
+
+    # Once the first one is gone, the variant is admitted.
+    xp.checkAddTx(variant)
+    check xp.containsWireHash(variant.computeWireHash)
+    xp.removeTx(txHash)
+    check not xp.containsWireHash(variant.computeWireHash)
 
   test "the pool rejects a frame transaction whose nonce is already used":
     xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)

@@ -64,6 +64,7 @@ type
     chain    : ForkedChainRef
     senderTab: TxSenderTab
     idTab    : TxIdTab
+    wireTab  : TxWireTab
     rmHash   : Hash32
     pos      : PosPayloadAttr
     blobTab  : BlobLookupTab
@@ -185,6 +186,7 @@ func insertToSenderTab(xp: TxPoolRef; item: TxItemRef): Result[void, TxError] =
   # Drop `current`, not `item`: a leftover blobTab entry pins the replaced
   # item's blobs (128KiB each) forever - no other table can reach it.
   xp.idTab.del(current.id)
+  xp.wireTab.removeLookup(current)
   xp.blobTab.removeLookup(current)
   sn.insertOrReplace(item)
   ok()
@@ -309,6 +311,7 @@ proc dispose*(xp: TxPoolRef) =
   xp.chain = nil
   xp.senderTab.clear()
   xp.idTab.clear()
+  xp.wireTab.clear()
   xp.blobTab.clear()
 
 # ------------------------------------------------------------------------------
@@ -379,6 +382,23 @@ func getItem*(xp: TxPoolRef, id: Hash32): Result[TxItemRef, TxError] =
     return err(txErrorItemNotFound)
   ok(item)
 
+func getItemByWireHash*(
+    xp: TxPoolRef, wireHash: Hash32): Result[TxItemRef, TxError] =
+  ## The transaction that peers identify by `wireHash` (see
+  ## `computeWireHash`): its transaction hash, or for a frame transaction
+  ## its payload hash. A frame transaction is not found by its transaction
+  ## hash, which it shares with the variants that carry other proofs.
+  let item = xp.idTab.getOrDefault(wireHash)
+  if not item.isNil and item.tx.txType != TxEip8141:
+    return ok(item)
+  let frameItem = xp.wireTab.getOrDefault(wireHash)
+  if frameItem.isNil:
+    return err(txErrorItemNotFound)
+  ok(frameItem)
+
+func containsWireHash*(xp: TxPoolRef, wireHash: Hash32): bool =
+  xp.getItemByWireHash(wireHash).isOk
+
 proc updatePoolSizeMetrics*(xp: TxPoolRef) =
   ## Refresh the live pool-size gauges from the current pool state.
   nec_txpool_transactions.set(xp.idTab.len.int64)
@@ -389,6 +409,7 @@ proc removeTx*(xp: TxPoolRef, id: Hash32) =
     return
   xp.removeFromSenderTab(item)
   xp.idTab.del(id)
+  xp.wireTab.removeLookup(item)
   xp.blobTab.removeLookup(item)
 
   nec_txpool_removed_total.inc()
@@ -432,10 +453,14 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       chainId = xp.chain.com.chainId
     return err(txErrorChainIdMismatch)
 
-  let (size, id) = getEncodedLengthAndTxHash(ptx.tx)
+  let
+    (size, hashes) = getEncodedLengthAndTxHashes(ptx.tx)
+    id = hashes.txHash
   if size > TX_MAX_SIZE:
     return err(txErrorOversized)
 
+  # EIP-8141: a frame transaction is dropped if the pool holds one with the
+  # same transaction hash, such as a variant that carries other proofs.
   if xp.alreadyKnown(id):
     debug "Transaction already known", txHash = id
     return err(txErrorAlreadyKnown)
@@ -496,7 +521,7 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       txHash = id, sender, balance
     return err(txErrorTxInvalid)
 
-  let item = TxItemRef.new(ptx, id, sender, size.uint64)
+  let item = TxItemRef.new(ptx, hashes, sender, size.uint64)
   ?xp.checkSenderTab(item)
   if ptx.tx.txType == TxEip4844:
     ?xp.checkBlobSender(item)
@@ -515,6 +540,7 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
 
   ?xp.insertToSenderTab(item)
   xp.idTab[item.id] = item
+  xp.wireTab.addLookup(item)
   xp.blobTab.addLookup(item)
 
   if not xp.onAddedTx.isNil:
@@ -548,7 +574,7 @@ proc addTx*(xp: TxPoolRef, tx: Transaction): Result[void, TxError] =
   xp.addTx(PooledTransaction(tx: tx))
 
 iterator byPriceAndNonce*(xp: TxPoolRef): TxItemRef =
-  for item in byPriceAndNonce(xp.senderTab, xp.idTab,
+  for item in byPriceAndNonce(xp.senderTab, xp.idTab, xp.wireTab,
       xp.blobTab, xp.vmState.ledger, xp.baseFee, xp.nextFork):
     yield item
 
