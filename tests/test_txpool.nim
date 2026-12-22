@@ -1996,11 +1996,11 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(payer),
         gasLimit: senderGas)
 
-  test "a frame transaction's intrinsic cost starts at 9000":
+  test "a frame transaction's intrinsic cost starts at 12000":
     # FRAME_TX_INTRINSIC_COST and FRAME_TX_PER_FRAME_COST for one frame
     # without data or value
     let tx = frameTx(50_000)
-    check tx.intrinsicGas(Bogota, tx.sender).execution == GasInt(9_000 + 475)
+    check tx.intrinsicGas(Bogota, tx.sender).execution == GasInt(12_000 + 475)
 
   test "a protocol verifier's proof costs 48 gas per byte in the floor":
     proc floorWithProof(verifier: Address): GasInt =
