@@ -242,19 +242,19 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
 
       rlp.encode(blk.transactions[txId])
 
-    proc debug_getRawBlockAccessList(quantityTag: BlockTag): seq[byte] {.raises: [ValueError].} =
+    proc debug_getRawBlockAccessList(quantityTag: BlockTag): seq[byte] {.raises: [RpcResponseError].} =
       ## Returns an RLP-encoded block access list by block number, tag or block hash.
       let header = chain.headerFromTag(quantityTag).valueOr:
-        raise newException(ValueError, error)
+        raise resourceNotFound()
 
       if not com.isAmsterdamOrLater(header.timestamp):
-        raise newException(ValueError, "Resource not found")
+        raise resourceNotFound()
 
       let bal = chain.getBlockAccessList(header.computeRlpHash()).valueOr:
         if header.number <= chain.resolvedFinNumber:
-          raise newException(ValueError, "Pruned history unavailable")
+          raise prunedHistory()
         else:
-          raise newException(ValueError, "Resource not found")
+          raise resourceNotFound()
 
       rlp.encode(bal)
 

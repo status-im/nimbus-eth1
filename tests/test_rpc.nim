@@ -1129,21 +1129,15 @@ proc rpcMain*() =
       for receipt in rawReceipts:
         check seq[byte](receipt).len > 0
 
-    test "debug_getRawBlockAccessList":
+    test "debug_getRawBlockAccessList - Block before Amsterdam":
       try:
         discard await client.call("debug_getRawBlockAccessList",
           %[%"latest"], EthJson)
         check false
       except RpcResponseError as exc:
         check:
-          exc.code == -32000
-          exc.msg == "`debug_getRawBlockAccessList` raised an exception"
-          exc.data == JsonString("\"Resource not found\"")
-
-      # Unknown block tag must raise an error.
-      expect RpcResponseError:
-        discard await client.call("debug_getRawBlockAccessList",
-          %[%"0xabcdabcd"], EthJson)
+          exc.code == -32001
+          exc.msg == "Resource not found"
 
     test "eth_getBlockAccessList - Block before Amsterdam":
       try:
@@ -1631,6 +1625,19 @@ proc rpcMain*() =
       let bal = ethBlockAccessList(raw)
       check rlp.encode(bal[]) == raw
 
+    test "debug_getRawBlockAccessList - Unknown block":
+      for unknown in [
+          "0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+          "0xabcdabcd"]:
+        try:
+          discard await client.call("debug_getRawBlockAccessList",
+            %[%unknown], EthJson)
+          check false
+        except RpcResponseError as exc:
+          check:
+            exc.code == -32001
+            exc.msg == "Resource not found"
+
     test "eth_getBlockAccessList":
       let r = await client.call("eth_getBlockAccessList", %[%"latest"], EthJson)
       check r.string != "null"
@@ -1656,6 +1663,32 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(amsterdamSystemContracts)
+
+    # Deletes the access list of the head block, so keep this test last.
+    test "debug_getRawBlockAccessList - Missing access list":
+      env.chain.txFrame(env.blockHash).del(
+        blockHashToBlockAccessListKey(env.blockHash).toOpenArray).expect("ok")
+
+      try:
+        discard await client.call("debug_getRawBlockAccessList",
+          %[%"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == -32001
+          exc.msg == "Resource not found"
+
+      # Once the block is finalized a missing access list means it was pruned.
+      env.chain.latestFinalized.number = 1
+
+      try:
+        discard await client.call("debug_getRawBlockAccessList",
+          %[%"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == 4444
+          exc.msg == "Pruned history unavailable"
 
     env.close()
 
