@@ -73,7 +73,7 @@ proc setupComputation(params: CallParams, keepStack: bool, vmState: BaseVMState,
     if MsgFlags.Delegated in msg.flags:
       # If the `call.to` has a delegation, also warm its target.
       vmState.ledger.accessList(msg.delegateTo)
-      code = vmState.readOnlyLedger.getCode(msg.delegateTo)
+      code = vmState.getDelegatedCode(msg.delegateTo)
 
     return newComputation(vmState, keepStack, msg, code)
 
@@ -283,7 +283,7 @@ proc prepareDispatch(params: CallParams, c: Computation): EvmResultVoid =
 
     if vmState.balTrackerEnabled:
       vmState.balTracker.trackAddressAccess(c.msg.delegateTo)
-    code = vmState.readOnlyLedger.getCode(c.msg.delegateTo)
+    code = vmState.getDelegatedCode(c.msg.delegateTo)
 
   c.setCode(code)
   ok()

@@ -27,6 +27,7 @@ import
 from ../core/eip4844 import getBlobBaseFee, getTotalBlobGas
 from ../core/eip7702 import parseDelegationAddress, addressToDisabledDelegation
 from ../core/eip8037 import CREATE_ACCOUNT_STATE_GAS, AUTH_BASE_STATE_GAS
+from ../evm/message import getDelegatedCode
 
 proc provesSecp256k1Signature(vmState: BaseVMState, address: Address): bool =
   # The 66-byte claim `0x2020 || leftpad32(address) || compute_sig_hash(tx)`
@@ -102,7 +103,7 @@ proc resolveDelegatedCodeAddress(vmState: BaseVMState,
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(delegateTo)
-  ok(vmState.readOnlyLedger.getCode(delegateTo))
+  ok(vmState.getDelegatedCode(delegateTo))
 
 proc createEVMFromFrame(vmState: BaseVMState,
                         frame: TransactionFrame,

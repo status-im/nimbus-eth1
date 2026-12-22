@@ -16,6 +16,7 @@ import
   ../core/[eip8037, eip7702]
 
 from ./call_types import OutputResult
+from ../evm/message import getDelegatedCode
 
 export
   OutputResult
@@ -63,7 +64,7 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
     msg.flags.incl MsgFlags.Delegated
     if vmState.balTrackerEnabled:
       vmState.balTracker.trackAddressAccess(msg.delegateTo)
-    code = vmState.ledger.getCode(msg.delegateTo)
+    code = vmState.getDelegatedCode(msg.delegateTo)
 
   ok(code)
 
