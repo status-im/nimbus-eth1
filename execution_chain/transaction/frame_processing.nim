@@ -10,7 +10,6 @@
 {.push raises: [].}
 
 import
-  stew/assign2,
   eth/common/transactions,
   eth/common/receipts,
   eth/common/accounts,
@@ -353,12 +352,8 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
     return false
 
   let
-    claim = resolveClaim(frame.data, vmState.signatureHash)
+    input = verifierInput(frame.data, vmState.signatureHash)
     protocolVerifier = getProtocolVerifier(verifier)
-  var input = newSeqUninit[byte](frame.data.len)
-  assign(input.toOpenArray(0, claim.len - 1), claim)
-  assign(input.toOpenArray(claim.len, input.high),
-    frame.data.toOpenArray(claim.len, frame.data.high))
 
   if protocolVerifier.isSome:
     gasMeter.consumeGas(protocolVerifier[].gasCost, "verifyClaim 2").isOkOr:

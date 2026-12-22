@@ -781,6 +781,40 @@ suite "Tx propagation":
 
     waitFor runTest()
 
+  test "a frame transaction with a forged proof does not keep out the valid one":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var
+        env1 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+        env2 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      let tx = env1.makeFrameTx(variant = 1)
+      var forged = tx
+      forged.frames[0].data[^1] = forged.frames[0].data[^1] xor 1
+      let
+        txHash = tx.computeTxHash
+        forgedHash = forged.computeWireHash
+      check forged.computeTxHash == txHash
+
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[forged]), peer)
+      check:
+        txHash notin env1.txPool
+        forgedHash in env1.wire.rejectedTxs
+
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[tx]), peer)
+      check:
+        env1.txPool.containsWireHash(tx.computeWireHash)
+        not env1.txPool.containsWireHash(forgedHash)
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
   test "blob tx propagates via hash announce, never 0x02":
     proc runTest() {.async.} =
       let genesisPath = writeRecentGenesis()

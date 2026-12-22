@@ -41,6 +41,8 @@ type
     txErrorChainIdMismatch
     txErrorOversized
     txErrorVerifyGasExceeded
+    txErrorFramesNotAdmitted
+    txErrorInvalidProof
 
   TxItemRef* = ref object
     ptx   : PooledTransaction  ## Transaction data

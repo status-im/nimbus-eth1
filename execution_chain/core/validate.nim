@@ -273,7 +273,10 @@ func gasCost*(tx: Transaction): Opt[UInt256] =
       return Opt.none(UInt256)
     Opt.some(gas * fee)
 
-  if tx.txType >= TxEip4844:
+  if tx.txType == TxEip8141:
+    # `max_fee` is the budget for the whole transaction, not a price per gas
+    Opt.some(tx.maxFeePerGas)
+  elif tx.txType >= TxEip4844:
     let
       gasFee = ? mulFee(tx.gasLimit.u256, tx.maxFeePerGas)
       blobFee = ? mulFee(tx.getTotalBlobGas.u256, tx.maxFeePerBlobGas)

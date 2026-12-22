@@ -2110,6 +2110,43 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     invalid.maxPriorityFeePerGas = limit
     check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
 
+  test "the pool admits only the frame shapes of the public mempool":
+    const sponsor = address"0x0000000000000000000000000000000000001234"
+    let
+      proof = TransactionFrame(mode: PROOF_MODE,
+        target: Opt.some(address"0x00000000000000000000000000000000000081a3"))
+      contractProof = TransactionFrame(mode: PROOF_MODE, target: Opt.some(sponsor))
+      expiry = TransactionFrame(mode: VERIFY_MODE,
+        target: Opt.some(EXPIRY_VERIFIER_ADDRESS), data: newSeq[byte](8))
+      verify = TransactionFrame(mode: VERIFY_MODE, flags: APPROVE_SCOPE_MASK)
+      senderOnly = TransactionFrame(mode: VERIFY_MODE, flags: APPROVE_EXECUTION_FLAG)
+      sponsored = TransactionFrame(mode: VERIFY_MODE, flags: APPROVE_PAYMENT_FLAG,
+        target: Opt.some(sponsor))
+      body = TransactionFrame(mode: SENDER_MODE, target: Opt.some(sponsor))
+      entry = TransactionFrame(mode: DEFAULT_MODE, target: Opt.some(sponsor))
+
+    proc admitted(frames: varargs[TransactionFrame]): bool =
+      var tx = frameTx(20_000)
+      tx.frames = @frames
+      tx.hasPublicMempoolShape()
+
+    check:
+      admitted(verify)
+      admitted(proof, proof, expiry, verify, body, entry)
+      not admitted()
+      not admitted(proof)
+      not admitted(contractProof, verify)
+      not admitted(expiry, expiry, verify)
+      not admitted(expiry, proof, verify)
+      not admitted(entry, verify) # such as a deployment
+      not admitted(senderOnly, sponsored, body) # a paymaster
+      not admitted(verify, body, expiry) # a later `VERIFY` frame
+
+    var tx = frameTx(20_000)
+    tx.frames[0].flags = APPROVE_EXECUTION_FLAG
+    tx.frames.add sponsored
+    xp.checkAddTx(tx, txErrorFramesNotAdmitted)
+
   test "frames after the payment approval do not count":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
 
@@ -2225,6 +2262,33 @@ suite "TxPool EIP-8141 nonce":
     check xp.containsWireHash(variant.computeWireHash)
     xp.removeTx(txHash)
     check not xp.containsWireHash(variant.computeWireHash)
+
+  test "a frame transaction with a proof that fails does not get into the pool":
+    let
+      tx = frameTx(1).withSecp256k1Proofs([sender.getAccount(1).key])
+      txHash = tx.computeTxHash
+    var forged = tx
+    forged.frames[0].data[^1] = forged.frames[0].data[^1] xor 1
+    check forged.computeTxHash == txHash
+    xp.checkAddTx(forged, txErrorInvalidProof)
+
+    # So it does not keep out the valid one.
+    xp.checkAddTx(tx)
+    xp.removeTx(txHash)
+
+  test "a proof frame's gas must cover the verifier":
+    let key = sender.getAccount(1).key
+    xp.checkAddTx(
+      frameTx(1).withSecp256k1Proofs([key], gasLimit = secp256k1ProofGas - 1),
+      txErrorInvalidProof)
+
+  test "the sender's balance must cover the fee budget":
+    var tx = frameTx(1)
+    tx.maxFeePerGas = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
+    xp.checkAddTx(tx)
+    xp.removeTx(tx.computeTxHash)
+    tx.maxFeePerGas += 1.u256
+    xp.checkAddTx(tx, txErrorTxInvalid)
 
   test "the pool rejects a frame transaction whose nonce is already used":
     xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)

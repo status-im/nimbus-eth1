@@ -15,7 +15,8 @@ import
   eth/common/keys,
   eth/common/hashes,
   eth/common/transactions_rlp,
-  ../evm/[evm_errors, state],
+  ../evm/[evm_errors, protocol_verifiers, state],
+  ../evm/interpreter/gas_costs,
   ../common/hardforks,
   ../constants,
   ../compile_info,
@@ -123,6 +124,11 @@ func resolvedClaimsEqual(a, b: openArray[byte], signatureHash: SignatureHash40):
     if x != y:
       return false
   true
+
+func resolveFrameTarget*(tx: Transaction, frame: TransactionFrame): Address =
+  if frame.target.isNone:
+    return tx.sender
+  frame.target.value
 
 func validateProofFrame(tx: Transaction, frame: TransactionFrame, index: int): Result[void, string] =
   ## Check the static constraints of the `PROOF` frame at `index`.
@@ -254,6 +260,50 @@ func validateTxEip8141*(
 
   ok(intrinsic)
 
+func verifierInput*(data: openArray[byte], signatureHash: SignatureHash40): seq[byte] =
+  ## The input of the verifier of a proof frame with `data`: the claim, as
+  ## `resolveClaim` returns it with both length bytes, followed by the proof.
+  result = resolveClaim(data, signatureHash)
+  result.add data.toOpenArray(result.len, data.high)
+
+proc protocolProofsHold*(tx: Transaction): bool =
+  ## Whether every proof frame targets a protocol verifier that accepts its
+  ## proof within the frame's gas, as executing the transaction checks it.
+  ## That depends on nothing but the transaction, which must have passed
+  ## `validateTxEip8141`.
+  let signatureHash = computeFrameSignatureHash40(tx)
+  for frame in tx.frames:
+    if frame.mode != PROOF_MODE:
+      continue
+    let verifier = getProtocolVerifier(resolveFrameTarget(tx, frame)).valueOr:
+      return false
+    if frame.gasLimit < WARM_ACCESS + verifier.gasCost or
+        not verifier.verify(verifierInput(frame.data, signatureHash)):
+      return false
+  true
+
+func hasPublicMempoolShape*(tx: Transaction): bool =
+  ## Whether the frames are ones the public mempool admits. The validation
+  ## prefix must consist of proof frames that target protocol verifiers, then
+  ## optionally the expiry verifier frame, then a `VERIFY` frame in which the
+  ## sender may approve both execution and payment. No `VERIFY` frame may
+  ## follow, and any other frame may.
+  var i = 0
+  while i < tx.frames.len and tx.frames[i].mode == PROOF_MODE and
+      resolveFrameTarget(tx, tx.frames[i]) in PROTOCOL_VERIFIERS:
+    inc i
+  if i < tx.frames.len and tx.frames[i].mode == VERIFY_MODE and
+      tx.frames[i].target == Opt.some(EXPIRY_VERIFIER_ADDRESS):
+    inc i
+  if i >= tx.frames.len or tx.frames[i].mode != VERIFY_MODE or
+      tx.frames[i].flags != APPROVE_SCOPE_MASK or
+      resolveFrameTarget(tx, tx.frames[i]) != tx.sender:
+    return false
+  for j in i + 1 ..< tx.frames.len:
+    if tx.frames[j].mode == VERIFY_MODE:
+      return false
+  true
+
 func exceedsVerifyGas*(tx: Transaction): bool =
   var used = 0.GasInt
   for frame in tx.frames:
@@ -264,11 +314,6 @@ func exceedsVerifyGas*(tx: Transaction): bool =
       return false
 
   false
-
-func resolveFrameTarget*(tx: Transaction, frame: TransactionFrame): Address =
-  if frame.target.isNone:
-    return tx.sender
-  frame.target.value
 
 func provesClaim*(tx: Transaction,
                   signatureHash: SignatureHash40,

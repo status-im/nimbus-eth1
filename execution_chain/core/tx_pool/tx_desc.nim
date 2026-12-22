@@ -35,7 +35,7 @@ import
   ./tx_tabs,
   ./tx_item
 
-from ../eip8141 import exceedsVerifyGas
+from ../eip8141 import exceedsVerifyGas, hasPublicMempoolShape, protocolProofsHold
 
 logScope:
   topics = "txpool"
@@ -478,11 +478,15 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     debug "Transaction rejected: txpool is full"
     return err(txErrorPoolIsFull)
 
-  if ptx.tx.txType == TxEip8141 and ptx.tx.exceedsVerifyGas():
-    debug "Transaction rejected: Validation prefix exceeds MAX_VERIFY_GAS",
-      txHash = id
-    return err(txErrorVerifyGasExceeded)
-
+  if ptx.tx.txType == TxEip8141:
+    if not ptx.tx.hasPublicMempoolShape():
+      debug "Transaction rejected: Frames not admitted by the public mempool",
+        txHash = id
+      return err(txErrorFramesNotAdmitted)
+    if ptx.tx.exceedsVerifyGas():
+      debug "Transaction rejected: Validation prefix exceeds MAX_VERIFY_GAS",
+        txHash = id
+      return err(txErrorVerifyGasExceeded)
 
   let
     sender = ptx.tx.recoverSenderCached().valueOr:
@@ -525,6 +529,13 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   ?xp.checkSenderTab(item)
   if ptx.tx.txType == TxEip4844:
     ?xp.checkBlobSender(item)
+
+  # The proofs of a frame transaction are not part of its transaction hash: one
+  # with a proof that fails must not take the place of the valid one.
+  if ptx.tx.txType == TxEip8141 and not ptx.tx.protocolProofsHold():
+    debug "Invalid transaction: Proof frame claim does not hold",
+      txHash = id, payloadHash = hashes.wireHash
+    return err(txErrorInvalidProof)
 
   # Last: the KZG checks of a sidecar cost far more than all other checks
   if ptx.tx.isBlobCarrying:
