@@ -155,6 +155,7 @@ proc blockFromTag(api: ServerAPIRef, blockTag: BlockTag, noHash: bool = false): 
 proc getLogsForBlock*(
     chain: ForkedChainRef, header: Header, opts: FilterOptions
 ): Opt[seq[FilterLog]] =
+  ## The logs of the block matching `opts`, none when the data to tell is missing.
   if not headerBloomFilter(header, opts.address, opts.topics):
     return Opt.some(newSeq[FilterLog](0))
 
@@ -162,6 +163,12 @@ proc getLogsForBlock*(
     blkHash = header.computeBlockHash
     receipts = chain.receiptsByBlockHash(blkHash).valueOr:
       return Opt.none(seq[FilterLog])
+
+  # Receipts that are not stored read back as an empty list. The bloom tells
+  # whether that hides logs: equal receipts share one database entry, so a
+  # recent block without logs can lose its receipts to the pruner as well.
+  if receipts.len == 0 and header.logsBloom != default(Bloom):
+    return Opt.none(seq[FilterLog])
 
   var
     resLogs = newSeq[FilterLog]()
@@ -213,20 +220,22 @@ proc getLogsForRange*(
     start: base.BlockNumber,
     finish: base.BlockNumber,
     opts: FilterOptions,
-): seq[FilterLog] =
+): Opt[seq[FilterLog]] =
+  ## The matching logs up to the head, none when any block of the range is
+  ## missing data: a partial list would look complete to the caller.
+  let last = min(finish, chain.headHeader.number)
   var
     logs = newSeq[FilterLog]()
     blockNum = start
 
-  while blockNum <= finish:
+  while blockNum <= last:
     let
       header = chain.headerByNumber(blockNum).valueOr:
-        return logs
-      filtered = chain.getLogsForBlock(header, opts).valueOr:
-        return logs
+        return Opt.none(seq[FilterLog])
+      filtered = ?chain.getLogsForBlock(header, opts)
     logs.add(filtered)
     blockNum = blockNum + 1
-  return logs
+  Opt.some(logs)
 
 template sign(privateKey: PrivateKey, message: string): seq[byte] =
   # message length encoded as ASCII representation of decimal
@@ -366,7 +375,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           header = api.chain.headerByHash(hash).valueOr:
             raise newException(ValueError, "Block not found")
           logs = getLogsForBlock(api.chain, header, filterOptions).valueOr:
-            raise newException(ValueError, "getLogsForBlock error")
+            raise prunedHistory()
         return logs
       else:
         # TODO: do something smarter with tags. It would be the best if
@@ -388,7 +397,8 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         if blockFrom.number > blockTo.number:
           raise invalidParams("invalid block range params")
 
-        return api.chain.getLogsForRange(blockFrom.number, blockTo.number, filterOptions)
+        return api.chain.getLogsForRange(blockFrom.number, blockTo.number, filterOptions).valueOr:
+          raise prunedHistory()
 
     proc eth_sendRawTransaction(txBytes: seq[byte]): Hash32 {.raises: [ValueError, RlpError].} =
       ## Creates new message call transaction or a contract creation for signed transactions.
