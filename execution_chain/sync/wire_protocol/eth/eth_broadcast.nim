@@ -531,7 +531,7 @@ proc fetchPooledTxs(wire: EthWireRef, peer: Peer,
       # sidecars that don't correspond to the versioned hashes reported
       # in the header, disconnect from the sending peer.
       let
-        size = getEncodedLength(tx)  # PooledTransacion: Transaction + blobsBundle size
+        size = RlpBuf.len(tx)  # PooledTransacion: Transaction + blobsBundle size
         hash = computeTxHash(tx.tx) # Only inner tx hash
       map.withValue(hash, val) do:
         if strictMeta and tx.tx.txType.byte != val.txType:
@@ -795,7 +795,7 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
         continue
       # Blob transactions are never sent in full (0x02), announce-only.
       # Cap the full-tx message size; overflow degrades to announcement.
-      let txSize = getEncodedLength(item.tx)
+      let txSize = RlpBuf.len(item.tx)
       if sendFull and not item.tx.isBlobCarrying and
          fullBytes + txSize <= SOFT_RESPONSE_LIMIT:
         fullTxs.add item.tx
@@ -805,7 +805,7 @@ proc broadcastTransactions*(wire: EthWireRef, txHashes: seq[Hash32])
         annTypes.add item.tx.txType.byte
         # Announce the pooled encoding size (incl. blob sidecars): receivers
         # validate the announced size against the fetched PooledTransaction.
-        annSizes.add uint64(getEncodedLength(item.pooledTx))
+        annSizes.add uint64(RlpBuf.len(item.pooledTx))
         annHashes.add item.id
 
     try:
@@ -862,7 +862,7 @@ proc announcePooledTxsToPeer(wire: EthWireRef, peer: Peer)
     txHashes: seq[Hash32]
   for item in wire.txPool.allItems:
     txTypes.add item.tx.txType.byte
-    txSizes.add uint64(getEncodedLength(item.pooledTx))
+    txSizes.add uint64(RlpBuf.len(item.pooledTx))
     txHashes.add item.id
 
   var i = 0

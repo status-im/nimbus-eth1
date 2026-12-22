@@ -28,10 +28,10 @@ proc gossipBlockBody*(
     bridge: PortalHistoryBridge, blockNumber: uint64, body: BlockBody
 ): Future[void] {.async: (raises: [CancelledError]).} =
   let contentKey = blockBodyContentKey(blockNumber)
-  await bridge.gossipQueue.addLast((contentKey.encode.asSeq(), rlp.encode(body)))
+  await bridge.gossipQueue.addLast((contentKey.encode.asSeq(), RlpBuf.encode(body)))
 
 proc gossipReceipts*(
     bridge: PortalHistoryBridge, blockNumber: uint64, receipts: StoredReceipts
 ): Future[void] {.async: (raises: [CancelledError]).} =
   let contentKey = receiptsContentKey(blockNumber)
-  await bridge.gossipQueue.addLast((contentKey.encode.asSeq(), rlp.encode(receipts)))
+  await bridge.gossipQueue.addLast((contentKey.encode.asSeq(), RlpBuf.encode(receipts)))

@@ -62,14 +62,18 @@ proc store*(hn: HistoryNode, blockNumber: uint64, blockBody: BlockBody) =
     contentKey = blockBodyContentKey(blockNumber)
     contentId = history_content.toContentId(contentKey)
 
-  hn.portalProtocol().storeContent(contentKey.encode(), contentId, blockBody.encode())
+  hn.portalProtocol().storeContent(
+    contentKey.encode(), contentId, RlpBuf.encode(blockBody)
+  )
 
 proc store*(hn: HistoryNode, blockNumber: uint64, receipts: seq[StoredReceipt]) =
   let
     contentKey = receiptsContentKey(blockNumber)
     contentId = history_content.toContentId(contentKey)
 
-  hn.portalProtocol().storeContent(contentKey.encode(), contentId, receipts.encode())
+  hn.portalProtocol().storeContent(
+    contentKey.encode(), contentId, RlpBuf.encode(receipts)
+  )
 
 type TestCase = ref object
   historyNode1: HistoryNode
@@ -202,6 +206,6 @@ procSuite "Portal RPC Client":
       )
       .isErr()
 
-    check await client.portal_historyStore(keyHex, BlockBody().encode().to0xHex())
+    check await client.portal_historyStore(keyHex, RlpBuf.encode(BlockBody()).to0xHex())
 
     await tc.stop()

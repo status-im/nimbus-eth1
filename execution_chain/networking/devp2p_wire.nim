@@ -57,6 +57,9 @@ type
 # DevP2P private helpers
 #------------------------------------------------------------------------------
 
+template isRlpObject*(_: type[DisconnectionReasonList | EmptyList | HelloPacket]): bool =
+  true
+
 proc read*(rlp: var Rlp, T: type HelloPacket): T {.gcsafe, raises: [RlpError].} =
   ## Rlp mixin: `HelloPacket` parser
   # Implementations should also ignore any additional list elements

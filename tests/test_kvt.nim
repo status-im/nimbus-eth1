@@ -236,7 +236,7 @@ suite "Kvt block hash cache":
 
   test "A read miss fills the cache from the backend":
     db.kvt.putBe(
-      blockNumberToHashKey(BlockNumber(7)).toOpenArray, rlp.encode(hashA)).expect("put")
+      blockNumberToHashKey(BlockNumber(7)).toOpenArray, RlpBuf.encode(hashA).data()).expect("put")
 
     check db.baseTxFrame().getBlockHash(BlockNumber(7)).expect("hash") == hashA
 

@@ -6,23 +6,23 @@
 # at your option. This file may not be copied, modified, or distributed except according to those terms.
 
 import
-  stew/byteutils,
   eth/rlp,
   eth/common/[accounts_rlp, base_rlp, hashes_rlp],
   web3/eth_api,
   ../execution_chain/db/aristo/aristo_proof
 
-template toHash32*(hash: untyped): Hash32 =
-  fromHex(Hash32, hash.toHex())
-
 proc verifyAccountLeafExists*(trustedStateRoot: Hash32, res: ProofResponse): bool =
   let
     accPath = keccak256(res.address.data)
-    value = rlp.encode(Account(
+    value = RlpBuf.encode(
+      Account(
         nonce: res.nonce.uint64,
         balance: res.balance,
-        storageRoot: res.storageHash.toHash32(),
-        codeHash: res.codeHash.toHash32()))
+        storageRoot: res.storageHash,
+        codeHash: res.codeHash,
+      ),
+      seq[byte],
+    )
 
   let accLeaf = verifyProof(seq[seq[byte]](res.accountProof), trustedStateRoot, accPath).expect("valid proof")
   accLeaf.isSome() and accLeaf.get() == value
@@ -37,7 +37,7 @@ proc verifyAccountLeafMissing*(trustedStateRoot: Hash32, res: ProofResponse): bo
 proc verifySlotLeafExists*(trustedStorageRoot: Hash32, slot: StorageProof): bool =
   let
     slotPath = keccak256(toBytesBE(slot.key))
-    value = rlp.encode(slot.value)
+    value = RlpBuf.encode(slot.value, seq[byte])
 
   let slotLeaf = verifyProof(seq[seq[byte]](slot.proof), trustedStorageRoot, slotPath).expect("valid proof")
   slotLeaf.isSome() and slotLeaf.get() == value

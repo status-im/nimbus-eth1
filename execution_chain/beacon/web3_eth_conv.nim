@@ -192,7 +192,7 @@ func w3Frame*(x: common.TransactionFrame): TransactionFrameObject =
     data        : x.data)
 
 func w3Tx*(tx: common.Transaction): Web3Tx =
-  Web3Tx rlp.encode(tx)
+  Web3Tx RlpBuf.encode(tx)
 
 func w3Txs*(list: openArray[common.Transaction]): seq[Web3Tx] =
   result = newSeqOfCap[Web3Tx](list.len)

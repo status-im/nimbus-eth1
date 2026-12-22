@@ -141,7 +141,7 @@ proc build*(
   for headerHash in witness.headerHashes:
     let header = txFrame.getBlockHeader(headerHash).valueOr:
       raiseAssert "Header not found"
-    headers.add(rlp.encode(header))
+    headers.add(RlpBuf.encode(header, seq[byte]))
 
   ExecutionWitnessWithKeys.init(
     state = witness.state,

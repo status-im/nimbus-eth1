@@ -48,7 +48,7 @@ type
     time  : Time               ## Time when added
     sender: Address            ## Sender account address
     price : UInt256
-    rlpSize: uint64            ## `rlp.getEncodedLength(tx)`, see EIP-7934
+    rlpSize: uint64            ## `RlpBuf.len(tx)`, see EIP-7934
 
   TxGasPrice = object
     maxFee: UInt256

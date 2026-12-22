@@ -17,29 +17,29 @@ export
   transactions_rlp,
   pooled_txs
 
-proc append(w: var RlpWriter, blob: Blob) =
+proc append(w: var RlpBufWriter, blob: Blob) =
   w.append(blob.bytes)
 
-proc append(w: var RlpWriter, blobsBundle: BlobsBundle) =
+proc appendFields(w: var RlpBufWriter, blobsBundle: BlobsBundle) =
   if blobsBundle.wrapperVersion == WrapperVersionEIP7594:
     w.append(1.uint)
   w.append(blobsBundle.blobs)
   w.append(blobsBundle.commitments)
   w.append(blobsBundle.proofs)
 
-proc append*(w: var RlpWriter, tx: PooledTransaction) =
+proc append*(w: var RlpBufWriter, tx: PooledTransaction) =
   if tx.tx.txType != TxLegacy:
     w.append(tx.tx.txType)
   if tx.blobsBundle != nil:
-    if tx.blobsBundle.wrapperVersion == WrapperVersionEIP4844:
-      w.startList(4) # spec: rlp([tx_payload, blobs, commitments, proofs])
-    else:
-      # https://github.com/ethereum/EIPs/blob/dc71750143ffab2401b700c66c063d1cf7484df4/EIPS/eip-7594.md#networking
-      # spec: rlp([tx_payload_body, wrapper_version, blobs, commitments, cell_proofs])
-      w.startList(5)
-  w.appendTxPayload(tx.tx)
-  if tx.blobsBundle != nil:
-    w.append(tx.blobsBundle)
+    # spec: rlp([tx_payload, blobs, commitments, proofs]) or, for the
+    # EIP-7594 wrapper version,
+    # rlp([tx_payload_body, wrapper_version, blobs, commitments, cell_proofs])
+    # https://github.com/ethereum/EIPs/blob/dc71750143ffab2401b700c66c063d1cf7484df4/EIPS/eip-7594.md#networking
+    w.withListLen(ww):
+      ww.appendTxPayload(tx.tx)
+      ww.appendFields(tx.blobsBundle)
+  else:
+    w.appendTxPayload(tx.tx)
 
 proc read(rlp: var Rlp, T: type Blob): T {.raises: [RlpError].} =
   rlp.read(result.data)
@@ -95,12 +95,10 @@ proc read*(
       rr.readTxTyped(tx)
     result.add tx
 
-proc append*(
-    rlpWriter: var RlpWriter, txs: seq[PooledTransaction] | openArray[PooledTransaction]
-) =
-  rlpWriter.startList(txs.len)
-  for tx in txs:
-    if tx.tx.txType == TxLegacy:
-      rlpWriter.append(tx)
-    else:
-      rlpWriter.append(rlp.encode(tx))
+proc appendItem*(w: var RlpBufWriter, tx: PooledTransaction) =
+  if tx.tx.txType notin TxTyped:
+    w.append(tx)
+  else:
+    # Typed transactions are wrapped in a blob when appearing as list
+    # items
+    w.appendAsBlob(tx)

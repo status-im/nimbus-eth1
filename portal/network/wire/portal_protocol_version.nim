@@ -22,6 +22,9 @@ const
   localSupportedVersionMin* = 2'u8
   localSupportedVersionMax* = 2'u8
 
+template isRlpObject*(_: type PortalEnrField): bool =
+  true
+
 func read*(rlp: var Rlp, T: type PortalEnrField): T {.raises: [RlpError].} =
   # We use `rlp` encoded list as it allows us to add more items at the end in
   # the future upgrades. The implementation should take that into consideration.

@@ -11,7 +11,7 @@
 
 import
   std/[tables, typetraits],
-  pkg/eth/trie/nibbles,
+  pkg/eth/trie/[nibbles, nodekeys_rlp],
   ../../../../db/aristo/[aristo_constants, aristo_desc/desc_identifiers],
   ../../../wire_protocol/snap/snap_types,
   ../extra_types
@@ -21,7 +21,8 @@ export
   VOID_NODE_KEY,
   desc_identifiers, # `NodeKey` and friends
   extra_types,
-  snap_types
+  snap_types,
+  nodekeys_rlp
 
 const
   EmptyPath* = NibblesBuf()
@@ -115,12 +116,6 @@ type
 # ------------------------------------------------------------------------------
 # Public helpers
 # ------------------------------------------------------------------------------
-
-func append*(w: var RlpWriter, key: NodeKey) =
-  ## Append a node key as an MPT node link: a hash key becomes its 33 byte
-  ## RLP blob encoding, a short key its inline RLP encoding, and the void
-  ## key an empty blob.
-  w.appendRawBytes key.rlpData
 
 template to*(h: StateRoot|StoreRoot|BlockHash; _: type NodeKey): NodeKey =
   ## Variant of `desc_identifiers.to()`

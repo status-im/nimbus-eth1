@@ -323,7 +323,7 @@ proc setupVmState(evm: AsyncEvm, txFrame: CoreDbTxRef, header: Header): BaseVMSt
     difficulty: header.difficulty,
     coinbase: header.coinbase,
     excessBlobGas: header.excessBlobGas.get(0'u64),
-    parentHash: header.computeRlpHash(),
+    parentHash: header.computeBlockHash(),
     slotNumber: header.slotNumber.get(0'u64),
   )
   BaseVMState.new(header, blockContext, evm.com, txFrame)

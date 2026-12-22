@@ -11,7 +11,6 @@
 
 import
   results,
-  eth/rlp/writer,
   eth/common/[transactions_rlp, hashes],
   ./pooled_txs
 
@@ -30,10 +29,7 @@ template computeTxHash*(ptx: PooledTransaction): Hash32 =
 
 proc getEncodedLengthAndTxHash*(tx: Transaction): (int, Hash32) =
   ## The encoded length of `tx` and its transaction hash.
-  if tx.txType == TxEip8141:
-    (getEncodedLength(tx), computeTxHash(tx))
-  else:
-    getEncodedLengthAndHash(tx)
+  (RlpBuf.len(tx), computeTxHash(tx))
 
 proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =
   ## The transaction hash of an EIP-2718 encoded transaction.
@@ -50,4 +46,4 @@ proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =
 template computeFrameSignatureHash*(tx: Transaction): Hash32 =
   ## Repurpose `computeHashForSigning` to compute Frame Transaction's
   ## signature hash
-  RlpBuf.computeHashForSigning(tx, true)
+  rlpHashForSigning(tx, true)

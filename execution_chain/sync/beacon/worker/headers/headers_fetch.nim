@@ -218,7 +218,7 @@ template fetchHeadersReversed*(
       break body
 
     # Update download statistics
-    let bps = buddy.hdrSampleSize(elapsed, h.getEncodedLength)
+    let bps = buddy.hdrSampleSize(elapsed, RlpBuf.len(h))
 
     # This request did not fail (maybe another one did): reset anyway
     buddy.only.failedReq.blockNumber = BlockNumber(0)

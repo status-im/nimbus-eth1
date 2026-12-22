@@ -70,7 +70,7 @@ func verifyProof*(
   let
     epochRecordHash = Digest(data: distinctBase(a.historicalEpochs[epochIndex]))
 
-    leave = hash_tree_root(header.computeRlpHash())
+    leave = hash_tree_root(header.computeBlockHash())
     headerRecordIndex = getHeaderRecordIndex(header, epochIndex)
 
     # For lists, leaves starts at epochSize*2 (because of the extra len branch).

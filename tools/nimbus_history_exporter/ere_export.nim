@@ -27,8 +27,6 @@ import
   ./nimbus_history_exporter_conf,
   ./beacon_proof_builder
 
-from eth/common/eth_types_rlp import computeRlpHash
-
 from ../../portal/network/network_metadata import loadAccumulator
 
 proc exportEreFileFromEra1(
@@ -50,7 +48,7 @@ proc exportEreFileFromEra1(
 
   let filename =
     outputDir /
-    ereFileName(networkName, era, header.computeRlpHash(), noProofs, noReceipts)
+    ereFileName(networkName, era, header.computeBlockHash(), noProofs, noReceipts)
 
   if isFile(filename):
     debug "Ere file already exists", era, file = filename
@@ -84,7 +82,7 @@ proc exportEreFileFromEra1(
 
       headerRecords.add(
         historical_hashes_accumulator.HeaderRecord(
-          blockHash: header.computeRlpHash(), totalDifficulty: td
+          blockHash: header.computeBlockHash(), totalDifficulty: td
         )
       )
 
@@ -168,7 +166,7 @@ proc exportEreFile(
     isPreMerge = endNumber < mergeBlockNumber
     isMergeEra = startNumber < mergeBlockNumber and mergeBlockNumber <= endNumber
 
-    endHeaderHash = (?db.getBlockHeader(endNumber)).computeRlpHash()
+    endHeaderHash = (?db.getBlockHeader(endNumber)).computeBlockHash()
     filename =
       outputDir / ereFileName(networkName, era, endHeaderHash, noProofs, noReceipts)
 
@@ -204,7 +202,7 @@ proc exportEreFile(
 
       if blockNumber < mergeBlockNumber:
         let
-          blockHash = header.computeRlpHash()
+          blockHash = header.computeBlockHash()
           td = db.getScore(blockHash).valueOr:
             return err("No total difficulty for block " & $blockNumber)
         headerRecords.add(
@@ -256,7 +254,7 @@ proc exportEreFile(
           # The block hash is only needed from Gloas onwards, where the proof is
           # built from the beacon block that confirms this execution block
           let proof = ?builder.buildProof(
-            header.timestamp.uint64, Digest(data: header.computeRlpHash().data)
+            header.timestamp.uint64, Digest(data: header.computeBlockHash().data)
           )
           ?group.update(e2, blockNumber, proof)
 
@@ -268,7 +266,7 @@ proc exportEreFile(
       let mergeTD =
         if isMergeEra:
           let mergeHeader = ?db.getBlockHeader(mergeBlockNumber)
-          db.getScore(mergeHeader.computeRlpHash()).valueOr:
+          db.getScore(mergeHeader.computeBlockHash()).valueOr:
             return err("No total difficulty for merge block " & $mergeBlockNumber)
         else:
           default(UInt256) # pre-merge era, not used

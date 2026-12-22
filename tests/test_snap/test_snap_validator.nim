@@ -116,11 +116,11 @@ suite "Snap Data Validator":
         if rlp.listLen == 17:
           for w in rlp.items:
             if w.isBlob and w.blobLen == 32:
-              var wrt = initRlpList 17
-              wrt.append w.toBytes
+              var items = newSeqOfCap[seq[byte]](17)
+              items.add w.toBytes
               for _ in 1 .. 16:
-                wrt.append ""
-              proof.add ProofNode(wrt.finish())
+                items.add newSeq[byte]()
+              proof.add ProofNode(RlpBuf.encode(items))
       check p.root.validate(p.start, accounts, proof).isErr
 
     test name & ", missing accounts after start must fail":

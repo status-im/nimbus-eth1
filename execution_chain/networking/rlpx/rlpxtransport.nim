@@ -1,5 +1,5 @@
 # nimbus-execution-client
-# Copyright (c) 2018-2025 Status Research & Development GmbH
+# Copyright (c) 2018-2026 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -219,10 +219,12 @@ when isMainModule:
   )
 
   proc encodeMsg(msgId: uint64, msg: auto): seq[byte] =
-    var rlpWriter = initRlpWriter()
-    rlpWriter.append msgId
-    rlpWriter.appendRecordType(msg, typeof(msg).rlpFieldsCount > 1)
-    rlpWriter.finish
+    RlpBuf.withEncoder(w):
+      w.append(msgId)
+      when typeof(msg).rlpFieldsCount > 1:
+        w.append(msg)
+      else:
+        w.appendFields(msg)
 
   waitFor client.sendMsg(
     encodeMsg(

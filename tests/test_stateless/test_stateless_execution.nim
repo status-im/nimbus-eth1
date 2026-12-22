@@ -52,7 +52,7 @@ procSuite "Stateless Execution Tests":
 
       let
         witnessRlpBytes = witness.encode()
-        blkRlpBytes = rlp.encode(blk)
+        blkRlpBytes = RlpBuf.encode(blk)
       check:
         statelessProcessBlockRlp(witnessRlpBytes, com, blkRlpBytes).isOk()
         statelessProcessBlockRlp(witnessRlpBytes.to0xHex(), com, blkRlpBytes.to0xHex()).isOk()

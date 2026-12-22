@@ -570,7 +570,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           raise newException(ValueError, error)
         eip155 = api.com.isEIP155(api.chain.latestNumber)
         signedTx = signTransaction(tx, acc.privateKey, eip155)
-      return rlp.encode(signedTx)
+      return RlpBuf.encode(signedTx)
 
     proc eth_sendTransaction(data: TransactionArgs): Hash32 {.raises: [ValueError].} =
       ## Creates new message call transaction or a contract creation, if the data field contains code.
@@ -884,7 +884,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       if not api.com.isAmsterdamOrLater(header.timestamp):
         raise resourceNotFound()
 
-      let bal = api.chain.getBlockAccessList(header.computeRlpHash()).valueOr:
+      let bal = api.chain.getBlockAccessList(header.computeBlockHash()).valueOr:
         if header.number <= api.chain.resolvedFinNumber:
           # This block is finalized so if the bal is missing it means it was pruned.
           raise prunedHistory()

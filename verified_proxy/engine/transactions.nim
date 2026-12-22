@@ -14,8 +14,7 @@ import
   eth/trie/[ordered_trie, trie_defs],
   web3/[eth_api_types, eth_api],
   ./types,
-  ../../execution_chain/beacon/web3_eth_conv,
-  ../../execution_chain/core/tx_hash
+  ../../execution_chain/beacon/web3_eth_conv
 
 proc toTransaction(tx: TransactionObject): Transaction =
   Transaction(

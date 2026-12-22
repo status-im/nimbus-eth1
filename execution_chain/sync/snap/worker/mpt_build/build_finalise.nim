@@ -21,35 +21,37 @@ import
 {.push checks: off, optimization: speed, raises: [].}
 
 template reKeyWalkerLeaf(node: LeafNodeRef) =
-  var wrt = initRlpList 2
-  wrt.append @(node.lfPfx.toHexPrefix(true).data())
-  wrt.append node.lfPayload
-  node.lfData = wrt.finish()
+  node.lfData = RlpBuf.encode((node.lfPfx.toHexPrefix(true), node.lfPayload))
   node.selfKey = node.lfData.digestToOrPlain(NodeKey)
 
+func encodeBranchData(node: BranchNodeRef): seq[byte] =
+  ## RLP encode a branch node: a 17 item list with the 16 child keys (`""`
+  ## for a `nil` link) and a trailing `""`.
+  RlpBuf.withEncoder(w):
+    w.withListLen(ww):
+      for n in 0 .. 15:
+        if node.brLinks[n].isNil:
+          ww.append ""
+        else:
+          ww.append node.brLinks[n].selfKey
+      ww.append ""
+
 proc reKeyWalkerBranch(node: BranchNodeRef) =
-  var wrt = initRlpList 17
+  # Note that the recursion is exhaustive as the sub-tree
+  # is always a complete MPT (i.e. no dead links)
   for n in 0 .. 15:
-    if node.brLinks[n].isNil:
-      wrt.append ""
-    else:
-      # Note that the recursion is exhaustive as the sub-tree
-      # is always a complete MPT (i.e. no dead links)
+    if not node.brLinks[n].isNil:
       if node.brLinks[n].kind == Leaf:
         LeafNodeRef(node.brLinks[n]).reKeyWalkerLeaf()
       else:
         BranchNodeRef(node.brLinks[n]).reKeyWalkerBranch()
-      wrt.append node.brLinks[n].selfKey
-  wrt.append ""
-  node.brData = wrt.finish()
+
+  node.brData = encodeBranchData(node)
   node.selfKey = node.brData.digestTo(NodeKey).value
 
   if 0 < node.xtPfx.len:
     node.selfKey.swap node.brKey
-    wrt = initRlpList 2
-    wrt.append @(node.xtPfx.toHexPrefix(false).data())
-    wrt.append node.brKey
-    node.xtData = wrt.finish()
+    node.xtData = RlpBuf.encode((node.xtPfx.toHexPrefix(false), node.brKey), seq[byte])
     node.selfKey = node.xtData.digestTo(NodeKey).value
 
 template reKeyWalkerSub(stop: StopNodeRef) =

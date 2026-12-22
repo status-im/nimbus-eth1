@@ -194,7 +194,7 @@ template fetchBlockAccessListsSome*(
       break body                                    # return err()
 
     # Update download statistics
-    let bps {.used.} = buddy.balSampleSize(elapsed, b.getEncodedLength)
+    let bps {.used.} = buddy.balSampleSize(elapsed, RlpBuf.len(b))
 
     # Request did not fail (for now)
     buddy.only.failedReq.balHash = zeroHash32
