@@ -155,15 +155,8 @@ proc selfDestructEIP2929Op(cpt: VmCpt): EvmResultVoid =
   ok()
 
 proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
-  ## selfDestructEIP2929 (auto generated comment)
-
-  # EIP-8141: "In a frame transaction, executing `SELFDESTRUCT` (`0xFF`) at
-  # any call depth reverts the current EVM call frame with empty return
-  # data, before it reads the stack or charges gas."
-  if cpt.vmState.frameEnabled:
-    cpt.setError(StatusCode.Revert, "SELFDESTRUCT in a frame transaction", false)
-    return ok()
-
+  ## 0xff, sends the balance to the beneficiary and halts. From Bogota on it
+  ## is the `SENDALL` of EIP-4758, which never deletes the account.
   ? cpt.checkInStaticContext()
 
   let beneficiary = ? cpt.stack.popAddress()
@@ -313,7 +306,7 @@ const
     (opCode: SelfDestruct, ## 0xff, EIP2929: self destruct, Berlin and later
      forks: VmOpAmsterdamAndLater,
      name: "selfDestructEIP8037",
-     info: "EIP8037: Halt execution and register account for later deletion",
+     info: "EIP8037: Halt execution and send the balance to the beneficiary",
      exec: selfDestructEIP8037Op),
 
     (opCode: SetSelfDelegate, ## 0xa7, EIP-7851 The opcode updates only authority

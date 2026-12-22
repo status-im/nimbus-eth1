@@ -639,25 +639,34 @@ proc opEnvMain*() =
         approve(VERIFY_MODE, {}, high(AccountNonce) - 1).isOk
         approve(VERIFY_MODE, {}, high(AccountNonce)).error.code == NonceOverflow
 
-    test "SELFDESTRUCT reverts in a frame transaction before reading the stack":
-      const target = address"0x0000000000000000000000000000000000001234"
-      var tx = Transaction(txType: TxEip8141, frames: @[TransactionFrame(mode: SENDER_MODE)])
+  suite "EIP-4758 SENDALL":
+    test "moves the balance and keeps an account created in the same transaction":
+      const
+        target = address"0x0000000000000000000000000000000000001234"
+        beneficiary = address"0x0000000000000000000000000000000000005678"
+        # PUSH20 beneficiary, SENDALL
+        code = @[0x73'u8] & @(beneficiary.data) & @[0xff'u8]
 
-      proc run(frameTx: bool): (bool, bool, GasInt) =
-        # SELFDESTRUCT with an empty stack, in a static call
-        let vmState = initVMEnv("Bogota")
+      proc run(network: string): (UInt256, UInt256, bool) =
+        let vmState = initVMEnv(network)
         defer: vmState.dispose()
-        if frameTx:
-          vmState.txCtx.tx = tx.addr
-          vmState.enableFrame()
+        vmState.mutateLedger:
+          ledger.clearStorage(target) # as when creating the account
+          ledger.setCode(target, code)
+          ledger.setNonce(target, 1)
+          ledger.setBalance(target, 5.u256)
+          ledger.setBalance(beneficiary, 1.u256)
         let cpt = newComputation(vmState, false,
           Message(kind: CallKind.Call, gas: 100_000, currentTarget: target,
-            codeAddress: target, flags: {MsgFlags.Static}),
-          CodeBytesRef.init(@[0xff'u8]))
+            codeAddress: target), CodeBytesRef.init(code))
         cpt.execCallOrCreate()
-        (cpt.isSuccess, cpt.isError and cpt.error.burnsGas, cpt.gasMeter.executionGasLeft)
+        check cpt.isSuccess
+        vmState.ledger.persist(clearEmptyAccounts = true)
+        (vmState.ledger.getBalance(target), vmState.ledger.getBalance(beneficiary),
+          vmState.ledger.getCode(target).bytes() == code)
 
-      check run(frameTx = true) == (false, false, 100_000.GasInt)
-      check run(frameTx = false)[1]
+      check:
+        run("Bogota") == (0.u256, 6.u256, true)
+        run("Amsterdam") == (0.u256, 6.u256, false)
 
 opEnvMain()

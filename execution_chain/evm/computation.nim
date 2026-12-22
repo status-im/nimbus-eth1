@@ -432,7 +432,10 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
         c.vmState.balTracker.trackAddBalanceChange(beneficiary, localBalance)
       ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
 
-      newContract = if c.fork >= FkAmsterdam:
+      newContract = if c.fork >= FkBogota:
+                      # EIP-4758: `SENDALL` only moves the balance.
+                      false
+                    elif c.fork >= FkAmsterdam:
                       ledger.selfDestruct8246(c.msg.currentTarget)
                     else:
                       ledger.selfDestruct6780(c.msg.currentTarget)
