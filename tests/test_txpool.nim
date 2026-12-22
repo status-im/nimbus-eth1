@@ -2081,6 +2081,30 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     let tx = frameTx(20_000, senderGas = GasInt.high - 20_000)
     xp.checkAddTx(tx, txErrorBasicValidation)
 
+  test "the total gas limit may not exceed TX_MAX_TOTAL_GAS_LIMIT":
+    var tx = frameTx(20_000)
+    let maxExecutionGas = tx.intrinsicGas(Bogota, tx.sender).execution + 20_000
+    tx.frames[0].stateGasLimit = TX_MAX_TOTAL_GAS_LIMIT.GasInt - maxExecutionGas
+    check validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+    # One gas more, and then sums that wrap uint64
+    for excess in [1.GasInt, GasInt.high - tx.frames[0].stateGasLimit]:
+      var invalid = tx
+      invalid.frames[0].stateGasLimit += excess
+      check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+
+  test "both fee fields fit 128 bits":
+    const limit = 1.u256 shl 128
+    var tx = frameTx(20_000)
+    tx.maxFeePerGas = limit - 1
+    tx.maxPriorityFeePerGas = limit - 1
+    check validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+    var invalid = tx
+    invalid.maxFeePerGas = limit
+    check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+    invalid = tx
+    invalid.maxPriorityFeePerGas = limit
+    check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+
   test "frames after the payment approval do not count":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
 
@@ -2162,10 +2186,10 @@ suite "TxPool EIP-8141 nonce":
   test "the pool rejects a frame transaction whose nonce is already used":
     xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)
 
-  test "a priority fee whose total exceeds 2^256 is capped by the fee budget":
+  test "the priority fee is capped by the fee budget":
     var tx = frameTx(1)
     tx.maxFeePerGas = 1_000_000.gwei.u256
-    tx.maxPriorityFeePerGas = 1.u256 shl 255
+    tx.maxPriorityFeePerGas = high(UInt128).stuint(256)
     let balance = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
 
     xp.checkAddTx(tx)

@@ -146,6 +146,13 @@ func validateProofFrame(tx: Transaction, frame: TransactionFrame, index: int): R
 
 func validateTxEip8141*(
     tx: Transaction, fork: HardFork, sender: Address): Result[IntrinsicGas, string] =
+  # Both fee fields fit 128 bits, so that no fee product exceeds 256 bits.
+  if tx.maxFeePerGas > high(UInt128).stuint(256):
+    return err("invalid tx: max fee exceeds 128 bits, got: " & $tx.maxFeePerGas)
+  if tx.maxPriorityFeePerGas > high(UInt128).stuint(256):
+    return err("invalid tx: max priority fee per gas exceeds 128 bits, got: " &
+      $tx.maxPriorityFeePerGas)
+
   if tx.versionedHashes.len > MAX_BLOBS_PER_TX.int:
     return err("invalid tx: exceeds MAX_BLOBS_PER_TX, got: " &
       $tx.versionedHashes.len)
@@ -227,33 +234,26 @@ func validateTxEip8141*(
       if frame.data.len != EXPIRY_DATA_LENGTH:
         return err("invalid tx: expiry verifier frame data must be an expiry timestamp")
 
-  if GasInt.high - totalFrameExecutionGas < totalFrameStateGas:
-    return err("invalid tx: total frame gas overflows")
-
-  let
-    totalFrameGas = totalFrameExecutionGas + totalFrameStateGas
-    intrinsic = tx.intrinsicGas(fork, sender)
-
-  ## Later in prepareFrameProcessing, prevent standardGasLimit overflows
-  if high(GasInt) - intrinsic.execution < totalFrameGas:
-    return err("invalid tx: standardGasLimit overflows")
-
-  ## Later in prepareFrameProcessing, prevent maxGas overflows
-  if high(GasInt) - intrinsic.floorDataGas < totalFrameStateGas:
-    return err("invalid tx: maxGas overflows")
+  let intrinsic = tx.intrinsicGas(fork, sender)
 
   # The sum below must not wrap
   if high(GasInt) - intrinsic.execution < totalFrameExecutionGas:
     return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
 
-  # Intrinsic and execution gas must fit the EIP-7825 transaction cap.
-  let
-    executionGasCapUsage = max(
-      intrinsic.execution + totalFrameExecutionGas,
-      intrinsic.floorDataGas)
+  # The EIP-7825 transaction cap bounds the execution dimension: the intrinsic
+  # gas and the frames' execution gas, or the calldata floor if it is larger.
+  let maxExecutionGas = max(
+    intrinsic.execution + totalFrameExecutionGas,
+    intrinsic.floorDataGas)
 
-  if executionGasCapUsage > TX_MAX_GAS_LIMIT:
+  if maxExecutionGas > TX_MAX_GAS_LIMIT:
     return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
+
+  # The frames' state gas is added to that, and the total must fit the
+  # transaction cap of EIP-8037. `prepareFrameProcessing` relies on it for its
+  # gas sums not to wrap.
+  if totalFrameStateGas > TX_MAX_TOTAL_GAS_LIMIT - maxExecutionGas:
+    return err("invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT")
 
   ok(intrinsic)
 

@@ -1757,7 +1757,7 @@ proc rpcMain*() =
             flags: Quantity(0),
             target: Opt.some(address"0x000000000000000000000000000000000000dead"),
             executionGas: Quantity(0x7e5'u64),
-            stateGas: Quantity(0xffffffffffffd318'u64))]),
+            stateGas: Quantity(0xffffffffffffc760'u64))]),
         )
 
       try:
@@ -1765,7 +1765,7 @@ proc rpcMain*() =
         discard res
         check false
       except RpcResponseError as exc:
-        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+        check exc.msg == "rpcCallEvm error: invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"
 
     test "frame transaction gas sum wraps 2":
       let
@@ -1777,7 +1777,7 @@ proc rpcMain*() =
             flags: Quantity(0),
             target: Opt.some(address"0x000000000000000000000000000000000000dead"),
             executionGas: Quantity(0),
-            stateGas: Quantity(0xffffffffffffdafd'u64))]),
+            stateGas: Quantity(0xffffffffffffcf45'u64))]),
         )
 
       try:
@@ -1785,7 +1785,7 @@ proc rpcMain*() =
         discard res
         check false
       except RpcResponseError as exc:
-        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+        check exc.msg == "rpcCallEvm error: invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"
 
     env.close()
 
