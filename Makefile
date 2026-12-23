@@ -152,18 +152,18 @@ all: | $(TOOLS) nimbus nimbus_execution_client
 -include $(BUILD_SYSTEM_DIR)/makefiles/targets.mk
 
 # "-d:release" cannot be added to config.nims
+NIM_PARAMS := -d:release $(NIM_PARAMS)
 
-NIM_PARAMS += -d:release
+ifeq ($(USE_LIBBACKTRACE), 0)
+  NIM_PARAMS += -d:disable_libbacktrace
+endif
+
 ifneq ($(if $(ENABLE_LINE_NUMBERS),$(ENABLE_LINE_NUMBERS),0),0)
-NIM_PARAMS += -d:chronicles_line_numbers:1
+  NIM_PARAMS += -d:chronicles_line_numbers:1
 endif
 
 ifeq ($(DISABLE_MARCH_NATIVE),1)
 NIM_PARAMS += -d:disableMarchNative
-endif
-
-ifeq ($(BOEHM_GC),1)
-NIM_PARAMS += --mm:boehm
 endif
 
 ifneq (, $(findstring linux, $(OS_PLATFORM)))
@@ -183,10 +183,6 @@ endif
 
 T8N_PARAMS := -d:chronicles_default_output_device=stderr -d:use_system_rocksdb
 
-ifeq ($(USE_LIBBACKTRACE), 0)
-  NIM_PARAMS += -d:disable_libbacktrace
-endif
-
 # Used in docker/dist/entry_point.sh
 # To avoid confusion with USE_SYSTEM_ROCKSDB
 ifeq ($(USE_CACHED_ROCKSDB), 1)
@@ -195,19 +191,35 @@ endif
 
 BUILD_END_MSG := "\\x1B[92mBuild completed successfully:\\x1B[39m"
 
+# Wraps a command with the standard "Building:" / "Build completed successfully:"
+# messages. Usage: +$(call build_step,<description>,<command>) with the command
+# on its own line(s), eg:
+#
+#	+$(call build_step,build/$@,\
+#		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) "src/$@.nim")
+define build_step
+echo -e $(BUILD_MSG) "$1" && $2 && echo -e $(BUILD_END_MSG) "$1"
+endef
+
+# Compiles a Nim program through vendor/nimbus-eth2/scripts/compile_nim_program.sh,
+# wrapped in the standard build messages. Usage:
+# +$(call compile_nim_program,<program>,<source>,<extra flags>,<output dir>)
+# The optional 4th argument sets the output directory (default: build).
+define compile_nim_program
+$(call build_step,$(or $4,build)/$1,\
+	MAKE="$(MAKE)" V="$(V)" OUTPUT_DIR="$(or $4,build)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
+	$1 $2 $(NIM_PARAMS) $3)
+endef
+
 deps: | deps-common nat-libs nimbus.nims build/generate_makefile
 
 # Build the generate_makefile tool which turns Nim compilation into a
 # two-step process (nim c --compileOnly → generate_makefile → sub-make)
 build/generate_makefile: tools/generate_makefile.nim vendor/nimbus-eth2/tools/generate_makefile.nim | deps-common
-	+ echo -e $(BUILD_MSG) "$@" && \
-		$(ENV_SCRIPT) $(NIMC) c -o:$@ $(NIM_PARAMS) tools/generate_makefile.nim && \
-		echo -e $(BUILD_END_MSG) "$@"
+	+$(call build_step,$@,\
+		$(ENV_SCRIPT) $(NIMC) c -o:$@ $(NIM_PARAMS) tools/generate_makefile.nim)
 
-# eth protocol settings, rules from "execution_chain/sync/protocol/eth/variables.mk"
-NIM_PARAMS := $(NIM_PARAMS) $(NIM_ETH_PARAMS)
-
-#- deletes and recreates "nimbus.nims" which on Windows is a copy instead of a proper symlink
+# deletes and recreates "nimbus.nims" which on Windows is a copy instead of a proper symlink
 update: | update-common
 	rm -f build/generate_makefile
 	rm -fr nimcache/
@@ -222,22 +234,16 @@ init: | sanity-checks update-test
 # builds the tools, wherever they are
 $(TOOLS): | build deps rocksdb
 	+ for D in $(TOOLS_DIRS); do [ -e "$${D}/$@.nim" ] && TOOL_DIR="$${D}" && break; done && \
-		echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "$${TOOL_DIR}/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+		$(call compile_nim_program,$@, \
+		"$${TOOL_DIR}/$@.nim",-d:chronicles_log_level=TRACE)
 
 tools: | $(TOOLS)
 
 nimbus nimbus_execution_client: | build deps rocksdb
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "execution_chain/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+	+$(call compile_nim_program,$@,"execution_chain/$@.nim",-d:chronicles_log_level=TRACE)
 
 check_revision: nimbus_execution_client
 	scripts/check_revision.sh
-
 
 # symlink
 nimbus.nims:
@@ -296,15 +302,12 @@ test-reproducibility:
 		$(MAKE) V=0 nimbus_execution_client && \
 		MD5SUM2=$$($(MD5SUM) build/nimbus_execution_client | cut -d ' ' -f 1) && \
 		[ "$$MD5SUM1" = "$$MD5SUM2" ] && echo -e "\e[92mSuccess: identical binaries.\e[39m" || \
-			{ echo -e "\e[91mFailure: the binary changed between builds.\e[39m"; exit 1; }
+		{ echo -e "\e[91mFailure: the binary changed between builds.\e[39m"; exit 1; }
 
 # Portal related targets
 
 nimbus_portal_client: | build deps
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "portal/client/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+	+$(call compile_nim_program,$@,"portal/client/$@.nim",-d:chronicles_log_level=TRACE)
 
 # alias for nimbus_portal_client
 portal: | nimbus_portal_client
@@ -317,12 +320,12 @@ portal-test-reproducibility:
 		$(MAKE) V=0 nimbus_portal_client && \
 		MD5SUM2=$$($(MD5SUM) build/nimbus_portal_client | cut -d ' ' -f 1) && \
 		[ "$$MD5SUM1" = "$$MD5SUM2" ] && echo -e "\e[92mSuccess: identical binaries.\e[39m" || \
-			{ echo -e "\e[91mFailure: the binary changed between builds.\e[39m"; exit 1; }
+		{ echo -e "\e[91mFailure: the binary changed between builds.\e[39m"; exit 1; }
 
 # builds and runs the Portal test suite
 all_portal_tests: | build deps
-	echo -e $(BUILD_MSG) "build/$@" && \
-	$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_log_level=ERROR -o:build/$@ "portal/tests/$@.nim"
+	+$(call build_step,build/$@,\
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_log_level=ERROR -o:build/$@ "portal/tests/$@.nim")
 
 # alias for all_portal_tests
 portal-test: | all_portal_tests
@@ -330,18 +333,15 @@ portal-test: | all_portal_tests
 # builds the Portal tools, wherever they are
 $(PORTAL_TOOLS): | build deps
 	+ for D in $(PORTAL_TOOLS_DIRS); do [ -e "$${D}/$@.nim" ] && TOOL_DIR="$${D}" && break; done && \
-		echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "$${TOOL_DIR}/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+		$(call compile_nim_program,$@,"$${TOOL_DIR}/$@.nim",-d:chronicles_log_level=TRACE)
 
 # builds all the Portal tools
 portal-tools: | $(PORTAL_TOOLS)
 
 # Build test_portal_testnet
 test_portal_testnet: | build deps
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) -o:build/$@ "portal/scripts/$@.nim"
+	+$(call build_step,build/$@,\
+		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) -o:build/$@ "portal/scripts/$@.nim")
 
 # builds the uTP test app
 utp-test-app: | build deps
@@ -356,38 +356,26 @@ utp-test: | build deps
 # Legacy target, same as nimbus_portal_client, deprecated
 fluffy: | build deps
 	+ echo -e "\033[0;31mWarning:\033[0m The fluffy target and binary is deprecated, use 'make nimbus_portal_client' instead"
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "portal/client/nimbus_portal_client.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+	+$(call compile_nim_program,$@,"portal/client/nimbus_portal_client.nim",-d:chronicles_log_level=TRACE)
 
 # Legacy target, same as nimbus_portal_bridge, deprecated
 portal_bridge: | build deps
 	+ echo -e "\033[0;31mWarning:\033[0m The portal_bridge target and binary is deprecated, use 'make nimbus_portal_bridge' instead"
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "portal/bridge/nimbus_portal_bridge.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+	+$(call compile_nim_program,$@,"portal/bridge/nimbus_portal_bridge.nim",-d:chronicles_log_level=TRACE)
 
 # Nimbus Verified Proxy related targets
 
 nimbus_verified_proxy: | build deps
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "verified_proxy/nimbus_verified_proxy.nim" $(NIM_PARAMS) -d:chronicles_log_level=TRACE && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+	+$(call compile_nim_program,$@,"verified_proxy/nimbus_verified_proxy.nim",-d:chronicles_log_level=TRACE)
 
 nimbus_verified_proxy_test: | build deps
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) verified_proxy/tests/all_proxy_tests.nim
+	+$(call build_step,build/$@,\
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) verified_proxy/tests/all_proxy_tests.nim)
 		rm verified_proxy/tests/all_proxy_tests
 
 $(VERIF_PROXY_OUT_PATH)/libverifproxy.a:
-	+ echo -e $(BUILD_MSG) "build/libverifproxy" && \
-		$(ENV_SCRIPT) $(NIMC) c \
-		--out:$@ \
-		$(NIM_PARAMS) \
-		verified_proxy/library/verifproxy.nim
+	+$(call build_step,build/libverifproxy,\
+		$(ENV_SCRIPT) $(NIMC) c --out:$@ $(NIM_PARAMS) verified_proxy/library/verifproxy.nim)
 	cp verified_proxy/library/verifproxy.h $(VERIF_PROXY_OUT_PATH)/
 
 libverifproxy: | build deps
@@ -401,45 +389,37 @@ libverifproxy_test: $(VERIF_PROXY_OUT_PATH)/libverifproxy.a
 		-lverifproxy $(VERIFPROXY_LDFLAGS)
 	./build/$@
 
-GO_BINDINGS_DIR  := verified_proxy/library/bindings/go
-GO_LIB_DIR       := $(GO_BINDINGS_DIR)/verifproxy/lib
+GO_BINDINGS_DIR := verified_proxy/library/bindings/go
+GO_LIB_DIR := $(GO_BINDINGS_DIR)/verifproxy/lib
 
 nimbus_verified_proxy_go_test: $(VERIF_PROXY_OUT_PATH)/libverifproxy.a
-	echo -e $(BUILD_MSG) "go test $(GO_BINDINGS_DIR)" && \
+	+$(call build_step,go test $(GO_BINDINGS_DIR),\
 		mkdir -p "$(GO_LIB_DIR)" && \
-		cp "$(VERIF_PROXY_OUT_PATH)/libverifproxy.a" \
-		   "$(GO_LIB_DIR)/libverifproxy.a" && \
-		cp verified_proxy/library/verifproxy.h \
-		   "$(GO_LIB_DIR)/verifproxy.h" && \
+		cp "$(VERIF_PROXY_OUT_PATH)/libverifproxy.a" "$(GO_LIB_DIR)/libverifproxy.a" && \
+		cp verified_proxy/library/verifproxy.h "$(GO_LIB_DIR)/verifproxy.h" && \
 		cd "$(GO_BINDINGS_DIR)" && \
-		go test ./...
+		go test ./...)
 
 nimbus_verified_proxy_wasm: | build deps
 	@mkdir -p $(CURDIR)/build/$@
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c \
-		-d:emscripten \
-		-d:release \
-		-d:disable_libbacktrace \
+	+$(call build_step,build/$@,\
+		$(ENV_SCRIPT) $(NIMC) c -d:emscripten -d:release -d:disable_libbacktrace \
 		-o:"$(CURDIR)/build/$@/verifproxy_wasm.js" \
-		verified_proxy/library/bindings/wasm/verifproxy_wasm.nim
+		verified_proxy/library/bindings/wasm/verifproxy_wasm.nim)
 	cp verified_proxy/library/bindings/wasm/verifproxy.js $(CURDIR)/build/$@/
 
 nimbus_verified_proxy_wasm_debug: | build deps
 	@mkdir -p $(CURDIR)/build/$@
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c \
-		-d:emscripten \
-		-d:debug \
-		-d:disable_libbacktrace \
+	+$(call build_step,build/$@,\
+		$(ENV_SCRIPT) $(NIMC) c -d:emscripten -d:debug -d:disable_libbacktrace \
 		-o:"$(CURDIR)/build/$@/verifproxy_wasm.js" \
-		verified_proxy/library/bindings/wasm/verifproxy_wasm.nim
+		verified_proxy/library/bindings/wasm/verifproxy_wasm.nim)
 	cp verified_proxy/library/bindings/wasm/verifproxy.js $(CURDIR)/build/$@/
 
 nimbus_verified_proxy_wasm_test: nimbus_verified_proxy_wasm
-	+ echo -e $(BUILD_MSG) "node --test verified_proxy/library/bindings/wasm/tests" && \
+	+$(call build_step,node --test verified_proxy/library/bindings/wasm/tests,\
 		VERIFPROXY_WASM_DIR="$(CURDIR)/build/nimbus_verified_proxy_wasm" \
-		node --test verified_proxy/library/bindings/wasm/tests/verifproxy.test.js
+		node --test verified_proxy/library/bindings/wasm/tests/verifproxy.test.js)
 
 # Stateless related targets
 
@@ -462,9 +442,10 @@ stateless_guest_baremetal: | build deps
 # The guest as an ordinary host binary, with zkvm_io_stdio.c supplying read_input
 # and write_output over stdin/stdout in place of a zkVM runtime.
 stateless_guest_native: | build deps
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) $(STATELESS_GUEST_FLAGS) --compile:"execution_chain/stateless/zkvm/native/zkvm_io_stdio.c" -o:build/$@ "execution_chain/stateless/stateless_guest.nim" && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+	+$(call build_step,build/$@,\
+		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) $(STATELESS_GUEST_FLAGS) \
+		--compile:"execution_chain/stateless/zkvm/native/zkvm_io_stdio.c" -o:build/$@ \
+		"execution_chain/stateless/stateless_guest.nim")
 
 # Everything for building the guest into a zkVM ELF, one file per vendor.
 # Included here so it can use ENV_SCRIPT, NIMC and STATELESS_GUEST_FLAGS.
@@ -473,40 +454,28 @@ include execution_chain/stateless/zkvm/zkvm.mk
 # Two runs: the full suite with standard flags, then the guest specific test
 # with flags closer to the zkVM guest.
 stateless_execution_test: | build deps
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_log_level=ERROR -o:build/$@ "tests/test_stateless/test_stateless_execution.nim" && \
-		echo -e $(BUILD_END_MSG) "build/$@" && \
-	+ echo -e $(BUILD_MSG) "build/$@_guest" && \
-		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) $(STATELESS_GUEST_FLAGS) -o:build/$@_guest "tests/test_stateless/test_stateless_execution_guest.nim" && \
-		echo -e $(BUILD_END_MSG) "build/$@_guest"
+	+$(call build_step,build/$@,\
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_log_level=ERROR -o:build/$@ \
+		"tests/test_stateless/test_stateless_execution.nim")
+	+$(call build_step,build/$@_guest,\
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) $(STATELESS_GUEST_FLAGS) -o:build/$@_guest \
+		"tests/test_stateless/test_stateless_execution_guest.nim")
 
 # EEST standalone targets - build the module binary for each category
 eest_engine eest_blockchain eest_txpool: | build deps rocksdb
-	+ echo -e $(BUILD_MSG) "build/$@" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$@ "tests/eest/$@.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$@"
+	+$(call compile_nim_program,$@,"tests/eest/$@.nim",-d:chronicles_log_level=FATAL)
 
 # EEST test binary targets - build the test binary for each category (no fixtures,
 # so the fixture download can run in parallel with the build)
 eest_engine_build eest_blockchain_build eest_txpool_build eest_stateless_execution_build eest_benchmark_build eest_benchmark_engine_build eest_zkevm_benchmark_build: | build deps rocksdb
-	+ echo -e $(BUILD_MSG) "build/$(patsubst %_build,%_test,$@)" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		$(patsubst %_build,%_test,$@) "tests/eest/$(patsubst %_build,%_test,$@).nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/$(patsubst %_build,%_test,$@)"
+	+$(call compile_nim_program,$(patsubst %_build,%_test,$@),"tests/eest/$(patsubst %_build,%_test,$@).nim",-d:chronicles_log_level=FATAL)
 
 # These two aggregate suites don't follow the "eest_<category>_test.nim" naming
 eest_full_build: | build deps rocksdb
-	+ echo -e $(BUILD_MSG) "build/eest_full_test" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		eest_full_test "tests/eest/all_eest_tests.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL -d:useGcAssert -d:useSysAssert && \
-		echo -e $(BUILD_END_MSG) "build/eest_full_test"
+	+$(call compile_nim_program,eest_full_test,"tests/eest/all_eest_tests.nim",-d:chronicles_log_level=FATAL -d:useGcAssert -d:useSysAssert)
 
 eest_tool_build: | build deps rocksdb
-	+ echo -e $(BUILD_MSG) "build/eest_tool_test" && \
-		MAKE="$(MAKE)" V="$(V)" $(ENV_SCRIPT) vendor/nimbus-eth2/scripts/compile_nim_program.sh \
-		eest_tool_test "tests/eest/eest_tool_tests.nim" $(NIM_PARAMS) -d:chronicles_log_level=FATAL && \
-		echo -e $(BUILD_END_MSG) "build/eest_tool_test"
+	+$(call compile_nim_program,eest_tool_test,"tests/eest/eest_tool_tests.nim",-d:chronicles_log_level=FATAL)
 
 # EEST test suite targets - run the built test binary for each category
 eest_engine_test: eest_engine_build | build deps eest
@@ -536,46 +505,43 @@ eest_full_test: eest_full_build | build deps eest
 eest_tool_test: eest_tool_build | build deps eest
 	build/eest_tool_test
 
-# Some tools below don't use `compile_nim_program` since they don't go into the
-# `build` folder - moving them is likely a good idea but requires changing their
-# lookup logic
+# Some tools below keep their binary out of `build/` (they pass an explicit
+# output directory to `compile_nim_program`) - moving them is likely a good
+# idea but requires changing their lookup logic
 # builds transition tool
 t8n: | build deps
-	echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) $(T8N_PARAMS) "tools/t8n/$@.nim"
+	+$(call compile_nim_program,$@,"tools/t8n/$@.nim",$(T8N_PARAMS),tools/t8n)
 
 # builds and runs transition tool test suite
 t8n_test: | build deps t8n
-	echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_default_output_device=stderr "tools/t8n/$@.nim"
+	+$(call compile_nim_program,$@,"tools/t8n/$@.nim",-d:chronicles_default_output_device=stderr,tools/t8n)
+	tools/t8n/t8n_test
 
 # builds evm state test tool
 evmstate: | build deps rocksdb
-	echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) "tools/evmstate/$@.nim"
+	+$(call compile_nim_program,$@,"tools/evmstate/$@.nim",,tools/evmstate)
 
 # builds the EEST blocktest and enginetest runner
 test_runner: | build deps rocksdb
-	echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) -o:build/$@ "tools/test_runner/$@.nim"
+	+$(call compile_nim_program,$@,"tools/test_runner/$@.nim")
 
 # builds the EEST runner and runs its test suite
 test_runner_test: | build deps test_runner
-	echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -o:build/$@ "tools/test_runner/$@.nim"
+	+$(call compile_nim_program,$@,"tools/test_runner/$@.nim")
+	build/test_runner_test
 
 # builds and runs evm state tool test suite
 evmstate_test: | build deps evmstate
-	echo -e $(BUILD_MSG) "build/$@" && \
-		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) "tools/evmstate/$@.nim"
+	+$(call compile_nim_program,$@,"tools/evmstate/$@.nim",,tools/evmstate)
+	tools/evmstate/evmstate_test
 
 # builds txparse tool
 txparse: | build deps
-	$(ENV_SCRIPT) $(NIMC) c $(NIM_PARAMS) "tools/txparse/$@.nim"
+	+$(call compile_nim_program,$@,"tools/txparse/$@.nim",,tools/txparse)
 
 # usual cleaning
 clean: | clean-common
-	rm -rf build/{nimbus,nimbus_execution_client,nimbus_portal_client,fluffy,portal_bridge,libverifproxy,nimbus_verified_proxy,$(TOOLS_CSV),$(PORTAL_TOOLS_CSV),all_tests,test_kvstore_rocksdb,test_rpc,all_portal_tests,all_history_network_custom_chain_tests,test_portal_testnet,utp_test_app,utp_test,jemalloc,*.dSYM}
+	rm -rf build/{nimbus,nimbus_execution_client,nimbus_portal_client,fluffy,portal_bridge,libverifproxy,nimbus_verified_proxy,$(TOOLS_CSV),$(PORTAL_TOOLS_CSV),all_tests,test_kvstore_rocksdb,test_rpc,all_portal_tests,all_history_network_custom_chain_tests,test_portal_testnet,utp_test_app,utp_test,test_runner,test_runner_test,jemalloc,*.dSYM}
 	rm -rf tools/t8n/{t8n,t8n_test}
 	rm -rf tools/evmstate/{evmstate,evmstate_test}
 	rm -rf tests/fixtures/eest
