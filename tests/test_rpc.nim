@@ -414,6 +414,17 @@ const
     BUILDER_DEPOSIT_CONTRACT_ADDRESS,
     BUILDER_EXIT_CONTRACT_ADDRESS,
   ]
+  bogotaSystemContracts = [
+    BEACON_ROOTS_ADDRESS,
+    DEPOSIT_CONTRACT_ADDRESS,
+    CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS,
+    HISTORY_STORAGE_ADDRESS,
+    WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
+    BUILDER_DEPOSIT_CONTRACT_ADDRESS,
+    BUILDER_EXIT_CONTRACT_ADDRESS,
+    BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+    VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+  ]
 
 createRpcSigsFromNim(RpcClient, EthJson):
   proc web3_clientVersion(): string
@@ -1679,6 +1690,11 @@ proc rpcMain*() =
         frameReceipts: @[
           FrameReceipt(status: firstStatus, gasUsed: 30, stateGasUsed: 12, logs: @[firstLog]),
           FrameReceipt(status: secondStatus, gasUsed: 20, logs: @[secondLog])])
+
+    test "eth_config":
+      let res = await env.client.eth_config()
+      check res.current.chainId == com.chainId
+      check res.current.contractsInConfig(bogotaSystemContracts)
 
     test "a frame transaction receipt reports the logs of its frames":
       let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)

@@ -438,6 +438,16 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
         name: "BUILDER_EXIT_CONTRACT_ADDRESS"
       )
     ]
+    bogotaSystemContracts = [
+      SystemContractPair(
+        address: BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        name: "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
+      ),
+      SystemContractPair(
+        address: VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        name: "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
+      )
+    ]
 
   let
     pragueSystemContracts = [
@@ -490,6 +500,9 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
 
   if fork >= Amsterdam:
     configObject.systemContracts.add amsterdamSystemContracts
+
+  if fork >= Bogota:
+    configObject.systemContracts.add bogotaSystemContracts
 
   return configObject
 
