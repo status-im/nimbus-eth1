@@ -64,12 +64,12 @@ proc getPayloadBodiesByRangeV1*(
 
   var last = start + count - 1
 
-  if start > ben.chain.latestNumber:
+  if start > ben.chain.headNumber:
     # requested range beyond the latest known block.
     return
 
-  if last > ben.chain.latestNumber:
-    last = ben.chain.latestNumber
+  if last > ben.chain.headNumber:
+    last = ben.chain.headNumber
 
   let base = ben.chain.baseNumber
   var list = newSeqOfCap[Opt[ExecutionPayloadBodyV1]](last - start + 1)
@@ -105,12 +105,12 @@ proc getPayloadBodiesByRangeV2*(
 
   var last = start + count - 1
 
-  if start > ben.chain.latestNumber:
+  if start > ben.chain.headNumber:
     # requested range beyond the latest known block.
     return
 
-  if last > ben.chain.latestNumber:
-    last = ben.chain.latestNumber
+  if last > ben.chain.headNumber:
+    last = ben.chain.headNumber
 
   let base = ben.chain.baseNumber
   var list = newSeqOfCap[Opt[ExecutionPayloadBodyV2]](last - start + 1)

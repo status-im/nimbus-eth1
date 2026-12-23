@@ -1073,7 +1073,6 @@ proc latestBlock*(c: ForkedChainRef): Result[Block, string] =
 func headHeader*(c: ForkedChainRef): Header =
   c.hashToBlock.withValue(c.fcuHead.hash, loc):
     return loc[].header
-
   c.latest.header
 
 proc headBlock*(c: ForkedChainRef): Result[Block, string] =
@@ -1087,6 +1086,9 @@ proc headBlock*(c: ForkedChainRef): Result[Block, string] =
     head
   else:
     txFrame.getEthBlock(c.latest.hash)
+
+func headNumber*(c: ForkedChainRef): uint64 =
+  c.fcuHead.number
 
 proc getBadBlocks*(c: ForkedChainRef): seq[(Block, Opt[BlockAccessListRef])] =
   var blks: seq[(Block, Opt[BlockAccessListRef])]

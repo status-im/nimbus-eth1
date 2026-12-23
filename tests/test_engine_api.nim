@@ -1019,7 +1019,7 @@ proc getPayloadBodiesByRangeV1ServesFromFcuHead(env: TestEnv): Result[void, stri
 
   update.headBlockHash = branch
   attr.withdrawals = Opt.some(newSeq[WithdrawalV1]())
-  for i in 6..8:
+  for i in 6..10:
     let
       fcuRes = ? client.forkchoiceUpdated(Version.V3, update, Opt.some(attr))
       bundle = ? client.getPayload(Version.V5, fcuRes.payloadId.get)
@@ -1042,10 +1042,11 @@ proc getPayloadBodiesByRangeV1ServesFromFcuHead(env: TestEnv): Result[void, stri
     return err("unexpected base number")
 
   try:
-    # start from 4, count 5 blocks
-    let res = waitFor client.engine_getPayloadBodiesByRangeV1(4.Quantity, 5.Quantity)
-    if res.len != 5:
-      return err("unexpected result length")
+    # start from 4, count 7 blocks
+    let res = waitFor client.engine_getPayloadBodiesByRangeV1(4.Quantity, 7.Quantity)
+    if res.len != 6:
+      # should clamp to headNumber rather than latestNumber
+      return err("unexpected result length " & $res.len)
     for i, x in res:
       if x.isNone:
         return err("all blocks must exists")
@@ -1114,7 +1115,7 @@ proc getPayloadBodiesByRangeV2ServesFromFcuHead(env: TestEnv): Result[void, stri
 
   update.headBlockHash = branch
   attr.withdrawals = Opt.some(newSeq[WithdrawalV1]())
-  for i in 6..8:
+  for i in 6..10:
     let
       fcuRes = ? client.forkchoiceUpdated(Version.V4, update, Opt.some(attr))
       bundle = ? client.getPayload(Version.V6, fcuRes.payloadId.get)
@@ -1137,10 +1138,11 @@ proc getPayloadBodiesByRangeV2ServesFromFcuHead(env: TestEnv): Result[void, stri
     return err("unexpected base number")
 
   try:
-    # start from 4, count 5 blocks
-    let res = waitFor client.engine_getPayloadBodiesByRangeV2(4.Quantity, 5.Quantity)
-    if res.len != 5:
-      return err("unexpected result length")
+    # start from 4, count 7 blocks
+    let res = waitFor client.engine_getPayloadBodiesByRangeV2(4.Quantity, 7.Quantity)
+    if res.len != 6:
+      # should clamp to headNumber rather than latestNumber
+      return err("unexpected result length " & $res.len)
     for i, x in res:
       if x.isNone:
         return err("all blocks must exists")
