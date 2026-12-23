@@ -28,7 +28,7 @@ import
   ../evm/evm_errors,
   ../common/common,
   eth/common/transaction_utils,
-  web3/eth_api_types
+  web3/[eth_api_types, transactions_conv]
 
 func median(prices: var openArray[GasInt]): GasInt =
   if prices.len == 0:
@@ -88,33 +88,25 @@ proc unsignedTx*(tx: TransactionArgs,
                  chain: ForkedChainRef,
                  defaultNonce: AccountNonce,
                  chainId: ChainId): Result[Transaction, string] =
-  var res: Transaction
+  if tx.frames.isSome:
+    # Frame transactions carry their sender explicitly and are not signed
+    # with the traditional mechanism (see `signTransaction`).
+    return err("frame transactions are not supported by this method")
 
-  if tx.to.isSome:
-    res.to = Opt.some(tx.to.get)
+  var res = to(tx, Transaction)
 
-  if tx.gas.isSome:
-    res.gasLimit = tx.gas.get.GasInt
-  else:
-    res.gasLimit = 90000.GasInt
+  res.chainId = chainId
 
-  if tx.gasPrice.isSome:
-    res.gasPrice = tx.gasPrice.get
-  else:
-    res.gasPrice = (?calculateMedianGasPrice(chain)).u256
-
-  if tx.value.isSome:
-    res.value = tx.value.get
-  else:
-    res.value = 0.u256
-
-  if tx.nonce.isSome:
-    res.nonce = tx.nonce.get.AccountNonce
-  else:
+  if tx.nonce.isNone:
     res.nonce = defaultNonce
 
-  res.payload = tx.payload
-  res.chainId = chainId
+  if tx.gas.isNone:
+    res.gasLimit = 90000.GasInt
+
+  # Legacy and access-list transactions encode `gasPrice`; fall back to the
+  # median of recent block gas prices when the caller did not provide one.
+  if tx.gasPrice.isNone and res.txType < TxEip1559:
+    res.gasPrice = (?calculateMedianGasPrice(chain)).u256
 
   ok(res)
 

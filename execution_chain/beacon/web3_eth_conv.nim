@@ -13,6 +13,7 @@ import
   web3/primitives as web3types,
   web3/eth_api_types,
   web3/engine_api_types,
+  web3/transactions_conv,
   eth/common/eth_types_rlp,
   stew/byteutils,
   ../../execution_api/execution_types,
@@ -22,7 +23,8 @@ import eth/common/eth_types as common
 
 export
   primitives,
-  execution_types
+  execution_types,
+  transactions_conv
 
 type
   Web3Quantity*      = web3types.Quantity
