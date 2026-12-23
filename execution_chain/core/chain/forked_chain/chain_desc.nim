@@ -44,6 +44,11 @@ type
     kind*: ImportErrorKind
     msg*:  string
 
+  PendingForkChoice* = object
+    ## Fork choice update whose head block is not imported yet. `head` is
+    ## zero when there is none.
+    head*, safe*, finalized*: Hash32
+
   ForkedChainRef* = ref object
     com*: CommonRef
     hashToBlock* : Table[Hash32, BlockRef]
@@ -99,6 +104,10 @@ type
     pendingFCU*  : Hash32
       # When we know finalizedHash from CL but has yet to resolve
       # the hash into a `latestFinalized` hash/number pair
+
+    pendingForkChoice*: PendingForkChoice
+      # Applied when its head block is imported, e.g. once the sync it
+      # started gets there.
 
     latestFinalized*: FcuHashAndNumber
       # When our latest imported block is far away from

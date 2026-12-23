@@ -111,6 +111,10 @@ proc forkchoiceUpdated*(ben: BeaconEngineRef,
     if res.isSome:
       return simpleFCU(res.value)
 
+    # Applied once the sync imports the head block.
+    chain.setPendingForkChoice(
+      headHash, update.finalizedBlockHash, update.safeBlockHash)
+
     # If the head hash is unknown (was not given to us in a newPayload
     # request), ask the syncer to fetch the head header from a connected
     # peer over the `eth` wire protocol. Once the header arrives, the
