@@ -590,6 +590,24 @@ proc rpcMain*() =
       except RpcResponseError as exc:
         check exc.code == -32602
 
+    test "eth_getStorageValues without storage keys is invalid params":
+      try:
+        discard await client.call("eth_getStorageValues",
+          %[%*{contractAccWithStorage.to0xHex: []}, %"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check exc.code == -32602
+
+    test "eth_getStorageValues answers an empty key list next to a non-empty one":
+      let r = await client.call("eth_getStorageValues",
+        %[%*{contractAccWithStorage.to0xHex: [0.u256.to(Bytes32).to0xHex],
+             contractAccNoStorage.to0xHex: []}, %"latest"], EthJson)
+      let res = EthJson.decode(r.string, StorageValuesResponse)
+      check res.list.len == 2
+      check res.list[0].data == @[Bytes32(1234.u256.toBytesBE)]
+      check res.list[1].address == contractAccNoStorage
+      check res.list[1].data.len == 0
+
     test "eth_getTransactionCount":
       let res = await client.eth_getTransactionCount(signer, blockId(1'u64))
       check res == w3Qty(3'u64)
