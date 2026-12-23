@@ -599,9 +599,20 @@ proc rpcMain*() =
       let res = await client.eth_getBlockTransactionCountByHash(env.blockHash)
       check res == w3Qty(3'u64)
 
+    test "eth_getBlockTransactionCountByHash - Unknown block":
+      let res = await client.call("eth_getBlockTransactionCountByHash",
+        %[%"0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"],
+        EthJson)
+      check res.string == "null"
+
     test "eth_getBlockTransactionCountByNumber":
       let res = await client.eth_getBlockTransactionCountByNumber(blockId(1'u64))
       check res == w3Qty(3'u64)
+
+    test "eth_getBlockTransactionCountByNumber - Unknown block":
+      let res = await client.call("eth_getBlockTransactionCountByNumber",
+        %[%"0xabcdabcd"], EthJson)
+      check res.string == "null"
 
     test "eth_getUncleCountByBlockHash":
       let res = await client.eth_getUncleCountByBlockHash(env.blockHash)

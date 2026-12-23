@@ -494,27 +494,27 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       for k in am[].addresses:
         result.add k
 
-    proc eth_getBlockTransactionCountByHash(data: Hash32): Quantity {.raises: [ValueError].} =
+    proc eth_getBlockTransactionCountByHash(data: Hash32): Opt[Quantity] =
       ## Returns the number of transactions in a block from a block matching the given block hash.
       ##
       ## data: hash of a block
-      ## Returns integer of the number of transactions in this block.
+      ## Returns integer of the number of transactions in this block, or null when no block was found.
       let blk = api.chain.blockByHash(data).valueOr:
-        raise newException(ValueError, "Block not found")
+        return Opt.none(Quantity)
 
-      Quantity(blk.transactions.len)
+      Opt.some(Quantity(blk.transactions.len))
 
     proc eth_getBlockTransactionCountByNumber(
       blockTag: BlockTag
-    ): Quantity {.raises: [ValueError].} =
+    ): Opt[Quantity] =
       ## Returns the number of transactions in a block from a block matching the given block number.
       ##
       ## blockTag: integer of a block number, or the string "latest", "earliest" or "pending", see the default block parameter.
-      ## Returns integer of the number of transactions in this block.
+      ## Returns integer of the number of transactions in this block, or null when no block was found.
       let blk = api.blockFromTag(blockTag, noHash = true).valueOr:
-        raise newException(ValueError, "Block not found: " & error)
+        return Opt.none(Quantity)
 
-      Quantity(blk.transactions.len)
+      Opt.some(Quantity(blk.transactions.len))
 
     proc eth_getUncleCountByBlockHash(data: Hash32): Quantity {.raises: [ValueError].} =
       ## Returns the number of uncles in a block from a block matching the given block hash.
