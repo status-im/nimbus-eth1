@@ -18,6 +18,7 @@ import
   ../execution_chain/[constants, transaction, conf, version_info],
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/db/[ledger, storage_types],
+  ../execution_chain/pruner/db_utils,
   ../execution_chain/sync/wire_protocol,
   ../execution_chain/core/[tx_pool, chain, pow/difficulty],
   ../execution_chain/core/pooled_txs_rlp,
@@ -161,15 +162,30 @@ proc close(env: TestEnv) =
   waitFor env.client.close()
   waitFor env.server.closeWait()
 
-proc setupFixtureNode(): (RpcHttpServer, RpcHttpClient) =
+proc persistLoglessParent(chainDB: CoreDbTxRef) =
+  ## The header before the fixture block. Its receipts are not stored, but its
+  ## empty bloom says that they hold no logs.
+  let
+    header = Header(
+      number: getBlockHeader4514995().number - 1,
+      receiptsRoot: EMPTY_UNCLE_HASH) # any root but the empty one
+    blockHash = header.computeBlockHash
+  discard chainDB.put(genericHashKey(blockHash).toOpenArray, RlpBuf.encode(header).data())
+  chainDB.addBlockNumberToHashLookup(header.number, blockHash)
+
+proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
   ## A node whose base is the fixture block, as era import leaves it. The FC
-  ## serves blocks from disk only at or below base.
+  ## serves blocks from disk only at or below base. With `pruned`, the body and
+  ## receipts of that block are deleted as the background pruner does it.
   let
     com = setupCom(setupConfig().computeNetworkParams())
     txFrame = com.db.baseTxFrame().txFrameBegin()
+  txFrame.persistLoglessParent()
   txFrame.persistFixtureBlock()
   txFrame.checkpoint(getBlockHeader4514995().number, skipSnapshot = true)
   com.db.persist(txFrame)
+  if pruned:
+    com.db.kvt.deleteBlockBodyAndReceiptsBe(getBlockHeader4514995())
 
   let server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
     echo "Failed to create rpc server: ", error
@@ -434,6 +450,7 @@ proc rpcMain*() =
       node = env.node
       com = env.com
       (fixtureServer, fixtureClient) = setupFixtureNode()
+      (prunedServer, prunedClient) = setupFixtureNode(pruned = true)
 
     test "web3_clientVersion":
       let res = await client.web3_clientVersion()
@@ -1303,6 +1320,60 @@ proc rpcMain*() =
       check:
         len(logs) == 2
 
+    test "eth_getLogs over a missing block is pruned history":
+      # The fixture node has no blocks between genesis and the fixture block.
+      try:
+        discard await fixtureClient.eth_getLogs(FilterOptions(
+          fromBlock: Opt.some(blockId("earliest")),
+          toBlock: Opt.some(blockId("latest"))))
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == 4444
+          exc.msg == "Pruned history unavailable"
+
+    test "eth_getLogs without the receipts is pruned history":
+      let testHeader = getBlockHeader4514995()
+      for filterOptions in [
+          FilterOptions(blockHash: Opt.some(testHeader.computeBlockHash)),
+          FilterOptions(
+            fromBlock: Opt.some(blockId(testHeader.number)),
+            toBlock: Opt.some(blockId(testHeader.number)))]:
+        try:
+          discard await prunedClient.eth_getLogs(filterOptions)
+          check false
+        except RpcResponseError as exc:
+          check:
+            exc.code == 4444
+            exc.msg == "Pruned history unavailable"
+
+    test "eth_getLogs does not need the receipts of blocks without a match":
+      let testHeader = getBlockHeader4514995()
+
+      # The bloom of the pruned block rules this address out
+      let noMatch = await prunedClient.eth_getLogs(FilterOptions(
+        blockHash: Opt.some(testHeader.computeBlockHash),
+        address: AddressOrList(kind: slkSingle, single: extraAddress)))
+      check noMatch.len == 0
+
+      # The parent has receipts that are not stored, but no logs
+      let logs = await fixtureClient.eth_getLogs(FilterOptions(
+        fromBlock: Opt.some(blockId(testHeader.number - 1)),
+        toBlock: Opt.some(blockId(testHeader.number))))
+      check logs.len == 54
+
+      # Neither genesis nor block 1 has logs, and genesis has no receipts
+      let none = await client.eth_getLogs(FilterOptions(
+        fromBlock: Opt.some(blockId("earliest")),
+        toBlock: Opt.some(blockId("latest"))))
+      check none.len == 0
+
+    test "getLogsForRange stops at the head":
+      let
+        head = env.chain.latestNumber
+        logs = env.chain.getLogsForRange(head, head + 5, FilterOptions())
+      check logs == Opt.some(newSeq[FilterLog]())
+
     test "eth_getProof - Non existent account and storage slots":
       let blockData = await client.eth_getBlockByNumber("latest", true)
 
@@ -1523,6 +1594,8 @@ proc rpcMain*() =
     env.close()
     waitFor fixtureClient.close()
     waitFor fixtureServer.closeWait()
+    waitFor prunedClient.close()
+    waitFor prunedServer.closeWait()
 
   suite "Remote Procedure Calls - RPC gas cap":
     const gasCap = 100_000_000.GasInt
