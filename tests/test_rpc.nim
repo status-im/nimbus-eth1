@@ -1135,6 +1135,41 @@ proc rpcMain*() =
       check pending.yParity == Opt.some(w3Qty(uint64(pendingTx.tx.V)))
       check pending.yParity.get.uint64 <= 1
 
+    test "legacy transactions have a chainId only with EIP-155 signatures":
+      # The fixture is a mainnet block with both kinds of legacy transactions.
+      let
+        number = getBlockHeader4514995().number
+        blk = await fixtureClient.eth_getBlockByNumber(blockId(number), true)
+      check blk.transactions.len == getBlockBody4514995().transactions.len
+
+      var eip155, unprotected = 0
+      for i, item in blk.transactions:
+        let
+          index = w3Qty(uint64(i))
+          expected =
+            if item.tx.v.uint64 in [27'u64, 28]:
+              inc unprotected
+              Opt.none(UInt256)
+            else:
+              inc eip155
+              Opt.some(1.u256)
+          byHash = await fixtureClient.eth_getTransactionByHash(item.tx.hash)
+          byBlockHash = await fixtureClient.eth_getTransactionByBlockHashAndIndex(blk.hash, index)
+          byBlockNumber = await fixtureClient.eth_getTransactionByBlockNumberAndIndex(blockId(number), index)
+        check item.tx.chainId == expected
+        check byHash.chainId == expected
+        check byBlockHash.chainId == expected
+        check byBlockNumber.chainId == expected
+      check eip155 > 0
+      check unprotected > 0
+
+      # The signature decides, also when the chainId field is set without EIP-155.
+      for tx in [
+        Transaction(txType: TxLegacy, chainId: 1.u256, V: 27),
+        Transaction(txType: TxLegacy, V: 35), # EIP-155 with chain id 0
+      ]:
+        check populateTransactionObject(tx).chainId.isNone
+
     test "eth_getTransactionByBlockHashAndIndex":
       let res = await client.eth_getTransactionByBlockHashAndIndex(env.blockHash, w3Qty(0'u64))
       check res.isNil.not

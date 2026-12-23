@@ -639,7 +639,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         txHash = data
         res = api.txPool.getItem(txHash)
       if res.isOk:
-        return populateTransactionObject(res.get().tx, chainId = Opt.some(api.chain.com.chainId))
+        return populateTransactionObject(res.get().tx)
 
       let
         (blockHash, txId) = api.chain.txDetailsByTxHash(txHash).valueOr:
@@ -656,7 +656,6 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         Opt.some(blk.header.number),
         Opt.some(blk.header.timestamp),
         Opt.some(txId),
-        Opt.some(api.chain.com.chainId),
         blk.header.baseFeePerGas,
       )
 
@@ -681,7 +680,6 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         Opt.some(blk.header.number),
         Opt.some(blk.header.timestamp),
         Opt.some(index),
-        Opt.some(api.chain.com.chainId),
         blk.header.baseFeePerGas,
       )
 
@@ -705,7 +703,6 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         Opt.some(blk.header.number),
         Opt.some(blk.header.timestamp),
         Opt.some(index),
-        Opt.some(api.chain.com.chainId),
         blk.header.baseFeePerGas,
       )
 
