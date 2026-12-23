@@ -905,7 +905,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       w3Qty(maxPriorityFee.uint64)
 
     proc eth_getStorageValues(request: StorageValuesRequest, blockTag: Opt[BlockTag]): StorageValuesResponse {.raises: [RpcResponseError, ValueError].} =
-      if request.list.len == 0:
+      if request.list.allIt(it.data.len == 0):
         raise invalidParams("empty request")
       let
         txFrame = api.frameFromTag(blockTag.get(defaultTag)).valueOr:
