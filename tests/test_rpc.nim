@@ -875,6 +875,27 @@ proc rpcMain*() =
         check exc.msg == "execution reverted"
         check exc.data == JsonString("\"0xdeadbeef\"")
 
+    test "revert without data is error code 3 with empty data":
+      # PUSH1 0 PUSH1 0 REVERT
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        gas: Opt.some(w3Qty(100000'u)),
+        input: Opt.some(hexToSeqByte("60006000fd")))
+      try:
+        discard await client.eth_call(ec, "latest")
+        check false
+      except RpcResponseError as exc:
+        check exc.code == 3
+        check exc.msg == "execution reverted"
+        check exc.data == JsonString("\"0x\"")
+      try:
+        discard await client.eth_estimateGas(ec)
+        check false
+      except RpcResponseError as exc:
+        check exc.code == 3
+        check exc.msg == "execution reverted"
+        check exc.data == JsonString("\"0x\"")
+
     test "eth_call out of gas is an error":
       let ec = TransactionArgs(
         to: Opt.some(contractAddress),
@@ -915,6 +936,7 @@ proc rpcMain*() =
         discard await client.eth_estimateGas(ec)
         check false
       except RpcResponseError as exc:
+        check exc.code == -32000
         check exc.data == JsonString("")
 
     test "eth_estimateGas":

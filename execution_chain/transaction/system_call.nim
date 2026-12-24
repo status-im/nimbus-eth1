@@ -116,6 +116,7 @@ proc finishRunningComputation(c: Computation, T: type): T =
   when T is OutputResult:
     if c.isError:
       result.error = c.error.info
+      result.status = c.error.status
     result.output = move(c.output)
   elif T is void:
     discard

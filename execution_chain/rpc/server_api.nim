@@ -245,6 +245,17 @@ template sign(privateKey: PrivateKey, message: string): seq[byte] =
 func newGenericException(msg: sink string): ref RpcResponseError =
   new(RpcResponseError, SERVER_ERROR, msg)
 
+func newCallError(res: CallResult | OutputResult): ref RpcResponseError =
+  ## A revert is error code 3 with the revert data, "0x" when there is none.
+  if res.status != StatusCode.Revert:
+    return newGenericException(res.error)
+
+  (ref RpcResponseError)(
+    code: 3,
+    msg: res.error,
+    data: EthJson.encode(res.output.to0xHex()).JsonString,
+  )
+
 proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManager) =
   server.rpc(EthJson):
     proc eth_getBalance(data: Address, blockTag: Opt[BlockTag]): UInt256 {.raises: [ValueError].} =
@@ -429,13 +440,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         res = rpcCallEvm(args, header, api.com, txFrame, api.gasCap).valueOr:
           raise newGenericException("rpcCallEvm error: " & error)
       if res.isError:
-        if res.status == StatusCode.Revert and res.output.len > 0:
-          raise (ref RpcResponseError)(
-            code: 3,
-            msg: res.error,
-            data: EthJson.encode(res.output.to0xHex()).JsonString,
-          )
-        raise newGenericException(res.error)
+        raise newCallError(res)
       res.output
 
     proc eth_getTransactionReceipt(
@@ -483,15 +488,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         txFrame = api.frameFromHeader(header).valueOr:
           raise newGenericException("Historical data not available")
         gasUsed = rpcEstimateGas(args, header, api.com, txFrame, api.gasCap).valueOr:
-          if error.output.len == 0:
-            raise newGenericException(error.error)
-          else:
-            let data = EthJson.encode(error.output.to0xHex()).JsonString
-            raise (ref RpcResponseError)(
-              code: 3,
-              msg: error.error,
-              data: data,
-            )
+          raise newCallError(error)
       Quantity(gasUsed)
 
     proc eth_gasPrice(): Quantity {.raises: [ValueError].} =
