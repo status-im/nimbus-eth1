@@ -363,12 +363,8 @@ proc createAccessList*(header: Header,
                        txFrame: CoreDbTxRef,
                        args: TransactionArgs,
                        gasCap: GasInt): Result[AccessListResult, string] =
-
-  template handleError(msg: string) =
-    return ok(AccessListResult(
-      error: Opt.some(msg),
-    ))
-
+  ## The access list of the call. A call that fails still has one, next to the
+  ## `error` it failed with.
   var args = args
 
   let
@@ -413,12 +409,10 @@ proc createAccessList*(header: Header,
     let res = callRes.valueOr:
       return err(error)
 
-    if res.isError:
-      handleError("failed to apply transaction: " & res.error)
-
     if tracer.equal(prevTracer):
       return ok(AccessListResult(
         accessList: move accessList,
+        error: if res.isError: Opt.some(res.error) else: Opt.none(string),
         gasUsed: Quantity res.gasUsed,
       ))
 
