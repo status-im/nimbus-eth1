@@ -171,7 +171,7 @@ proc rpcEstimateGas*(
     let res = runComputation(params, CallResult)
     vmState.ledger.rollback(savePoint)
     if res.error.len > 0:
-      err(OutputResult(error: res.error, output: res.output))
+      err(OutputResult(error: res.error, status: res.status, output: res.output))
     else:
       ok(res)
 
