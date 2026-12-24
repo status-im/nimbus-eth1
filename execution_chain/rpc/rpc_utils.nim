@@ -575,3 +575,30 @@ proc blockFromTag*(chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = fal
     if noHash:
       return err("query by hash not supported for this function")
     chain.blockByHash(blockTag.hash)
+
+proc blockOrPruned*(
+    chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = false
+): Result[Block, string] {.raises: [RpcResponseError].} =
+  ## The block, an error when it is unknown, or the pruned history error when
+  ## its header is known but its transactions are not stored.
+  let blk = chain.blockFromTag(blockTag, noHash).valueOr:
+    if noHash and blockTag.kind == bidHash:
+      return err(error)
+    discard ?chain.headerFromTag(blockTag)
+    raise prunedHistory()
+
+  ok(blk)
+
+proc completeBlockOrPruned*(
+    chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = false
+): Result[Block, string] {.raises: [RpcResponseError].} =
+  ## Like `blockOrPruned`, for callers that also return the uncles or the
+  ## withdrawals. These read back as empty lists when they are not stored.
+  let blk = ?chain.blockOrPruned(blockTag, noHash)
+
+  if (blk.uncles.len == 0 and blk.header.ommersHash != EMPTY_UNCLE_HASH) or
+      (blk.withdrawals.get(@[]).len == 0 and
+      blk.header.withdrawalsRoot.get(EMPTY_ROOT_HASH) != EMPTY_ROOT_HASH):
+    raise prunedHistory()
+
+  ok(blk)

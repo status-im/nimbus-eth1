@@ -1285,6 +1285,55 @@ proc rpcMain*() =
       # Only the withdrawals of the block without transactions are missing
       checkError fixtureClient.debug_getRawBlock(blockId(header.number - 2)), 4444
 
+    test "blocks and transactions that are not stored are pruned history":
+      let
+        header = getBlockHeader4514995()
+        number = blockId(header.number)
+        hash = header.computeBlockHash
+        txHash = getBlockBody4514995().transactions[0].computeTxHash
+      checkError prunedClient.eth_getBlockByHash(hash, false), 4444
+      checkError prunedClient.eth_getBlockByNumber(number, true), 4444
+      checkError prunedClient.eth_getBlockByNumber("latest", false), 4444
+      checkError prunedClient.eth_getBlockTransactionCountByHash(hash), 4444
+      checkError prunedClient.eth_getBlockTransactionCountByNumber(number), 4444
+      checkError prunedClient.eth_getTransactionByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
+      checkError prunedClient.eth_getTransactionByBlockNumberAndIndex(number, w3Qty(0'u64)), 4444
+      checkError prunedClient.debug_getRawTransaction(txHash), 4444
+
+      let raw = await fixtureClient.debug_getRawTransaction(txHash)
+      check seq[byte](raw).len > 0
+
+    test "a block without transactions whose withdrawals are not stored":
+      # Its transactions are known to be none, but the block is not complete
+      let number = blockId(getBlockHeader4514995().number - 2)
+      checkError fixtureClient.eth_getBlockByNumber(number, false), 4444
+      check:
+        (await fixtureClient.eth_getBlockTransactionCountByNumber(number)) == w3Qty(0'u64)
+        (await fixtureClient.eth_getTransactionByBlockNumberAndIndex(number, w3Qty(0'u64))).isNil
+
+    test "unknown blocks and transactions are not pruned history":
+      # Below the base and above the head
+      for number in [1'u64, getBlockHeader4514995().number + 1]:
+        let id = blockId(number)
+        check:
+          (await prunedClient.eth_getBlockByNumber(id, false)).isNil
+          (await prunedClient.call("eth_getBlockTransactionCountByNumber",
+            %[%("0x" & number.u256.toHex)], EthJson)).string == "null"
+          (await prunedClient.eth_getTransactionByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
+
+      let unknown = env.txHash
+      check:
+        (await prunedClient.eth_getBlockByHash(unknown, false)).isNil
+        (await prunedClient.call("eth_getBlockTransactionCountByHash",
+          %[%unknown.to0xHex], EthJson)).string == "null"
+        (await prunedClient.eth_getTransactionByBlockHashAndIndex(unknown, w3Qty(0'u64))).isNil
+      checkError prunedClient.debug_getRawTransaction(unknown), -32000
+
+      # The methods by number do not take a hash, even of a pruned block
+      let byHash = BlockTag(
+        kind: bidHash, hash: getBlockHeader4514995().computeBlockHash)
+      check (await prunedClient.eth_getBlockByNumber(byHash, false)).isNil
+
     test "blocks without transactions have no receipts to prune":
       for (c, number) in [
           (client, 0'u64), (prunedClient, getBlockHeader4514995().number - 2)]:
