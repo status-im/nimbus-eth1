@@ -19,7 +19,7 @@ import
   ../utils/utils,
   ../transaction,
   ../transaction/call_evm_rpc,
-  ../core/[eip4844, eip7691, eip8141, pooled_txs],
+  ../core/[eip4844, eip7691, eip7702, eip8141, pooled_txs],
   ../core/chain/forked_chain,
   ../evm/types,
   ../evm/state,
@@ -358,6 +358,14 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
 
   return res
 
+func validAuthorities(args: TransactionArgs, chainId: ChainId): seq[Address] =
+  ## The EIP-7702 authorities that are warm when the call starts, so an access
+  ## list entry for them only costs gas.
+  for auth in args.authorizationList.get(@[]):
+    let authority = auth.validAuthority(chainId).valueOr:
+      continue
+    result.add authority
+
 proc createAccessList*(header: Header,
                        com: CommonRef,
                        txFrame: CoreDbTxRef,
@@ -368,8 +376,7 @@ proc createAccessList*(header: Header,
   var args = args
 
   let
-    parent  = ? txFrame.getBlockHeader(header.parentHash)
-    vmState = BaseVMState.new(parent, header, com, txFrame)
+    vmState = callVMState(args, header, com, txFrame)
     fork    = com.toEVMFork(forkDeterminationInfo(header.number, header.timestamp))
     sender  = args.sender
     # TODO: nonce should be retrieved from txPool
@@ -377,6 +384,7 @@ proc createAccessList*(header: Header,
     to      = if args.to.isSome: args.to.get
               else: generateAddress(sender, nonce)
     precompiles = activePrecompilesList(fork)
+    authorities = validAuthorities(args, com.chainId)
 
   defer:
     vmState.dispose()
@@ -386,7 +394,8 @@ proc createAccessList*(header: Header,
       args.accessList.get(@[]),
       sender,
       to,
-      precompiles)
+      precompiles,
+      authorities)
 
   while true:
     # Retrieve the current access list to expand
@@ -399,8 +408,8 @@ proc createAccessList*(header: Header,
     # Apply the transaction with the access list tracer
     let
       txFrame = txFrame.txFrameBegin()
-      tracer  = AccessListTracer.new(accessList, sender, to, precompiles)
-      vmState = BaseVMState.new(parent, header, com, txFrame, tracer)
+      tracer  = AccessListTracer.new(accessList, sender, to, precompiles, authorities)
+      vmState = callVMState(args, header, com, txFrame, tracer)
       callRes = rpcCallEvm(args, header, vmState, gasCap)
 
     vmState.dispose()
