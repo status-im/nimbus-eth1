@@ -223,7 +223,7 @@ proc getLogsForRange*(
 ): Opt[seq[FilterLog]] =
   ## The matching logs up to the head, none when any block of the range is
   ## missing data: a partial list would look complete to the caller.
-  let last = min(finish, chain.headHeader.number)
+  let last = min(finish, chain.headNumber)
   var
     logs = newSeq[FilterLog]()
     blockNum = start
@@ -353,6 +353,32 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       return populateBlockObject(
         blockHash, blk, api.getTotalDifficulty(blockHash, blk.header), fullTransactions
       )
+
+    proc eth_getHeaderByHash(data: Hash32): BlockHeader =
+      ## Returns information about a block header by hash.
+      ##
+      ## data: Hash of a block.
+      ## Returns the execution header of the given block. Header fields introduced
+      ## by a fork MUST be omitted for headers that predate that fork. The result
+      ## is `null` if the block is unknown.
+      let blockHash = data
+
+      let header = api.chain.headerByHash(blockHash).valueOr:
+        return nil
+
+      return populateBlockHeader(header, blockHash)
+
+    proc eth_getHeaderByNumber(blockTag: BlockTag): BlockHeader =
+      ## Returns information about a block header by number.
+      ##
+      ## data: Hash of a block.
+      ## Returns the execution header of the given block. Header fields introduced
+      ## by a fork MUST be omitted for headers that predate that fork. The result
+      ## is `null` if the block is unknown.
+      let header = api.chain.headerFromTag(blockTag).valueOr:
+        return nil
+
+      return populateBlockHeader(header, header.computeBlockHash())
 
     proc eth_syncing(): SyncingStatus =
       ## Returns SyncObject or false when not syncing.

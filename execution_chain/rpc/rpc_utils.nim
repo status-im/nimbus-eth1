@@ -241,6 +241,34 @@ proc populateBlockObject*(blockHash: Hash32,
   result.blockAccessListHash = header.blockAccessListHash
   result.slotNumber = header.slotNumber
 
+func populateBlockHeader*(header: Header, blockHash: Hash32): BlockHeader =
+  BlockHeader(
+    number: w3Qty(header.number),
+    hash: blockHash,
+    parentHash: header.parentHash,
+    sha3Uncles: header.ommersHash,
+    logsBloom: header.logsBloom,
+    transactionsRoot: header.transactionsRoot,
+    stateRoot: header.stateRoot,
+    receiptsRoot: header.receiptsRoot,
+    miner: header.coinbase,
+    difficulty: header.difficulty,
+    extraData: HistoricExtraData(@(header.extraData.data)),
+    gasLimit: w3Qty(header.gasLimit),
+    gasUsed: w3Qty(header.gasUsed),
+    timestamp: w3Qty(header.timestamp),
+    nonce: header.nonce,
+    mixHash: Hash32(header.mixHash.data),
+    baseFeePerGas: header.baseFeePerGas,
+    withdrawalsRoot: header.withdrawalsRoot,
+    blobGasUsed: w3Qty(header.blobGasUsed),
+    excessBlobGas: w3Qty(header.excessBlobGas),
+    parentBeaconBlockRoot: header.parentBeaconBlockRoot,
+    requestsHash: header.requestsHash,
+    blockAccessListHash: header.blockAccessListHash,
+    slotNumber: header.slotNumber,
+  )
+
 func txStatus(rec: StoredReceipt): bool =
   ## EIP-8141: a frame transaction's receipt has no status of its own, its
   ## status is 1 only if every frame has status 1.
