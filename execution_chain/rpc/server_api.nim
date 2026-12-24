@@ -438,7 +438,9 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         raise newGenericException(res.error)
       res.output
 
-    proc eth_getTransactionReceipt(data: Hash32): ReceiptObject =
+    proc eth_getTransactionReceipt(
+      data: Hash32
+    ): ReceiptObject {.raises: [RpcResponseError, ValueError].} =
       ## Returns the receipt of a transaction by transaction hash.
       ##
       ## data: Hash of a transaction.
@@ -449,13 +451,13 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           return nil
         header = api.chain.headerByHash(blockHash).valueOr:
           return nil
-        tx = api.chain.txByBlockHashAndIndex(blockHash, txid).valueOr:
-          return nil
-        receipts = api.chain.receiptsByBlockHash(blockHash).valueOr:
-          return nil
+        receipts = api.chain.receiptsOrPruned(header)
 
       if txid >= receipts.len.uint64:
         return nil
+
+      let tx = api.chain.txByBlockHashAndIndex(blockHash, txid).valueOr:
+        raise prunedHistory()
 
       var firstLogIndex = 0'u64
       for i in 0'u64 ..< txid:
@@ -750,18 +752,18 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getBlockReceipts(
       quantityTag: BlockTag
-    ): Opt[seq[ReceiptObject]] {.raises: [ValueError].} =
+    ): Opt[seq[ReceiptObject]] {.raises: [RpcResponseError, ValueError].} =
       ## Returns the receipts of a block.
       if quantityTag.kind == bidHash and quantityTag.requireCanonical:
         raise newException(ValueError,
           "requireCanonical is a pre-merge concept and is not supported")
 
       let
+        header = api.headerFromTag(quantityTag).valueOr:
+          return Opt.none(seq[ReceiptObject])
         blk = api.blockFromTag(quantityTag).valueOr:
-          return Opt.none(seq[ReceiptObject])
-        blkHash = blk.header.computeBlockHash
-        receipts = api.chain.receiptsByBlockHash(blkHash).valueOr:
-          return Opt.none(seq[ReceiptObject])
+          raise prunedHistory()
+        receipts = api.chain.receiptsOrPruned(header)
 
       if blk.transactions.len == 0:
         return Opt.some(newSeq[ReceiptObject]())

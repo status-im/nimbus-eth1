@@ -56,6 +56,20 @@ func prunedHistory*(): ref RpcResponseError =
     msg: "Pruned history unavailable",
   )
 
+proc receiptsOrPruned*(
+    chain: ForkedChainRef, header: Header
+): seq[StoredReceipt] {.raises: [RpcResponseError, ValueError].} =
+  ## The receipts of the block, or the pruned history error when they are not
+  ## stored. `header` must come from `chain`.
+  let receipts = chain.receiptsByBlockHash(header.computeBlockHash).valueOr:
+    raise newException(ValueError, error)
+
+  # Receipts that are not stored read back as an empty list.
+  if receipts.len == 0 and header.receiptsRoot != EMPTY_ROOT_HASH:
+    raise prunedHistory()
+
+  receipts
+
 func resourceNotFound*(): ref RpcResponseError =
   (ref RpcResponseError)(
     code: -32001,

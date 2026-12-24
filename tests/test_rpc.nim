@@ -162,16 +162,31 @@ proc close(env: TestEnv) =
   waitFor env.client.close()
   waitFor env.server.closeWait()
 
-proc persistLoglessParent(chainDB: CoreDbTxRef) =
-  ## The header before the fixture block. Its receipts are not stored, but its
-  ## empty bloom says that they hold no logs.
-  let
-    header = Header(
-      number: getBlockHeader4514995().number - 1,
-      receiptsRoot: EMPTY_UNCLE_HASH) # any root but the empty one
-    blockHash = header.computeBlockHash
+proc persistHeader(chainDB: CoreDbTxRef, header: Header) =
+  let blockHash = header.computeBlockHash
   discard chainDB.put(genericHashKey(blockHash).toOpenArray, RlpBuf.encode(header).data())
   chainDB.addBlockNumberToHashLookup(header.number, blockHash)
+
+proc persistLoglessParent(chainDB: CoreDbTxRef) =
+  ## The header before the fixture block. Its receipts are not stored, but its
+  ## empty bloom says that they hold no logs. It has the same transactions as
+  ## the fixture block, so its body is stored as long as that one is.
+  chainDB.persistHeader(Header(
+    number: getBlockHeader4514995().number - 1,
+    ommersHash: EMPTY_UNCLE_HASH,
+    transactionsRoot: getBlockHeader4514995().txRoot,
+    receiptsRoot: EMPTY_UNCLE_HASH)) # any root but the empty one
+
+proc persistBlockWithoutTxs(chainDB: CoreDbTxRef) =
+  ## The header two before the fixture block. It has no transactions, and its
+  ## withdrawals are not stored.
+  chainDB.persistHeader(Header(
+    number: getBlockHeader4514995().number - 2,
+    ommersHash: EMPTY_UNCLE_HASH,
+    transactionsRoot: EMPTY_ROOT_HASH,
+    receiptsRoot: EMPTY_ROOT_HASH,
+    baseFeePerGas: Opt.some(0.u256),
+    withdrawalsRoot: Opt.some(EMPTY_UNCLE_HASH))) # any root but the empty one
 
 proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
   ## A node whose base is the fixture block, as era import leaves it. The FC
@@ -180,6 +195,7 @@ proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
   let
     com = setupCom(setupConfig().computeNetworkParams())
     txFrame = com.db.baseTxFrame().txFrameBegin()
+  txFrame.persistBlockWithoutTxs()
   txFrame.persistLoglessParent()
   txFrame.persistFixtureBlock()
   txFrame.checkpoint(getBlockHeader4514995().number, skipSnapshot = true)
@@ -190,8 +206,9 @@ proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
   let server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
     echo "Failed to create rpc server: ", error
     quit(QuitFailure)
-  setupServerAPI(newServerAPI(TxPoolRef.new(ForkedChainRef.init(com))),
-    server, new AccountsManager)
+  let txPool = TxPoolRef.new(ForkedChainRef.init(com))
+  setupServerAPI(newServerAPI(txPool), server, new AccountsManager)
+  setupDebugRpc(com, txPool, server)
   server.start()
   (server, setupClient(server.localAddress[0].port))
 
@@ -1209,6 +1226,68 @@ proc rpcMain*() =
 
       for receipt in rawReceipts:
         check seq[byte](receipt).len > 0
+
+    test "debug_getRawBlock":
+      let
+        raw = await client.debug_getRawBlock(blockId(1'u64))
+        blk = rlp.decode(seq[byte](raw), EthBlock)
+      check:
+        blk.header.computeBlockHash == env.blockHash
+        blk.transactions.len == 3
+
+    template checkError(call: untyped, expected: int) =
+      try:
+        discard await call
+        check false
+      except RpcResponseError as exc:
+        check exc.code == expected
+
+    test "receipts and raw blocks that are not stored are pruned history":
+      let header = getBlockHeader4514995()
+      for id in [
+          blockId(header.number),
+          BlockTag(kind: bidHash, hash: header.computeBlockHash)]:
+        checkError prunedClient.eth_getBlockReceipts(id), 4444
+        checkError prunedClient.debug_getRawReceipts(id), 4444
+        checkError prunedClient.debug_getRawBlock(id), 4444
+
+      let txHash = getBlockBody4514995().transactions[0].computeTxHash
+      checkError prunedClient.eth_getTransactionReceipt(txHash), 4444
+
+      # The body of the parent is stored, but its receipts are not
+      let parent = blockId(header.number - 1)
+      checkError fixtureClient.eth_getBlockReceipts(parent), 4444
+      checkError fixtureClient.debug_getRawReceipts(parent), 4444
+      let raw = await fixtureClient.debug_getRawBlock(parent)
+      check rlp.decode(seq[byte](raw), EthBlock).transactions.len ==
+        getBlockBody4514995().transactions.len
+
+      # Only the withdrawals of the block without transactions are missing
+      checkError fixtureClient.debug_getRawBlock(blockId(header.number - 2)), 4444
+
+    test "blocks without transactions have no receipts to prune":
+      for (c, number) in [
+          (client, 0'u64), (prunedClient, getBlockHeader4514995().number - 2)]:
+        let receipts = await c.eth_getBlockReceipts(blockId(number))
+        check:
+          receipts.isSome
+          receipts.get(@[]).len == 0
+          (await c.debug_getRawReceipts(blockId(number))).len == 0
+
+      let genesis = await client.debug_getRawBlock(blockId(0'u64))
+      check rlp.decode(seq[byte](genesis), EthBlock).header.number == 0
+
+    test "receipts and raw blocks of unknown blocks are not pruned history":
+      # Below the base, above the head, and an unknown hash
+      for id in [
+          blockId(1'u64),
+          blockId(getBlockHeader4514995().number + 1),
+          BlockTag(kind: bidHash, hash: env.txHash)]:
+        check (await prunedClient.eth_getBlockReceipts(id)).isNone
+        checkError prunedClient.debug_getRawReceipts(id), -32602
+        checkError prunedClient.debug_getRawBlock(id), -32602
+
+      check (await prunedClient.eth_getTransactionReceipt(env.txHash)).isNil
 
     test "debug_getRawBlockAccessList - Block before Amsterdam":
       try:
