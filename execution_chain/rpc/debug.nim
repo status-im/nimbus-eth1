@@ -65,10 +65,10 @@ EthJson.automaticSerialization(int, true)
 #     if opts.disableState.isTrue  : result.incl TracerFlags.DisableState
 #     if opts.disableStateDiff.isTrue: result.incl TracerFlags.DisableStateDiff
 
-proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
-  let
-    # chainDB = com.db
+proc setupDebugRpc*(txPool: TxPoolRef, server: RpcServer) =
+  let    
     chain = txPool.chain
+    com = chain.com
 
   server.rpc(EthJson):
     # proc debug_traceTransaction(data: Hash32, options: Opt[TraceOptions]): JsonNode =

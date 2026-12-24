@@ -52,7 +52,7 @@ func installRPC(server: RpcServer,
     setupAdminRpc(nimbus, config, server)
 
   if RpcFlag.Debug in flags:
-    setupDebugRpc(com, nimbus.txPool, server)
+    setupDebugRpc(nimbus.txPool, server)
 
   if RpcFlag.Testing in flags:
     setupTestingRpc(nimbus.beaconEngine, server)

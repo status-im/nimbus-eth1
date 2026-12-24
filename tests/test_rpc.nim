@@ -223,7 +223,7 @@ proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
     quit(QuitFailure)
   let txPool = TxPoolRef.new(ForkedChainRef.init(com))
   setupServerAPI(newServerAPI(txPool), server, new AccountsManager)
-  setupDebugRpc(com, txPool, server)
+  setupDebugRpc(txPool, server)
   server.start()
   (server, setupClient(server.localAddress[0].port))
 
@@ -381,7 +381,7 @@ proc setupEnv(
   setupServerAPI(serverApi, server, am)
   setupCommonRpc(node, conf, com, server)
   setupAdminRpc(nimbus, conf, server)
-  setupDebugRpc(com, txPool, server)
+  setupDebugRpc(txPool, server)
   server.start()
 
   TestEnv(

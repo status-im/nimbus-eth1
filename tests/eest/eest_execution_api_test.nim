@@ -30,10 +30,6 @@ const skipFiles = [
   "debug_traceCall",
   "debug_traceBlockByNumber",
   "debug_traceBlockByHash",
-  "debug_getRawTransaction",
-  "debug_getRawReceipts",
-  "debug_getRawHeader",
-  "debug_getRawBlock",
 
   # not activated
   "net_version",

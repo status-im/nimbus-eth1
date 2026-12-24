@@ -52,6 +52,7 @@ proc prepareRpcEnv*(chain: ForkedChainRef, testingRpc = false): RpcTestEnv =
 
     if testingRpc:
       setupTestingRpc(beaconEngine, server)
+      setupDebugRpc(txPool, server)
 
     server.start()
 
