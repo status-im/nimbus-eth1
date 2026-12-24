@@ -89,7 +89,7 @@ func updateAccumulator*(a: var HistoricalHashesAccumulator, header: Header) =
     a.currentEpoch = EpochRecord.init(@[])
 
   let headerRecord = HeaderRecord(
-    blockHash: header.computeRlpHash(),
+    blockHash: header.computeBlockHash(),
     totalDifficulty: lastTotalDifficulty + header.difficulty,
   )
 

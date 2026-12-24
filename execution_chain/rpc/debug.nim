@@ -180,7 +180,7 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
             blkHash, blk, chain.getTotalDifficulty(blkHash, blk.header), fullTx = true),
           generatedBlockAccessList: bal.map(proc (bal: auto): auto = bal[]),
           hash: blkHash,
-          rlp: rlp.encode(blk))
+          rlp: RlpBuf.encode(blk))
 
       badBlocks
 
@@ -190,14 +190,14 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
       let blockFromTag = chain.blockFromTag(blockTag).valueOr:
         raise invalidParams(error)
 
-      rlp.encode(blockFromTag)
+      RlpBuf.encode(blockFromTag)
 
     # https://ethereum.github.io/execution-apis/api/methods/debug_getRawHeader
     proc debug_getRawHeader(blockTag: BlockTag): seq[byte] {.raises: [RpcResponseError, RlpError].} =
       ## Returns an RLP-encoded header.
       let header = chain.headerFromTag(blockTag).valueOr:
         raise invalidParams(error)
-      rlp.encode(header)
+      RlpBuf.encode(header, seq[byte])
 
     # https://ethereum.github.io/execution-apis/api/methods/debug_getRawReceipts
     proc debug_getRawReceipts(blockTag: BlockTag): seq[seq[byte]] {.raises: [RpcResponseError, RlpError].} =
@@ -207,7 +207,7 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
       let txFrame = chain.txFrame(header)
       var res: seq[seq[byte]]
       for receipt in txFrame.getReceipts(header.receiptsRoot):
-        res.add rlp.encode(receipt.to(Receipt))
+        res.add RlpBuf.encode(receipt.to(Receipt))
 
       res
 
@@ -229,7 +229,7 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
 
       let res = txPool.getItem(txHash)
       if res.isOk:
-        return rlp.encode(res.get().tx)
+        return RlpBuf.encode(res.get().tx)
 
       let
         (blockHash, txId) = chain.txDetailsByTxHash(txHash).valueOr:
@@ -240,23 +240,23 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
       if blk.transactions.len <= int(txId):
         raise newException(ValueError, "Transaction not found")
 
-      rlp.encode(blk.transactions[txId])
+      RlpBuf.encode(blk.transactions[txId])
 
-    proc debug_getRawBlockAccessList(quantityTag: BlockTag): seq[byte] {.raises: [ValueError].} =
+    proc debug_getRawBlockAccessList(quantityTag: BlockTag): seq[byte] {.raises: [RpcResponseError].} =
       ## Returns an RLP-encoded block access list by block number, tag or block hash.
       let header = chain.headerFromTag(quantityTag).valueOr:
-        raise newException(ValueError, error)
+        raise resourceNotFound()
 
       if not com.isAmsterdamOrLater(header.timestamp):
-        raise newException(ValueError, "Resource not found")
+        raise resourceNotFound()
 
-      let bal = chain.getBlockAccessList(header.computeRlpHash()).valueOr:
+      let bal = chain.getBlockAccessList(header.computeBlockHash()).valueOr:
         if header.number <= chain.resolvedFinNumber:
-          raise newException(ValueError, "Pruned history unavailable")
+          raise prunedHistory()
         else:
-          raise newException(ValueError, "Resource not found")
+          raise resourceNotFound()
 
-      rlp.encode(bal)
+      RlpBuf.encode(bal)
 
     # Execution Witness endpoints - not specified in the Execution API
 

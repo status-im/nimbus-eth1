@@ -45,15 +45,18 @@ func decodeJson*(T: type BlockObject, jsonStr: string): Result[T, string] =
     err("Error decoding json string: " & e.msg)
 
 func toBlock*(blockObject: BlockObject): Result[Block, string] =
-  ok(
-    Block.init(
-      ?blockObject.toBlockHeader(),
-      BlockBody(
-        transactions: blockObject.transactions.toTransactions(),
-        withdrawals: blockObject.withdrawals,
-      ),
+  try:
+    ok(
+      Block.init(
+        ?blockObject.toBlockHeader(),
+        BlockBody(
+          transactions: blockObject.transactions.toTransactions(),
+          withdrawals: blockObject.withdrawals,
+        ),
+      )
     )
-  )
+  except ValueError as exc:
+    err(exc.msg)
 
 func decodeRlp*(
     T: type ExecutionWitnessWithKeys, rlpBytes: openArray[byte]

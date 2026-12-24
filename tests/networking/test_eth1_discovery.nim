@@ -63,11 +63,11 @@ suite "Eth1 discovery ENR":
   test "`eth` entry ignores additional list elements":
     let forkId = ForkId(hash: [0x01'u8, 0x02, 0x03, 0x04].to(Bytes4), next: 42'u64)
 
-    check decodeEthEntry(rlp.encode((forkId, 7'u64, @[byte 1, 2]))) == Opt.some(forkId)
+    check decodeEthEntry(RlpBuf.encode((forkId, 7'u64, @[byte 1, 2]))) == Opt.some(forkId)
 
   test "`eth` entry with an empty list is rejected":
     check decodeEthEntry(@[byte 0xc0]).isNone()
 
   test "`eth` entry with an invalid fork id is rejected":
     let invalidForkId = (@[byte 0x01, 0x02, 0x03], 42'u64)
-    check decodeEthEntry(rlp.encode((invalidForkId,))).isNone()
+    check decodeEthEntry(RlpBuf.encode((invalidForkId,))).isNone()

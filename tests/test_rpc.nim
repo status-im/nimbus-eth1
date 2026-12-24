@@ -136,7 +136,7 @@ const
 proc persistFixtureBlock(chainDB: CoreDbTxRef) =
   let header = getBlockHeader4514995()
   # Manually inserting header to avoid any parent checks
-  discard chainDB.put(genericHashKey(header.computeBlockHash).toOpenArray, rlp.encode(header))
+  discard chainDB.put(genericHashKey(header.computeBlockHash).toOpenArray, RlpBuf.encode(header).data())
   chainDB.addBlockNumberToHashLookup(header.number, header.computeBlockHash)
   chainDB.persistTransactions(header.number, header.txRoot, getBlockBody4514995().transactions)
   chainDB.persistReceipts(header.receiptsRoot, getReceipts4514995())
@@ -599,9 +599,20 @@ proc rpcMain*() =
       let res = await client.eth_getBlockTransactionCountByHash(env.blockHash)
       check res == w3Qty(3'u64)
 
+    test "eth_getBlockTransactionCountByHash - Unknown block":
+      let res = await client.call("eth_getBlockTransactionCountByHash",
+        %[%"0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"],
+        EthJson)
+      check res.string == "null"
+
     test "eth_getBlockTransactionCountByNumber":
       let res = await client.eth_getBlockTransactionCountByNumber(blockId(1'u64))
       check res == w3Qty(3'u64)
+
+    test "eth_getBlockTransactionCountByNumber - Unknown block":
+      let res = await client.call("eth_getBlockTransactionCountByNumber",
+        %[%"0xabcdabcd"], EthJson)
+      check res.string == "null"
 
     test "eth_getUncleCountByBlockHash":
       let res = await client.eth_getUncleCountByBlockHash(env.blockHash)
@@ -691,7 +702,7 @@ proc rpcMain*() =
 
       let
         blobTx = env.makeBlobTx(3) # the head nonce: blob txs may not leave a gap
-        blobTxBytes = rlp.encode(blobTx)
+        blobTxBytes = RlpBuf.encode(blobTx)
         blobTxHash = await client.eth_sendRawTransaction(blobTxBytes)
         expected = computeTxHash(blobTx.tx) # use inner tx hash
       check expected == blobTxHash # should return inner tx hash
@@ -1057,7 +1068,7 @@ proc rpcMain*() =
       check res.isNil.not
       check res.hash == env.blockHash
       let blk = env.chain.blockByHash(env.blockHash).expect("block exists")
-      check res.size == w3Qty(uint64(rlp.encode(blk).len))
+      check res.size == w3Qty(uint64(RlpBuf.encode(blk).len))
 
       expect RpcResponseError:
         discard await client.eth_getBlockByNumber($1, true)
@@ -1129,21 +1140,15 @@ proc rpcMain*() =
       for receipt in rawReceipts:
         check seq[byte](receipt).len > 0
 
-    test "debug_getRawBlockAccessList":
+    test "debug_getRawBlockAccessList - Block before Amsterdam":
       try:
         discard await client.call("debug_getRawBlockAccessList",
           %[%"latest"], EthJson)
         check false
       except RpcResponseError as exc:
         check:
-          exc.code == -32000
-          exc.msg == "`debug_getRawBlockAccessList` raised an exception"
-          exc.data == JsonString("\"Resource not found\"")
-
-      # Unknown block tag must raise an error.
-      expect RpcResponseError:
-        discard await client.call("debug_getRawBlockAccessList",
-          %[%"0xabcdabcd"], EthJson)
+          exc.code == -32001
+          exc.msg == "Resource not found"
 
     test "eth_getBlockAccessList - Block before Amsterdam":
       try:
@@ -1629,7 +1634,20 @@ proc rpcMain*() =
       check raw.len > 0
 
       let bal = ethBlockAccessList(raw)
-      check rlp.encode(bal[]) == raw
+      check RlpBuf.encode(bal[]) == raw
+
+    test "debug_getRawBlockAccessList - Unknown block":
+      for unknown in [
+          "0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+          "0xabcdabcd"]:
+        try:
+          discard await client.call("debug_getRawBlockAccessList",
+            %[%unknown], EthJson)
+          check false
+        except RpcResponseError as exc:
+          check:
+            exc.code == -32001
+            exc.msg == "Resource not found"
 
     test "eth_getBlockAccessList":
       let r = await client.call("eth_getBlockAccessList", %[%"latest"], EthJson)
@@ -1656,6 +1674,32 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(amsterdamSystemContracts)
+
+    # Deletes the access list of the head block, so keep this test last.
+    test "debug_getRawBlockAccessList - Missing access list":
+      env.chain.txFrame(env.blockHash).del(
+        blockHashToBlockAccessListKey(env.blockHash).toOpenArray).expect("ok")
+
+      try:
+        discard await client.call("debug_getRawBlockAccessList",
+          %[%"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == -32001
+          exc.msg == "Resource not found"
+
+      # Once the block is finalized a missing access list means it was pruned.
+      env.chain.latestFinalized.number = 1
+
+      try:
+        discard await client.call("debug_getRawBlockAccessList",
+          %[%"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == 4444
+          exc.msg == "Pruned history unavailable"
 
     env.close()
 

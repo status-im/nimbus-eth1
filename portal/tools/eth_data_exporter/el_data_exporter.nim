@@ -27,9 +27,9 @@ proc toBlockData(
     header: Header, body: BlockBody, receipts: seq[StoredReceipt]
 ): BlockData =
   BlockData(
-    header: rlp.encode(header).to0xHex(),
-    body: rlp.encode(body).to0xHex(),
-    receipts: rlp.encode(receipts).to0xHex(),
+    header: RlpBuf.encode(header).data().to0xHex(),
+    body: RlpBuf.encode(body).to0xHex(),
+    receipts: RlpBuf.encode(receipts).to0xHex(),
   )
 
 proc exportBlock*(

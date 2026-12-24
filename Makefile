@@ -473,8 +473,12 @@ include execution_chain/stateless/zkvm/zkvm.mk
 # Two runs: the full suite with standard flags, then the guest specific test
 # with flags closer to the zkVM guest.
 stateless_execution_test: | build deps
-	$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_log_level=ERROR -o:build/$@ "tests/test_stateless/test_stateless_execution.nim"
-	$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) $(STATELESS_GUEST_FLAGS) -o:build/$@_guest "tests/test_stateless/test_stateless_execution_guest.nim"
+	+ echo -e $(BUILD_MSG) "build/$@" && \
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) -d:chronicles_log_level=ERROR -o:build/$@ "tests/test_stateless/test_stateless_execution.nim" && \
+		echo -e $(BUILD_END_MSG) "build/$@" && \
+	+ echo -e $(BUILD_MSG) "build/$@_guest" && \
+		$(ENV_SCRIPT) $(NIMC) c -r $(NIM_PARAMS) $(STATELESS_GUEST_FLAGS) -o:build/$@_guest "tests/test_stateless/test_stateless_execution_guest.nim" && \
+		echo -e $(BUILD_END_MSG) "build/$@_guest"
 
 # EEST standalone targets - build the module binary for each category
 eest_engine eest_blockchain eest_txpool: | build deps rocksdb

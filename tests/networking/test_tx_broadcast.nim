@@ -25,6 +25,7 @@ import
   ../../execution_chain/core/chain/forked_chain,
   ../../execution_chain/core/tx_pool,
   ../../execution_chain/core/pooled_txs,
+  ../../execution_chain/core/pooled_txs_rlp,
   ../../execution_chain/sync/wire_protocol,
   ../../execution_chain/sync/wire_protocol/eth/eth_handler,
   ../../execution_chain/conf,
@@ -507,7 +508,7 @@ suite "Tx propagation":
 
       let
         known = env1.makeSignedTx(0)
-        knownHash = known.tx.computeRlpHash
+        knownHash = computeTxHash(known.tx)
         fresh = env1.makeSignedTx(1).tx
       check env1.txPool.addTx(known).isOk
 
@@ -516,7 +517,7 @@ suite "Tx propagation":
       check:
         # Not sent back to the peer it came from.
         peer.id in env1.wire.seenTransactions.peek(knownHash).get().peers
-        fresh.computeRlpHash in env1.txPool
+        computeTxHash(fresh) in env1.txPool
 
       await env2.close()
       await env1.close()
@@ -538,8 +539,8 @@ suite "Tx propagation":
         check env2.txPool.addTx(ptx).isOk
         packets.add NewPooledTransactionHashesPacket(
           txTypes: @[ptx.tx.txType.byte],
-          txSizes: @[uint64(getEncodedLength(ptx))],
-          txHashes: @[ptx.tx.computeRlpHash])
+          txSizes: @[uint64(RlpBuf.len(ptx))],
+          txHashes: @[computeTxHash(ptx.tx)])
 
       await env1.wire.handleTxHashesBroadcast(packets[0], peer)
       let fetch = env1.wire.peerFetches.getOrDefault(peer.id)
@@ -615,7 +616,7 @@ suite "Tx propagation":
 
       let
         tx = Transaction(nonce: 1)  # unsigned, so rejected
-        txHash = tx.computeRlpHash
+        txHash = computeTxHash(tx)
         packet = TransactionsPacket(transactions: @[tx])
       await env1.wire.handleTransactionsBroadcast(packet, peer)
       check:
@@ -631,7 +632,7 @@ suite "Tx propagation":
       # Not fetched when announced either, also once no longer seen.
       env1.wire.seenTransactions.del(txHash)
       await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
-        txTypes: @[0'u8], txSizes: @[uint64(getEncodedLength(tx))],
+        txTypes: @[0'u8], txSizes: @[uint64(RlpBuf.len(tx))],
         txHashes: @[txHash]), peer)
       check peer.id notin env1.wire.peerFetches
 
@@ -744,7 +745,7 @@ suite "Tx propagation":
 
       let packet = NewPooledTransactionHashesPacket(
         txTypes: @[ptx.tx.txType.byte],
-        txSizes: @[uint64(getEncodedLength(ptx))],
+        txSizes: @[uint64(RlpBuf.len(ptx))],
         txHashes: @[txHash],
       )
       await env1.wire.handleTxHashesBroadcast(packet, peer)
@@ -836,7 +837,7 @@ suite "Tx propagation":
 
       let packet = NewPooledTransactionHashesPacket(
         txTypes: @[ptx.tx.txType.byte],
-        txSizes: @[uint64(getEncodedLength(ptx)) - 1],
+        txSizes: @[uint64(RlpBuf.len(ptx)) - 1],
         txHashes: @[txHash])
       await env1.wire.handleTxHashesBroadcast(packet, peer)
 
@@ -861,7 +862,7 @@ suite "Tx propagation":
       let
         ptx0 = env2.makeSignedBlobTx(0)
         ptx1 = env2.makeSignedBlobTx(1)
-        hash1 = ptx1.tx.computeRlpHash
+        hash1 = computeTxHash(ptx1.tx)
       check:
         env2.txPool.addTx(ptx0).isOk
         env2.txPool.addTx(ptx1).isOk
@@ -869,8 +870,8 @@ suite "Tx propagation":
       template announce(ptx: PooledTransaction) =
         await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
           txTypes: @[ptx.tx.txType.byte],
-          txSizes: @[uint64(getEncodedLength(ptx))],
-          txHashes: @[ptx.tx.computeRlpHash]), peer)
+          txSizes: @[uint64(RlpBuf.len(ptx))],
+          txHashes: @[computeTxHash(ptx.tx)]), peer)
 
       # Fetched first, and rejected for the nonce gap
       announce(ptx1)
@@ -881,7 +882,7 @@ suite "Tx propagation":
       check hash1 notin env1.txPool
 
       announce(ptx0)
-      check await env1.waitForPooled(ptx0.tx.computeRlpHash)
+      check await env1.waitForPooled(computeTxHash(ptx0.tx))
       announce(ptx1)
       check await env1.waitForPooled(hash1)
 
@@ -1007,7 +1008,7 @@ suite "Tx propagation":
 
       let
         ptx = env.makeSignedTx(0)
-        known = ptx.tx.computeRlpHash
+        known = computeTxHash(ptx.tx)
       check env.txPool.addTx(ptx).isOk
 
       var unknown: seq[Hash32]
@@ -1239,13 +1240,13 @@ suite "Tx gossip rate limits":
       # A waits after importing tx0, with tx1 still to import.
       let throttled = env.wire.handleTransactionsBroadcast(
         TransactionsPacket(transactions: @[tx0, tx1]), peerA)
-      check tx0.computeRlpHash in env.txPool
+      check computeTxHash(tx0) in env.txPool
 
       await env.wire.handleTransactionsBroadcast(
         TransactionsPacket(transactions: @[tx1]), peerB)
       check:
         not throttled.finished()
-        tx1.computeRlpHash in env.txPool
+        computeTxHash(tx1) in env.txPool
 
       var tries = 0
       while not throttled.finished() and tries < 100:
@@ -1279,8 +1280,8 @@ suite "Tx gossip rate limits":
         let ptx = env2.makeSignedTx(AccountNonce(nonce))
         check env2.txPool.addTx(ptx).isOk
         packet.txTypes.add ptx.tx.txType.byte
-        packet.txSizes.add uint64(getEncodedLength(ptx))
-        packet.txHashes.add ptx.tx.computeRlpHash
+        packet.txSizes.add uint64(RlpBuf.len(ptx))
+        packet.txHashes.add computeTxHash(ptx.tx)
 
       # The first import uses up the share: the fetch waits before the second.
       await env1.wire.handleTxHashesBroadcast(packet, peer)
@@ -1406,7 +1407,7 @@ suite "Tx gossip message limits":
       # At the limit the message is processed: the transactions are marked
       # as seen, then rejected by the pool.
       await peer.transactions(newSeq[Transaction](MAX_TXS_BROADCAST))
-      let txHash = computeRlpHash(Transaction())
+      let txHash = computeTxHash(Transaction())
       var tries = 0
       while txHash notin env2.wire.seenTransactions and tries < 300:
         await sleepAsync(chronos.milliseconds(10))
@@ -1522,8 +1523,8 @@ suite "Tx gossip message limits":
           let ptx = env2.makeSignedTx(AccountNonce(nonce), acc)
           check env2.txPool.addTx(ptx).isOk
           packet.txTypes.add ptx.tx.txType.byte
-          packet.txSizes.add uint64(getEncodedLength(ptx))
-          packet.txHashes.add ptx.tx.computeRlpHash
+          packet.txSizes.add uint64(RlpBuf.len(ptx))
+          packet.txHashes.add computeTxHash(ptx.tx)
       check packet.txHashes.len > MAX_POOLED_TXS_REQUEST
 
       await env1.wire.handleTxHashesBroadcast(packet, peer)

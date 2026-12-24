@@ -233,7 +233,7 @@ proc run(config: PortalCliConf) =
     Opt.none(Port),
     extUdpPort,
     Opt.none(Port),
-    localEnrFields = {portalEnrKey: rlp.encode(localPortalEnrField)},
+    localEnrFields = {portalEnrKey: RlpBuf.encode(localPortalEnrField, seq[byte])},
     bootstrapRecords = bootstrapRecords,
     bindIp = Opt.some(bindIp),
     bindPort = udpPort,

@@ -131,7 +131,7 @@ suite "History Network":
 
     # All blocks we send in the test are empty
     let emptyWithdrawals: seq[Withdrawal] = @[]
-    let emptyBody = rlp.encode(
+    let emptyBody = RlpBuf.encode(
       BlockBody(transactions: @[], uncles: @[], withdrawals: Opt.some(emptyWithdrawals))
     )
 

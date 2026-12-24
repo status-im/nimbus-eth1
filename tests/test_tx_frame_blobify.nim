@@ -150,7 +150,7 @@ suite "TxFrame blobify round-trip":
     # only its snapshot, which holds the changes since base: blk1's ---
     var preKMapLen = 0
     for item in txFrame1.aTx.snapshot.vtx.values:
-      if item[1] != VOID_HASH_KEY:
+      if item[1] != VOID_NODE_KEY:
         inc preKMapLen
     let
       preSTabLen          = txFrame1.aTx.snapshot.vtx.len
@@ -180,7 +180,7 @@ suite "TxFrame blobify round-trip":
     # --- Round-trip equality assertions ---
     var restoredKMapLen = 0
     for item in restored.aTx.snapshot.vtx.values:
-      if item[1] != VOID_HASH_KEY:
+      if item[1] != VOID_NODE_KEY:
         inc restoredKMapLen
     check restored.aTx.snapshot.vtx.len == preSTabLen
     check restoredKMapLen == preKMapLen
@@ -537,8 +537,8 @@ suite "TxFrame blobify round-trip":
     let
       older = coreDb.txFrameBegin()
       newer = coreDb.txFrameBegin()
-      k1 = HashKey.fromBytes(Hash32.fromHex("0x" & "11".repeat(32)).data).expect("key")
-      k4 = HashKey.fromBytes(Hash32.fromHex("0x" & "44".repeat(32)).data).expect("key")
+      k1 = Hash32.fromHex("0x" & "11".repeat(32)).to(NodeKey)
+      k4 = Hash32.fromHex("0x" & "44".repeat(32)).to(NodeKey)
       p1 = Hash32.fromHex("0x" & "a1".repeat(32))
       p2 = Hash32.fromHex("0x" & "a2".repeat(32))
       hOld = Hash32.fromHex("0x" & "41".repeat(32))
@@ -577,7 +577,7 @@ suite "TxFrame blobify round-trip":
     check frame.aTx.blockNumber == Opt.some(2'u64)
     check frame.aTx.level == 2
     check BranchRef(vtx(2)[0]).startVid == VertexID(21)
-    check vtx(2)[1] == VOID_HASH_KEY
+    check vtx(2)[1] == VOID_NODE_KEY
     check vtx(2)[2] == 2
     check vtx(3)[0].isNil
     check vtx(3)[2] == 2

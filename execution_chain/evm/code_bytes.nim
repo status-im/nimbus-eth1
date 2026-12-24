@@ -27,21 +27,28 @@ type CodeBytesRef* = ref object
 template bitpos(pos: int): (int, byte) =
   (pos shr 3, 1'u8 shl (pos and 0x07))
 
-func init*(
-    T: type CodeBytesRef, bytes: sink seq[byte], persisted = false
-): CodeBytesRef =
-  CodeBytesRef(bytes: move(bytes), persisted: persisted)
+template initImpl(T: type CodeBytesRef, c: seq[byte], p: bool): CodeBytesRef =
+  CodeBytesRef(bytes: c, persisted: p)
 
-func init*(
+template initImpl(T: type CodeBytesRef, c, j: seq[byte], p: bool): CodeBytesRef =
+  let res = CodeBytesRef(bytes: c, jumpdests: j, persisted: p)
+  doAssert res.jumpdests.len == (res.bytes.len + 7) div 8
+  res
+
+template init*(
+    T: type CodeBytesRef, bytes: seq[byte], persisted = false
+): CodeBytesRef =
+  CodeBytesRef.initImpl(bytes, persisted)
+
+template init*(
     T: type CodeBytesRef,
-    bytes: sink seq[byte],
-    jumpdests: sink seq[byte],
+    bytes: seq[byte],
+    jumpdests: seq[byte],
     persisted = false,
 ): CodeBytesRef =
   ## Create a code buffer from `bytes` and the `jumpdestBitmap` of the same
   ## bytes, which is used as is
-  doAssert jumpdests.len == (bytes.len + 7) div 8
-  CodeBytesRef(bytes: move(bytes), jumpdests: move(jumpdests), persisted: persisted)
+  CodeBytesRef.initImpl(bytes, jumpdests, persisted)
 
 func initCopy*(
     T: type CodeBytesRef, bytes: seq[byte], persisted = false

@@ -180,9 +180,6 @@ func toStr(hc: HeaderChainRef): string =
 # Private cache helpers: RLP related
 # ------------------------------------------------------------------------------
 
-func encodePayload[T](arg: T): seq[byte] =
-  rlp.encode(arg)
-
 func decodePayload(data: seq[byte]; T: type): T =
   try:
     result = rlp.decode(data, T)
@@ -194,12 +191,15 @@ func decodePayload(data: seq[byte]; T: type): T =
 # Private cache helpers: database related
 # ------------------------------------------------------------------------------
 
+template isRlpObject*(_: type HccDbInfo): bool =
+  true
+
 template tx(hc: HeaderChainRef): untyped =
   hc.chain.com.db.baseTxFrame()
 
 proc putInfo(hc: HeaderChainRef, state: HccDbInfo) =
-  var data = encodePayload(state)
-  hc.tx.put(HccDbInfoKey.toOpenArray, data).isOkOr:
+  var data = RlpBuf.encode(state)
+  hc.tx.put(HccDbInfoKey.toOpenArray, data.data).isOkOr:
     raiseAssert MsgPfx & "put(info) failed: " & $error
 
 proc getInfo(hc: HeaderChainRef): Opt[HccDbInfo] =
@@ -215,9 +215,9 @@ proc getInfo(hc: HeaderChainRef): Opt[HccDbInfo] =
 proc putHeader(hc: HeaderChainRef, h: Header) =
   ## Store the argument `header` indexed by block number, and the hash lookup
   ## of the parent header.
-  var data = encodePayload(h)
+  var data = RlpBuf.encode(h)
   let tx = hc.chain.com.db.baseTxFrame()
-  tx.put(beaconHeaderKey(h.number).toOpenArray, data).isOkOr:
+  tx.put(beaconHeaderKey(h.number).toOpenArray, data.data()).isOkOr:
     raiseAssert MsgPfx & "put(header) failed: " & $error
 
   let parNumData = (h.number-1).toBytesBE

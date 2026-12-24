@@ -172,9 +172,9 @@ proc txEip7702(i: int): PooledTransaction =
 
 template roundTrip(txFunc: untyped, i: int) =
   let tx = txFunc(i)
-  let bytes = rlp.encode(tx)
+  let bytes = RlpBuf.encode(tx)
   let tx2 = rlp.decode(bytes, PooledTransaction)
-  let bytes2 = rlp.encode(tx2)
+  let bytes2 = RlpBuf.encode(tx2)
   check bytes == bytes2
 
 const
@@ -219,7 +219,7 @@ suite "Pooled Transactions":
 
   test "Network payload survive encode decode":
     let tx = tx6(10)
-    let bytes = rlp.encode(tx)
+    let bytes = RlpBuf.encode(tx)
     let zz = rlp.decode(bytes, PooledTransaction)
     check not zz.blobsBundle.isNil
     check zz.blobsBundle.proofs == tx.blobsBundle.proofs
@@ -228,13 +228,13 @@ suite "Pooled Transactions":
 
   test "No Network payload still no network payload":
     let tx = tx7(11)
-    let bytes = rlp.encode(tx)
+    let bytes = RlpBuf.encode(tx)
     let zz = rlp.decode(bytes, PooledTransaction)
     check zz.blobsBundle.isNil
 
   test "Minimal Blob tx recipient survive encode decode":
     let tx = tx8(12)
-    let bytes = rlp.encode(tx)
+    let bytes = RlpBuf.encode(tx)
     let zz = rlp.decode(bytes, PooledTransaction)
     check zz.tx.to.isSome
 
@@ -242,27 +242,27 @@ suite "Pooled Transactions":
     let txs = @[tx0(3), tx1(3), tx2(3), tx3(3), tx4(3),
                 tx5(3), tx6(3), tx7(3), tx8(3)]
 
-    let bytes = rlp.encode(txs)
+    let bytes = RlpBuf.encode(txs)
     let zz = rlp.decode(bytes, seq[PooledTransaction])
-    let bytes2 = rlp.encode(zz)
+    let bytes2 = RlpBuf.encode(zz)
     check bytes2 == bytes
 
   test "Tx List 8,7,6,5,4,3,2,1,0":
     let txs = @[tx8(3), tx7(3) , tx6(3), tx5(3), tx4(3),
                 tx3(3), tx2(3), tx1(3), tx0(3)]
 
-    let bytes = rlp.encode(txs)
+    let bytes = RlpBuf.encode(txs)
     let zz = rlp.decode(bytes, seq[PooledTransaction])
-    let bytes2 = rlp.encode(zz)
+    let bytes2 = RlpBuf.encode(zz)
     check bytes2 == bytes
 
   test "Tx List 0,5,8,7,6,4,3,2,1":
     let txs = @[tx0(3), tx5(3), tx8(3), tx7(3), tx6(3),
                 tx4(3), tx3(3), tx2(3), tx1(3)]
 
-    let bytes = rlp.encode(txs)
+    let bytes = RlpBuf.encode(txs)
     let zz = rlp.decode(bytes, seq[PooledTransaction])
-    let bytes2 = rlp.encode(zz)
+    let bytes2 = RlpBuf.encode(zz)
     check bytes2 == bytes
 
   test "EIP-155 signature":
@@ -322,22 +322,22 @@ suite "Pooled Transactions":
       ptx7 = tx7(4)
       ptx8 = tx8(4)
 
-    check rlp.encode(ptx0) == rlpBytes0
-    check rlp.encode(ptx1) == rlpBytes1
-    check rlp.encode(ptx2) == rlpBytes2
-    check rlp.encode(ptx3) == rlpBytes3
-    check rlp.encode(ptx4) == rlpBytes4
-    check rlp.encode(ptx5) == rlpBytes5
-    check rlp.encode(ptx6) == rlpBytes6
-    check rlp.encode(ptx7) == rlpBytes7
-    check rlp.encode(ptx8) == rlpBytes8
+    check RlpBuf.encode(ptx0) == rlpBytes0
+    check RlpBuf.encode(ptx1) == rlpBytes1
+    check RlpBuf.encode(ptx2) == rlpBytes2
+    check RlpBuf.encode(ptx3) == rlpBytes3
+    check RlpBuf.encode(ptx4) == rlpBytes4
+    check RlpBuf.encode(ptx5) == rlpBytes5
+    check RlpBuf.encode(ptx6) == rlpBytes6
+    check RlpBuf.encode(ptx7) == rlpBytes7
+    check RlpBuf.encode(ptx8) == rlpBytes8
 
   test "PooledTransaction types":
     var ptx = rlp.decode(rlpBytes6, PooledTransaction)
-    check rlp.encode(ptx) == rlpBytes6
+    check RlpBuf.encode(ptx) == rlpBytes6
 
     ptx.blobsBundle.wrapperVersion = WrapperVersionEIP7594
-    let rlpBytes = rlp.encode(ptx)
+    let rlpBytes = RlpBuf.encode(ptx)
     let tx = rlp.decode(rlpBytes, PooledTransaction)
     check tx.tx == ptx.tx
     check tx.blobsBundle.wrapperVersion == WrapperVersionEIP7594

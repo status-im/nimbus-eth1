@@ -8,41 +8,18 @@
 {.push raises: [], gcsafe.}
 
 import
-  stint,
   results,
   eth/common/eth_types_rlp,
   eth/trie/[ordered_trie, trie_defs],
   web3/[eth_api_types, eth_api],
   ./types,
-  ../../execution_chain/beacon/web3_eth_conv,
-  ../../execution_chain/core/tx_hash
-
-proc toTransaction(tx: TransactionObject): Transaction =
-  Transaction(
-    txType: tx.`type`.get(0.Web3Quantity).TxType,
-    chainId: tx.chainId.get(0.u256),
-    nonce: tx.nonce.AccountNonce,
-    gasPrice: tx.gasPrice,
-    maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.u256),
-    maxFeePerGas: tx.maxFeePerGas.get(0.u256),
-    gasLimit: tx.gas.GasInt,
-    to: tx.to,
-    value: tx.value,
-    payload: tx.input,
-    accessList: tx.accessList.get(@[]),
-    maxFeePerBlobGas: tx.maxFeePerBlobGas.get(0.u256),
-    versionedHashes: tx.blobVersionedHashes.get(@[]),
-    V: tx.v.uint64,
-    R: tx.r,
-    S: tx.s,
-    authorizationList: tx.authorizationList.get(@[]),
-  )
+  ../../execution_chain/beacon/web3_eth_conv
 
 proc toTransactions*(txs: openArray[TxOrHash]): EngineResult[seq[Transaction]] =
   var convertedTxs = newSeqOfCap[Transaction](txs.len)
   for x in txs:
     if x.kind == tohTx:
-      convertedTxs.add toTransaction(x.tx)
+      convertedTxs.add x.tx.to(Transaction)
     else:
       # untagged(-1) so the relevant backend can be tagged
       return err(
@@ -55,7 +32,7 @@ proc toTransactions*(txs: openArray[TxOrHash]): EngineResult[seq[Transaction]] =
   return ok(convertedTxs)
 
 proc checkTxHash*(txObj: TransactionObject, txHash: Hash32): bool =
-  toTransaction(txObj).computeTxHash() == txHash
+  txObj.to(Transaction).computeTxHash() == txHash
 
 proc verifyTransactions*(
     txRoot: Hash32, transactions: seq[TxOrHash]

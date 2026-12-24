@@ -10,7 +10,7 @@
 {.push raises: [].}
 
 import
-  std/[tables, typetraits],
+  std/[tables],
   pkg/eth/trie/nibbles,
   ./build_desc
 
@@ -21,36 +21,38 @@ import
 {.push checks: off, optimization: speed, raises: [].}
 
 template reKeyWalkerLeaf(node: LeafNodeRef) =
-  var wrt = initRlpList 2
-  wrt.append @(node.lfPfx.toHexPrefix(true).data())
-  wrt.append node.lfPayload
-  node.lfData = wrt.finish()
-  node.selfKey = node.lfData.digestToOrPlain(HashKey)
+  node.lfData = RlpBuf.encode((node.lfPfx.toHexPrefix(true), node.lfPayload))
+  node.selfKey = node.lfData.digestToOrPlain(NodeKey)
+
+func encodeBranchData(node: BranchNodeRef): seq[byte] =
+  ## RLP encode a branch node: a 17 item list with the 16 child keys (`""`
+  ## for a `nil` link) and a trailing `""`.
+  RlpBuf.withEncoder(w):
+    w.withListLen(ww):
+      for n in 0 .. 15:
+        if node.brLinks[n].isNil:
+          ww.append ""
+        else:
+          ww.append node.brLinks[n].selfKey
+      ww.append ""
 
 proc reKeyWalkerBranch(node: BranchNodeRef) =
-  var wrt = initRlpList 17
+  # Note that the recursion is exhaustive as the sub-tree
+  # is always a complete MPT (i.e. no dead links)
   for n in 0 .. 15:
-    if node.brLinks[n].isNil:
-      wrt.append ""
-    else:
-      # Note that the recursion is exhaustive as the sub-tree
-      # is always a complete MPT (i.e. no dead links)
+    if not node.brLinks[n].isNil:
       if node.brLinks[n].kind == Leaf:
         LeafNodeRef(node.brLinks[n]).reKeyWalkerLeaf()
       else:
         BranchNodeRef(node.brLinks[n]).reKeyWalkerBranch()
-      wrt.append node.brLinks[n].selfKey
-  wrt.append ""
-  node.brData = wrt.finish()
-  node.selfKey = node.brData.digestTo(HashKey)
+
+  node.brData = encodeBranchData(node)
+  node.selfKey = node.brData.digestTo(NodeKey).value
 
   if 0 < node.xtPfx.len:
     node.selfKey.swap node.brKey
-    wrt = initRlpList 2
-    wrt.append @(node.xtPfx.toHexPrefix(false).data())
-    wrt.append node.brKey
-    node.xtData = wrt.finish()
-    node.selfKey = node.xtData.digestTo(HashKey)
+    node.xtData = RlpBuf.encode((node.xtPfx.toHexPrefix(false), node.brKey), seq[byte])
+    node.selfKey = node.xtData.digestTo(NodeKey).value
 
 template reKeyWalkerSub(stop: StopNodeRef) =
   ## Recursively calculate and stote rlp-data and node keys for sub-MPT
@@ -80,7 +82,7 @@ proc finalise*(db: NodeTrieRef): uint =
   ##   non-finalised sub-MPTs need to be visited, again.
   ##
   var
-    resolved = newSeqUninit[HashKey](db.stops.len)
+    resolved = newSeqUninit[NodeKey](db.stops.len)
     resLen = 0
   for (key,stopNode) in db.stops.pairs:
     if not stopNode.sub.isNil:
@@ -103,7 +105,7 @@ proc finalise*(db: NodeTrieRef): uint =
 
   resLen.uint                                       # return value
 
-proc finalised*(db: NodeTrieRef): Opt[HashKey] =
+proc finalised*(db: NodeTrieRef): Opt[NodeKey] =
   ## Finalise MPT and return the state root. This function will not verify
   ## whether the state root of the sub-MPT matches the registered key at the
   ## stop node.

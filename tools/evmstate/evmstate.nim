@@ -83,7 +83,7 @@ proc verifyResult(ctx: var StateContext,
       $ctx.expectedHash
     return
 
-  let actualLogsHash = computeRlpHash(vmState.txLogs)
+  let actualLogsHash = RlpBuf.computeHash(vmState.txLogs)
   if actualLogsHash != ctx.expectedLogs:
     ctx.error = "post state log hash mismatch: got " &
       ($actualLogsHash).toLowerAscii &
@@ -97,7 +97,7 @@ proc verifyReceipt(ctx: var StateContext,
                    tx: Transaction,
                    txBytes: openArray[byte]) =
   let
-    generatedHash = generatedReceipt.to(Receipt).computeRlpHash()
+    generatedHash = RlpBuf.computeHash(generatedReceipt.to(Receipt))
     expectedHash = keccak256(rec.rlp)
 
   if generatedHash != expectedHash:
@@ -133,7 +133,7 @@ proc verifyReceipt(ctx: var StateContext,
 
   let
     receipt = rec.parseReceipt()
-    receiptHash = receipt.computeRlpHash()
+    receiptHash = RlpBuf.computeHash(receipt)
 
   if receiptHash != expectedHash:
     ctx.error = "parsed receipt hash mismatch: got " &
@@ -147,7 +147,7 @@ proc verifyReceipt(ctx: var StateContext,
                      except RlpError as exc:
                        ctx.error = "verifyReceipt: " & exc.msg
                        return
-    decodedHash = decodedReceipt.computeRlpHash()
+    decodedHash = RlpBuf.computeHash(decodedReceipt)
 
   if decodedHash != expectedHash:
     ctx.error = "decoded receipt hash mismatch: got " &

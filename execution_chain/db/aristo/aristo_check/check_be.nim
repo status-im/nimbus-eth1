@@ -1,5 +1,5 @@
 # nimbus-eth1
-# Copyright (c) 2023-2025 Status Research & Development GmbH
+# Copyright (c) 2023-2026 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
 #    http://www.apache.org/licenses/LICENSE-2.0)
@@ -80,7 +80,7 @@ proc checkBE*[T: RdbBackendRef|MemBackendRef](
     # for (rvid,vtx) in db.layersWalkVtx:
     #   if vtx.isValid and topVidCache.vid < rvid.vid:
     #     topVidCache = rvid
-    #   let (key, _) = db.layersGetKey(rvid).valueOr: (VOID_HASH_KEY, 0)
+    #   let (key, _) = db.layersGetKey(rvid).valueOr: (VOID_NODE_KEY, 0)
     #   if not vtx.isValid:
     #     # Some vertex is to be deleted, the key must be empty
     #     if key.isValid:

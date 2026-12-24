@@ -68,10 +68,10 @@ proc sendMsg(
 ): Future[void] {.async: (raises: [CancelledError, EthP2PError]).} =
   try:
     let
-      msgIdBytes = rlp.encodeInt(msgId)
+      msgIdBytes = RlpBuf.encode(msgId)
       payloadBytes = peer.compressMsg(payload)
 
-    var msg = newSeqOfCap[byte](msgIdBytes.data.len + payloadBytes.len)
+    var msg = newSeqOfCap[byte](msgIdBytes.len + payloadBytes.len)
     msg.add msgIdBytes.data()
     msg.add payloadBytes
 
@@ -310,12 +310,13 @@ template rlpxSendImpl(PROTO: type,
                       params: varargs[untyped]): auto =
   PROTO.constOrLet(perPeerMsgId):
     msgIdImpl(PROTO, peer, msgId)
-  var writer = initRlpWriter()
   const paramsLen = countArgs([params])
-  when paramsLen > 1:
-    startList(writer, paramsLen)
-  appendArgs(writer, [params])
-  finish(writer)
+  RlpBuf.withEncoder(w):
+    when paramsLen > 1:
+      w.withListLen(ww):
+        ww.appendArgs([params])
+    else:
+      w.appendArgs([params])
 
 proc checkedRlpRead(
     peer: Peer, r: var Rlp, MsgType: type
@@ -373,28 +374,32 @@ template rlpxSendDisconnect*(PROTO: type, peer: Peer, msgId: static[uint64], par
 template rlpxSendMessage*(PROTO: type, responder: Responder, msgId: static[uint64], params: varargs[untyped]): auto =
   PROTO.constOrLet(perPeerMsgId):
     msgIdImpl(PROTO, responder.peer, msgId)
-  var writer = initRlpWriter()
   const paramsLen = countArgs([params])
-  when paramsLen > 0:
-    startList(writer, paramsLen + 1)
-  append(writer, responder.reqId)
-  appendArgs(writer, [params])
-  let msgBytes = finish(writer)
+  let msgBytes = RlpBuf.withEncoder(w):
+    when paramsLen > 0:
+      w.withListLen(ww):
+        ww.append(responder.reqId)
+        appendArgs(ww, [params])
+    else:
+      w.append(responder.reqId)
   sendMsg(responder.peer, perPeerMsgId, msgBytes, sendDisconnect = true)
 
 template rlpxSendRequest*(PROTO: type, peer: Peer, timeout: Duration, msgId: static[uint64], params: varargs[untyped]) =
   PROTO.constOrLet(perPeerMsgId):
     msgIdImpl(PROTO, peer, msgId)
-  var writer = initRlpWriter()
-  const paramsLen = countArgs([params])
-  if paramsLen > 0:
-    startList(writer, paramsLen + 1)
   initFuture result
   let reqId = registerRequest(peer, timeout, result, perPeerMsgId + 1)
-  append(writer, reqId)
-  appendArgs(writer, [params])
-  let msgBytes = finish(writer)
-  linkSendFailureToReqFuture(sendMsg(peer, perPeerMsgId, msgBytes, sendDisconnect = true), result)
+  const paramsLen = countArgs([params])
+  let msgBytes = RlpBuf.withEncoder(w):
+    when paramsLen > 0:
+      w.withListLen(ww):
+        ww.append(reqId)
+        ww.appendArgs([params])
+    else:
+      w.append(reqId)
+  linkSendFailureToReqFuture(
+    sendMsg(peer, perPeerMsgId, msgBytes, sendDisconnect = true), result
+  )
 
 template rlpxWithPacketHandler*(PROTO: distinct type;
                         MSGTYPE: distinct type;

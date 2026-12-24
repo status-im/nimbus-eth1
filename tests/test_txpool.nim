@@ -851,7 +851,7 @@ suite "TxPool test suite":
         mx = env.sender
         acc = mx.getAccount(27)
         ptx = mx.makeTx(tc, 0)
-        txSize = getEncodedLength(ptx.tx)
+        txSize = RlpBuf.len(ptx.tx)
         maxTxLengthWithoutData = txSize - largeDataLength
         maxTxDataLength = TX_MAX_SIZE - maxTxLengthWithoutData
 
@@ -927,7 +927,7 @@ suite "TxPool test suite":
     tc.payload = newSeq[byte](TX_MAX_SIZE)
     let tooBig = mx.makeTx(tc, acc, 0)
 
-    check getEncodedLength(fits) > TX_MAX_SIZE # with the sidecar
+    check RlpBuf.len(fits) > TX_MAX_SIZE # with the sidecar
     xp.checkAddTx(tooBig, txErrorOversized)
     xp.checkAddTx(fits)
 
@@ -1581,7 +1581,7 @@ suite "TxPool EIP-7934 block RLP size limit":
     check bundle.blk.transactions.len > 0
 
     # EIP-7934: the produced block must fit the cap
-    check getEncodedLength(bundle.blk) <= MAX_RLP_BLOCK_SIZE
+    check RlpBuf.len(bundle.blk) <= MAX_RLP_BLOCK_SIZE
 
     # The produced block must survive re-execution — the same validation
     # peers apply (gasUsed, receiptsRoot, stateRoot, BAL hash vs the body)

@@ -251,14 +251,14 @@ template addJournal(ledger: LedgerRef, entry: JournalEntry) =
   ledger.journal.add entry
 
 proc applyOverlay(ledger: LedgerRef, address: Address, acc: AccountRef) =
-  let overlayAcc = ledger.balOverlay.expect("bal overlay enabled").getAccount(address)
+  var overlayAcc = ledger.balOverlay.expect("bal overlay enabled").getAccount(address)
   if overlayAcc.balance.isSome():
     acc.statement.balance = overlayAcc.balance[]
   if overlayAcc.nonce.isSome():
     acc.statement.nonce = overlayAcc.nonce[]
   if overlayAcc.code.isSome():
     acc.statement.codeHash = keccak256(overlayAcc.code[])
-    acc.code = CodeBytesRef.init(overlayAcc.code[])
+    acc.code = CodeBytesRef.init(move(overlayAcc.code[]))
     acc.flags.incl CodeChanged
 
 func isEmpty(statement: CoreDbAccount): bool =

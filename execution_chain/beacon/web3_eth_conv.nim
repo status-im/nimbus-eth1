@@ -13,6 +13,7 @@ import
   web3/primitives as web3types,
   web3/eth_api_types,
   web3/engine_api_types,
+  web3/transactions_conv,
   eth/common/eth_types_rlp,
   stew/byteutils,
   ../../execution_api/execution_types,
@@ -22,7 +23,8 @@ import eth/common/eth_types as common
 
 export
   primitives,
-  execution_types
+  execution_types,
+  transactions_conv
 
 type
   Web3Quantity*      = web3types.Quantity
@@ -192,7 +194,7 @@ func w3Frame*(x: common.TransactionFrame): TransactionFrameObject =
     data        : x.data)
 
 func w3Tx*(tx: common.Transaction): Web3Tx =
-  Web3Tx rlp.encode(tx)
+  Web3Tx RlpBuf.encode(tx)
 
 func w3Txs*(list: openArray[common.Transaction]): seq[Web3Tx] =
   result = newSeqOfCap[Web3Tx](list.len)

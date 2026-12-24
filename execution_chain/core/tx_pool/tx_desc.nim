@@ -42,9 +42,9 @@ logScope:
 
 declareGauge   nec_txpool_transactions,   "Transactions currently in the pool"
 declareGauge   nec_txpool_senders,        "Distinct senders with pooled transactions"
-declareCounter nec_txpool_added_total,    "Transactions accepted into the pool"
-declareCounter nec_txpool_removed_total,  "Transactions removed from the pool"
-declareCounter nec_txpool_rejected_total, "Transactions rejected on add",
+declareCounter nec_txpool_added,          "Transactions accepted into the pool"
+declareCounter nec_txpool_removed,        "Transactions removed from the pool"
+declareCounter nec_txpool_rejected,       "Transactions rejected on add",
   labels = ["reason"]
 
 type
@@ -391,7 +391,7 @@ proc removeTx*(xp: TxPoolRef, id: Hash32) =
   xp.idTab.del(id)
   xp.blobTab.removeLookup(item)
 
-  nec_txpool_removed_total.inc()
+  nec_txpool_removed.inc()
   xp.updatePoolSizeMetrics()
 
 proc removeExpiredTxs*(xp: TxPoolRef, lifeTime: Duration = TX_ITEM_LIFETIME) =
@@ -539,9 +539,9 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
 proc addTx*(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   result = xp.addTxImpl(ptx)
   if result.isErr:
-    nec_txpool_rejected_total.inc(labelValues = [$result.error])
+    nec_txpool_rejected.inc(labelValues = [$result.error])
   else:
-    nec_txpool_added_total.inc()
+    nec_txpool_added.inc()
     xp.updatePoolSizeMetrics()
 
 proc addTx*(xp: TxPoolRef, tx: Transaction): Result[void, TxError] =

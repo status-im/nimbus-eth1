@@ -11,79 +11,108 @@
 {.push raises: [].}
 
 import
-  eth/common/[accounts_rlp, base_rlp, hashes_rlp],
-  results,
-  ./[aristo_constants, aristo_desc]
+  eth/common/[accounts_rlp, base_rlp, hashes_rlp], eth/trie/nodekeys_rlp, ./aristo_desc
 
-export aristo_constants, accounts_rlp
+export accounts_rlp, base_rlp, hashes_rlp, nodekeys_rlp
 
 # ------------------------------------------------------------------------------
-# RLP encoding constants
+# RLP encoding for MPT nodes
 # ------------------------------------------------------------------------------
 
-const
-  MAX_RLP_SIZE_ACCOUNT_LEAF* = 111
-  MAX_RLP_SIZE_STORAGE_LEAF* = 34
-  MAX_RLP_SIZE_ACCOUNT_LEAF_NODE* = 149
-  MAX_RLP_SIZE_STORAGE_LEAF_NODE* = 71
-  MAX_RLP_SIZE_BRANCH_NODE* = 533
-  MAX_RLP_SIZE_EXTENSION_NODE* = 69
+type AccountEncoder = object
+  # Localised helper for encoding an acocunt without creating an eth.common.Account
+  # instance
+  acc: ptr AristoAccount
+  sto: Hash32
 
-# ------------------------------------------------------------------------------
-# RLP encoding templates for MPT nodes
-# ------------------------------------------------------------------------------
+template isRlpObject*(_: type AccountEncoder): bool = true
 
-template rlpEncodeAccLeafValue*(account: Account): openArray[byte] =
-  var accW = RlpArrayBufWriter[MAX_RLP_SIZE_ACCOUNT_LEAF, 1]()
-  accW.append(account)
-  accW.finish(asOpenArray = true)
+template appendFields*(w: var RlpBufWriter, v: AccountEncoder) =
+  mixin append
+  w.append(v.acc[].nonce)
+  w.append(v.acc[].balance)
+  w.append(v.sto)
+  w.append(v.acc[].codeHash)
 
-template rlpEncodeAccLeaf*(
-    pfx: NibblesBuf, account: AristoAccount, storageKey: HashKey
-): openArray[byte] =
-  var accLeafW = RlpArrayBufWriter[MAX_RLP_SIZE_ACCOUNT_LEAF_NODE, 1]()
-  accLeafW.startList(2)
-  accLeafW.append(pfx.toHexPrefix(isLeaf = true).data())
-  accLeafW.append(rlpEncodeAccLeafValue(Account(
-      nonce: account.nonce,
-      balance: account.balance,
-      storageRoot: storageKey.to(Hash32),
-      codeHash: account.codeHash,
-  )))
-  accLeafW.finish(asOpenArray = true)
+template appendBranch(w: var RlpBufWriter, vtx: BranchRef, subKeyForN: untyped) =
+  mixin append
+  w.withListLen(ww):
+    for (n {.inject.}, subvid {.inject.}) in vtx.allPairs():
+      ww.append(subKeyForN)
+    ww.append EmptyBlob
 
-template rlpEncodeStoLeafValue*(stoData: UInt256): openArray[byte] =
-  var stoW = RlpArrayBufWriter[MAX_RLP_SIZE_STORAGE_LEAF, 1]()
-  stoW.append(stoData)
-  stoW.finish(asOpenArray = true)
+template toEncoder(aa: AristoAccount, storageKey: NodeKey): AccountEncoder =
+  AccountEncoder(acc: addr aa, sto: storageKey.to(Hash32))
 
-template rlpEncodeStoLeaf*(pfx: NibblesBuf, stoData: UInt256): openArray[byte] =
-  var stoLeafW = RlpArrayBufWriter[MAX_RLP_SIZE_STORAGE_LEAF_NODE, 1]()
-  stoLeafW.startList(2)
-  stoLeafW.append(pfx.toHexPrefix(isLeaf = true).data())
-  stoLeafW.append(rlpEncodeStoLeafValue(stoData))
-  stoLeafW.finish(asOpenArray = true)
+func encodeLeaf*(
+    _: type NodeKey, pfx: NibblesBuf, acc: AristoAccount, storageKey: NodeKey
+): NodeKey =
+  let
+    pfx = pfx.toHexPrefix(isLeaf = true)
+    account = acc.toEncoder(storageKey)
+  RlpBuf.withNodeKey(ww):
+    ww.appendLeaf(pfx.data(), account)
 
-template rlpEncodeBranch*(vtx: BranchRef, subKeyForN: untyped): openArray[byte] =
-  var branchW = RlpArrayBufWriter[MAX_RLP_SIZE_BRANCH_NODE, 1]()
-  branchW.startList(17)
-  for (n {.inject.}, subvid {.inject.}) in vtx.allPairs():
-    branchW.append(subKeyForN)
-  branchW.append EmptyBlob
-  branchW.finish(asOpenArray = true)
+func encodeLeaf*(_: type NodeKey, pfx: NibblesBuf, stoData: UInt256): NodeKey =
+  let pfx = pfx.toHexPrefix(isLeaf = true)
 
-template rlpEncodeExt*(pfx: NibblesBuf, branchKey: HashKey): openArray[byte] =
-  var extW = RlpArrayBufWriter[MAX_RLP_SIZE_EXTENSION_NODE, 1]()
-  extW.startList(2)
-  extW.append(pfx.toHexPrefix(isLeaf = false).data())
-  extW.append(branchKey)
-  extW.finish(asOpenArray = true)
+  RlpBuf.withNodeKey(ww):
+    ww.appendLeaf(pfx.data(), stoData)
+
+template encodeBranch*(_: type NodeKey, vtx: BranchRef, subKeyForN: untyped): NodeKey =
+  RlpBuf.withNodeKey(ww):
+    ww.appendBranch(vtx, subKeyForN)
+
+func encodeExt*(_: type NodeKey, pfx: NibblesBuf, branchKey: NodeKey): NodeKey =
+  let pfx = pfx.toHexPrefix(isLeaf = false)
+
+  RlpBuf.withNodeKey(ww):
+    ww.appendExt(pfx.data(), branchKey)
+
+template withSeq(
+    _: type RlpBuf, res: var seq[byte], ww: untyped{nkIdent}, body: untyped
+) =
+  mixin append
+  RlpBuf.withBook(RlpBuf, book, lenW):
+    lenW.apply(ww, body)
+    res.setLenUninit(lenW.buf.len)
+
+    RlpBuf.withPreallocated(book, res, w):
+      w.apply(ww, body)
+
+func encodeLeaf*(
+    _: type RlpBuf, pfx: NibblesBuf, acc: AristoAccount, storageKey: NodeKey
+): seq[byte] =
+  let
+    account = acc.toEncoder(storageKey)
+    pfx = pfx.toHexPrefix(isLeaf = true)
+
+  RlpBuf.withSeq(result, ww):
+    ww.appendLeaf(pfx.data(), account)
+
+func encodeLeaf*(_: type RlpBuf, pfx: NibblesBuf, stoData: UInt256): seq[byte] =
+  let pfx = pfx.toHexPrefix(isLeaf = true)
+
+  RlpBuf.withSeq(result, ww):
+    ww.appendLeaf(pfx.data(), stoData)
+
+func encodeBranch*(
+    _: type RlpBuf, vtx: BranchRef, keys: array[16, NodeKey]
+): seq[byte] =
+  RlpBuf.withSeq(result, ww):
+    ww.appendBranch(vtx, keys[n])
+
+func encodeExt*(_: type RlpBuf, pfx: NibblesBuf, branchKey: NodeKey): seq[byte] =
+  let pfx = pfx.toHexPrefix(isLeaf = false)
+
+  RlpBuf.withSeq(result, ww):
+    ww.appendExt(pfx.data(), branchKey)
 
 # ------------------------------------------------------------------------------
 # Public RLP transcoder mixins
 # ------------------------------------------------------------------------------
 
-proc to*(node: NodeRef, T: type array[2, seq[byte]]): T =
+func to*(node: NodeRef, T: type array[2, seq[byte]]): T =
   ## Convert the argument pait `w` to a single or a double item list item of
   ## `<rlp-encoded-node>` type entries. Only in case of a combined extension
   ## and branch vertex argument, there will be a double item list result.
@@ -91,41 +120,41 @@ proc to*(node: NodeRef, T: type array[2, seq[byte]]): T =
   case node.vtx.vType
   of BoundaryNode:
     let ev = BoundaryNodeRef(node.vtx)
-    [@(rlpEncodeExt(ev.pfx, ev.childKey)), @[]]
+    [RlpBuf.encodeExt(ev.pfx, ev.childKey), @[]]
   of Branches:
-    let brData = @(rlpEncodeBranch(BranchRef(node.vtx), node.key[n]))
+    let brData = RlpBuf.encodeBranch(BranchRef(node.vtx), node.key)
     if node.vtx.vType == ExtBranch:
-      let brHash = brData.digestTo(HashKey)
-      [@(rlpEncodeExt(ExtBranchRef(node.vtx).pfx, brHash)), brData]
+      let brKey = brData.digestTo(NodeKey).value
+      [RlpBuf.encodeExt(ExtBranchRef(node.vtx).pfx, brKey), brData]
     else:
       [brData, @[]]
   of AccLeaf:
     let vtx = AccLeafRef(node.vtx)
-    [@(rlpEncodeAccLeaf(vtx.pfx, vtx.account, node.key[0])), @[]]
+    [RlpBuf.encodeLeaf(vtx.pfx, vtx.account, node.key[0]), @[]]
   of StoLeaf:
     let vtx = StoLeafRef(node.vtx)
-    [@(rlpEncodeStoLeaf(vtx.pfx, vtx.stoData)), @[]]
+    [RlpBuf.encodeLeaf(vtx.pfx, vtx.stoData), @[]]
 
-proc digestTo*(node: NodeRef, T: type HashKey): T =
+func digestTo*(node: NodeRef, T: type NodeKey): T =
   ## Convert the argument `node` to the corresponding Merkle hash key. Note
   ## that a `Dummy` node is encoded as as a `Leaf`.
   ##
   case node.vtx.vType
   of BoundaryNode:
     let ev = BoundaryNodeRef(node.vtx)
-    rlpEncodeExt(ev.pfx, ev.childKey).digestTo(HashKey)
+    NodeKey.encodeExt(ev.pfx, ev.childKey)
   of Branches:
-    let brKey = rlpEncodeBranch(BranchRef(node.vtx), node.key[n]).digestTo(HashKey)
+    let brKey = NodeKey.encodeBranch(BranchRef(node.vtx), node.key[n])
     if node.vtx.vType == ExtBranch:
-      rlpEncodeExt(ExtBranchRef(node.vtx).pfx, brKey).digestTo(HashKey)
+      NodeKey.encodeExt(ExtBranchRef(node.vtx).pfx, brKey)
     else:
       brKey
   of AccLeaf:
     let vtx = AccLeafRef(node.vtx)
-    rlpEncodeAccLeaf(vtx.pfx, vtx.account, node.key[0]).digestTo(HashKey)
+    NodeKey.encodeLeaf(vtx.pfx, vtx.account, node.key[0])
   of StoLeaf:
     let vtx = StoLeafRef(node.vtx)
-    rlpEncodeStoLeaf(vtx.pfx, vtx.stoData).digestTo(HashKey)
+    NodeKey.encodeLeaf(vtx.pfx, vtx.stoData)
 
 # ------------------------------------------------------------------------------
 # End

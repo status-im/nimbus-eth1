@@ -40,7 +40,7 @@ proc getAccountFromProof*(
       storageRoot: accountStorageRoot,
       codeHash: accountCodeHash,
     )
-    accountEncoded = rlp.encode(acc)
+    accountEncoded = RlpBuf.encode(acc, seq[byte])
     accountKey = toSeq(keccak256((accountAddress.data)).data)
 
   let proofResult = verifyMptProof(mptNodesBytes, stateRoot, accountKey, accountEncoded)
@@ -61,7 +61,7 @@ proc getStorageFromProof(
   let
     storageMptNodes = storageProof.proof.mapIt(distinctBase(it))
     key = toSeq(keccak256(toBytesBE(storageProof.key)).data)
-    encodedValue = rlp.encode(storageProof.value)
+    encodedValue = RlpBuf.encode(storageProof.value, seq[byte])
     proofResult =
       verifyMptProof(storageMptNodes, account.storageRoot, key, encodedValue)
 

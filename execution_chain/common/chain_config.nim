@@ -107,25 +107,17 @@ proc read*(rlp: var Rlp, T: type AddressBalance): T {.raises: [RlpError].}=
     for x in misc.storage:
       result.account.storage[x.key] = x.val
 
-proc append*(w: var RlpWriter, ab: AddressBalance) =
-  var listLen = 2
-  if ab.account.storage.len > 0 or
-    ab.account.nonce != 0.AccountNonce or
-    ab.account.code.len > 0:
-    inc listLen
-
-  w.startList(listLen)
+proc appendFields*(w: var RlpBufWriter, ab: AddressBalance) =
   w.append(ab.address.to(Bytes32).to(UInt256))
   w.append(ab.account.balance)
-  if listLen == 3:
-    var misc: Misc
-    misc.nonce = ab.account.nonce
-    misc.code = ab.account.code
+  if ab.account.storage.len > 0 or ab.account.nonce != 0.AccountNonce or
+      ab.account.code.len > 0:
+    var misc = Misc(nonce: ab.account.nonce, code: ab.account.code)
     for k, v in ab.account.storage:
-      misc.storage.add Slots(key:k, val: v)
+      misc.storage.add Slots(key: k, val: v)
     w.append(misc)
 
-proc append*(w: var RlpWriter, ga: GenesisAlloc) =
+proc append*(w: var RlpBufWriter, ga: GenesisAlloc) =
   var list: seq[AddressBalance]
   for k, v in ga:
     list.add AddressBalance(

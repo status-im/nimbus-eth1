@@ -15,11 +15,12 @@ import
   web3/engine_api_types,
   eth/common/[blocks_rlp, block_access_lists_rlp],
   eth/common/hashes,
-  ./core_db/base,
-  ./core_db/core_apps,
+  ./core_db/[base, core_apps],
   ./storage_types,
   ../constants,
   ../beacon/web3_eth_conv
+
+export core_apps
 
 # ------------------------------------------------------------------------------
 # Private helpers
@@ -115,7 +116,7 @@ proc getExecutionPayloadBodyV2*(
         body.withdrawals = Opt.some(move(list))
 
   if header.blockAccessListHash.isSome():
-    let bal = ?db.getBlockAccessList(header.computeRlpHash())
+    let bal = ?db.getBlockAccessList(header.computeBlockHash())
     body.blockAccessList =
         if bal.isSome():
           Opt.some(bal.get()[].encode())

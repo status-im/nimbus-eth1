@@ -29,6 +29,7 @@ export
   CoreDbErrorCode,
   CoreDbError,
   CoreDbPersistentTypes,
+  CoreDbRc,
   CoreDbRef,
   CoreDbTxRef,
   CoreDbType,
@@ -512,12 +513,12 @@ proc txFrameBegin*(db: CoreDbRef): CoreDbTxRef =
 
 proc txFrameBegin*(
     parent: CoreDbTxRef,
-    moveParentHashKeys = false
+    moveParentKeys = false
   ): CoreDbTxRef =
   ## Constructor
   ##
   let
-    aTx = parent.aTx.db.txFrameBegin(parent.aTx, moveParentHashKeys)
+    aTx = parent.aTx.db.txFrameBegin(parent.aTx, moveParentKeys)
 
   CoreDbTxRef(kvt: parent.kvt, aTx: aTx, blockHashFn: parent.blockHashFn)
 
