@@ -346,7 +346,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
 
 proc createAccessList*(header: Header,
                        com: CommonRef,
-                       chain: ForkedChainRef,
+                       txFrame: CoreDbTxRef,
                        args: TransactionArgs,
                        gasCap: GasInt): Result[AccessListResult, string] =
 
@@ -358,7 +358,6 @@ proc createAccessList*(header: Header,
   var args = args
 
   let
-    txFrame = chain.txFrame(header.computeBlockHash)
     parent  = ? txFrame.getBlockHeader(header.parentHash)
     vmState = BaseVMState.new(parent, header, com, txFrame)
     fork    = com.toEVMFork(forkDeterminationInfo(header.number, header.timestamp))
