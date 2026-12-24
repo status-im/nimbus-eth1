@@ -1869,6 +1869,40 @@ proc rpcMain*() =
 
     env.close()
 
+  suite "Remote Procedure Calls - fee history after a reorg":
+    var env = setupEnv(Prague)
+    let
+      client = env.client
+      chain = env.chain
+
+    # Two blocks at number 1: an empty one and one with three transactions
+    env.txPool.timestamp = EthTime.now()
+    let
+      emptyBlock = env.txPool.assembleBlock(chain.latestHash).expect("empty block").blk
+      emptyHash = emptyBlock.header.computeBlockHash
+    env.generateBlock()
+    doAssert (waitFor chain.importBlock(emptyBlock)).isOk
+
+    proc feeHistory(): Future[FeeHistoryResult] {.async.} =
+      await client.eth_feeHistory(w3Qty(1'u64), blockId(1), Opt.some(@[50.0]))
+
+    test "eth_feeHistory follows the head":
+      let full = await feeHistory()
+      check:
+        full.gasUsedRatio[0] > 0.0
+        full.reward.get[0][0] > 0.u256
+
+      check chain.forkChoice(emptyHash, zeroHash32).isOk
+      let empty = await feeHistory()
+      check:
+        empty.gasUsedRatio == @[0.0]
+        empty.reward.get[0][0] == 0.u256
+
+      check chain.forkChoice(env.blockHash, zeroHash32).isOk
+      check (await feeHistory()) == full
+
+    env.close()
+
   suite "Remote Procedure Calls - Osaka":
     var env = setupEnv(Osaka)
     env.generateBlock()
