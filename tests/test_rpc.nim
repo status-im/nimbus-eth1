@@ -1911,6 +1911,74 @@ proc rpcMain*() =
 
     env.close()
 
+  suite "Remote Procedure Calls - fork choice head":
+    var env = setupEnv(Prague)
+    let
+      client = env.client
+      chain = env.chain
+    env.generateBlock()
+    let block1 = chain.headBlock.expect("block 1")
+    env.generateBlock()
+    let block2 = chain.headBlock.expect("block 2")
+
+    # A sibling of block 1 with the same transactions, imported last
+    var sibling = block1
+    sibling.header.extraData = toExtraData([1'u8])
+    doAssert (waitFor chain.importBlock(sibling)).isOk
+    doAssert chain.latestHash == sibling.header.computeBlockHash
+
+    test "transactions are looked up on the head chain":
+      for blk in [block1, block2]:
+        let
+          txHash = blk.transactions[0].computeTxHash
+          blockHash = blk.header.computeBlockHash
+          receipt = await client.eth_getTransactionReceipt(txHash)
+          tx = await client.eth_getTransactionByHash(txHash)
+        check:
+          not receipt.isNil and receipt.blockHash == blockHash
+          not tx.isNil and tx.blockHash == Opt.some(blockHash)
+
+    test "block ranges reach the head":
+      let logs = await client.eth_getLogs(FilterOptions(
+        fromBlock: Opt.some(blockId(2)), toBlock: Opt.some(blockId(2))))
+      check logs.len == 0
+
+      let fees = await client.eth_feeHistory(w3Qty(1'u64), blockId(2), Opt.none(seq[float64]))
+      check fees.oldestBlock == w3Qty(2'u64)
+
+    test "an imported block is not used before the fork choice update":
+      let
+        acc = env.am[].getAccount(signer).tryGet()
+        tx = env.makeTx(acc.privateKey, Opt.some(zeroAddress), 1.u256, 30_000_000_000'u64)
+        txHash = tx.computeTxHash
+      check env.txPool.addTx(tx).isOk
+      env.txPool.timestamp = block2.header.timestamp + 1
+      let
+        block3 = env.txPool.assembleBlock(block2.header.computeBlockHash).
+          expect("block 3").blk
+        blockHash = block3.header.computeBlockHash
+      check:
+        block3.transactions.len == 1
+        (await chain.importBlock(block3)).isOk
+      env.txPool.removeNewBlockTxs(block3)
+
+      check:
+        chain.latestNumber == 3
+        (await client.eth_getTransactionReceipt(txHash)).isNil
+        (await client.eth_getTransactionByHash(txHash)).isNil
+      try:
+        discard await client.eth_getLogs(
+          FilterOptions(toBlock: Opt.some(blockId(3))))
+        check false
+      except RpcResponseError as exc:
+        check exc.code == -32602
+
+      check chain.forkChoice(blockHash, zeroHash32).isOk
+      let receipt = await client.eth_getTransactionReceipt(txHash)
+      check not receipt.isNil and receipt.blockHash == blockHash
+
+    env.close()
+
   suite "Remote Procedure Calls - Amsterdam":
     var env = setupEnv(Amsterdam)
     env.generateBlock()

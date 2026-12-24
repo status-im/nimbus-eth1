@@ -1151,12 +1151,13 @@ proc headerByHash*(c: ForkedChainRef, blockHash: Hash32): Result[Header, string]
   c.persistedHeaderByHash(blockHash)
 
 proc txDetailsByTxHash*(c: ForkedChainRef, txHash: Hash32): Result[(Hash32, uint64), string] =
-  ## Locate `txHash` on the `latest` lineage: `(block hash, index)`.
+  ## Locate `txHash` on the fork choice head lineage: `(block hash, index)`.
   ##
   ## Branch-local by construction: blocks above base carry their own tx hashes,
   ## so a sibling holding the same tx can neither shadow this one, nor take it
   ## down when pruned. The lookup on disk covers base and below.
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     let index = it.txHashes.find(txHash)
     if index >= 0:
       return ok((it.hash, uint64 index))

@@ -382,10 +382,10 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         # tag would be an enum (Earliest, Latest, Pending, Number), and all operations
         # would operate on this enum instead of raw strings. This change would need
         # to be done on every endpoint to be consistent.
-        let latestNumber = api.chain.latestHeader.number
+        let headNumber = api.chain.headNumber
         for tag in [filterOptions.fromBlock, filterOptions.toBlock]:
           if tag.isSome() and tag.get().kind == bidNumber and
-              base.BlockNumber(tag.get().number) > latestNumber:
+              base.BlockNumber(tag.get().number) > headNumber:
             raise invalidParams("block range extends beyond current head block")
 
         let

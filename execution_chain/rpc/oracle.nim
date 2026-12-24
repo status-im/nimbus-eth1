@@ -165,9 +165,7 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
 # retrievable blocks in the specified range then zero block count is returned with no error.
 proc resolveBlockRange(oracle: Oracle, blockId: BlockTag, numBlocks: uint64): Result[BlockRange, string] =
   # Get the chain's current head.
-  let
-    headBlock = oracle.chain.latestHeader
-    head = headBlock.number
+  let head = oracle.chain.headNumber
 
   var
     reqEnd: uint64

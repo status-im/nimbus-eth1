@@ -2226,11 +2226,22 @@ suite "ForkedChain transactions shared between branches":
       else:
         debugEcho "TX NOT FOUND: ", res.error
 
-    # `latest` is B3, so `shared` resolves on the B lineage. A2's copy of it
+    # No fork choice yet: the head is genesis, no imported block is canonical.
+    check chain.txDetailsByTxHash(shared).isErr
+
+    # The head is B3, so `shared` resolves on the B lineage. A2's copy of it
     # does not shadow B2's.
+    checkForkChoice(chain, B3, zeroHash32)
     block:
       checkTxIn(shared, B2)
     check chain.memoryTxHashesForBlock(A2.blockHash) == Opt.some(@[shared])
+
+    # Moving the head to A3 moves the lookup, though B3 was imported last.
+    checkForkChoice(chain, A3, zeroHash32)
+    check chain.latestHash == B3.blockHash
+    block:
+      checkTxIn(shared, A2)
+    check chain.txDetailsByTxHash(bOnly).isErr
 
     # Finalizing A2 prunes the B branch: `shared` survives in A2, `bOnly` goes.
     checkForkChoice(chain, A3, A2)
@@ -2253,6 +2264,7 @@ suite "ForkedChain transactions shared between branches":
     let blk2 = env.assemble(blk1.blockHash, 2)
     checkImportBlock(chain, blk2)
     check blk2.transactions.len == 1
+    checkForkChoice(chain, blk2, zeroHash32)
 
     check chain.serialize(chain.baseTxFrame).isOk
     env.com.db.persist(chain.baseTxFrame)
