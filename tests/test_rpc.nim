@@ -190,6 +190,7 @@ proc persistLoglessParent(chainDB: CoreDbTxRef) =
     number: getBlockHeader4514995().number - 1,
     ommersHash: EMPTY_UNCLE_HASH,
     transactionsRoot: getBlockHeader4514995().txRoot,
+    gasLimit: getBlockHeader4514995().gasLimit,
     receiptsRoot: EMPTY_UNCLE_HASH)) # any root but the empty one
 
 proc persistBlockWithoutTxs(chainDB: CoreDbTxRef) =
@@ -1352,6 +1353,32 @@ proc rpcMain*() =
         checkError prunedClient.debug_getRawBlock(id), -32602
 
       check (await prunedClient.eth_getTransactionReceipt(env.txHash)).isNil
+
+    test "eth_feeHistory rewards of a pruned block are pruned history":
+      let
+        header = getBlockHeader4514995()
+        one = w3Qty(1'u64)
+        median = Opt.some(@[50.0])
+      # The body and the receipts are not stored
+      checkError prunedClient.eth_feeHistory(one, blockId(header.number), median), 4444
+      # The body of the parent is stored, but its receipts are not
+      checkError fixtureClient.eth_feeHistory(one, blockId(header.number - 1), median), 4444
+      # One such block in the range is enough
+      checkError fixtureClient.eth_feeHistory(w3Qty(2'u64), "latest", median), 4444
+
+      let stored = await fixtureClient.eth_feeHistory(one, "latest", median)
+      check stored.reward.get(@[]).mapIt(it.len) == @[1]
+
+      # The fees and the gas used come from the header
+      let withoutRewards = await prunedClient.eth_feeHistory(
+        one, "latest", Opt.none(seq[float64]))
+      check:
+        withoutRewards.reward.isNone
+        withoutRewards.gasUsedRatio == stored.gasUsedRatio
+
+      # The genesis block has no transactions, so nothing is missing
+      let genesis = await client.eth_feeHistory(one, "earliest", median)
+      check genesis.reward.get(@[]) == @[@[0.u256]]
 
     test "debug_getRawBlockAccessList - Block before Amsterdam":
       try:
