@@ -576,6 +576,9 @@ proc blockFromTag*(chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = fal
       return err("query by hash not supported for this function")
     chain.blockByHash(blockTag.hash)
 
+func blockTag*(hash: Hash32): BlockTag =
+  BlockTag(kind: bidHash, hash: hash)
+
 proc blockOrPruned*(
     chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = false
 ): Result[Block, string] {.raises: [RpcResponseError].} =
@@ -584,7 +587,9 @@ proc blockOrPruned*(
   let blk = chain.blockFromTag(blockTag, noHash).valueOr:
     if noHash and blockTag.kind == bidHash:
       return err(error)
-    discard ?chain.headerFromTag(blockTag)
+    # Without a header the block is unknown, not pruned
+    chain.headerFromTag(blockTag).isOkOr:
+      return err(error)
     raise prunedHistory()
 
   ok(blk)

@@ -320,8 +320,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns BlockObject or nil when no block was found.
       let blockHash = data
 
-      let blk = api.chain.completeBlockOrPruned(
-          BlockTag(kind: bidHash, hash: blockHash)).valueOr:
+      let blk = api.chain.completeBlockOrPruned(blockTag(blockHash)).valueOr:
         return nil
 
       return populateBlockObject(
@@ -514,7 +513,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ##
       ## data: hash of a block
       ## Returns integer of the number of transactions in this block, or null when no block was found.
-      let blk = api.chain.blockOrPruned(BlockTag(kind: bidHash, hash: data)).valueOr:
+      let blk = api.chain.blockOrPruned(blockTag(data)).valueOr:
         return Opt.none(Quantity)
 
       Opt.some(Quantity(blk.transactions.len))
@@ -673,7 +672,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## quantity: integer of the transaction index position.
       ## Returns  requested transaction information.
       let index = uint64(quantity)
-      let blk = api.chain.blockOrPruned(BlockTag(kind: bidHash, hash: data)).valueOr:
+      let blk = api.chain.blockOrPruned(blockTag(data)).valueOr:
         return nil
 
       if index >= uint64(blk.transactions.len):

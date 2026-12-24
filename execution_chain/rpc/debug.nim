@@ -233,7 +233,7 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
       let
         (blockHash, txId) = chain.txDetailsByTxHash(txHash).valueOr:
           raise newException(ValueError, "Transaction not found")
-        blk = chain.blockOrPruned(BlockTag(kind: bidHash, hash: blockHash)).valueOr:
+        blk = chain.blockOrPruned(blockTag(blockHash)).valueOr:
           raise newException(ValueError, "Block not found")
 
       if blk.transactions.len <= int(txId):
