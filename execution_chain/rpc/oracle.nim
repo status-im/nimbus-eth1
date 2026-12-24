@@ -47,7 +47,8 @@ type
     receipts   : seq[StoredReceipt]
 
   CacheKey = object
-    number:      uint64
+    # Not the block number: a reorg puts another block at the same number
+    blockHash:   Hash32
     percentiles: seq[byte]
 
   # txGasAndReward is sorted in ascending order based on reward
@@ -199,24 +200,22 @@ proc resolveBlockRange(oracle: Oracle, blockId: BlockTag, numBlocks: uint64): Re
   ))
 
 proc getBlockContent(oracle: Oracle,
-                     blockNumber: uint64,
-                     blockTag: uint64,
+                     header: Header,
+                     blockHash: Hash32,
                      fullBlock: bool): Result[BlockContent, string] =
   var bc = BlockContent(
-    blockNumber: blockNumber
+    blockNumber: header.number,
+    header: header,
   )
-
-  bc.header = oracle.chain.headerByNumber(blockNumber.BlockNumber).valueOr:
-    return err(error)
 
   if not fullBlock:
     return ok(bc)
 
-  let blk = oracle.chain.blockByNumber(blockNumber.BlockNumber).valueOr:
+  let blk = oracle.chain.blockByHash(blockHash).valueOr:
     return err(error)
 
   bc.txs = blk.transactions
-  bc.receipts = oracle.chain.receiptsByBlockHash(bc.header.computeBlockHash).valueOr:
+  bc.receipts = oracle.chain.receiptsByBlockHash(blockHash).valueOr:
     return err(error)
 
   ok(bc)
@@ -317,13 +316,16 @@ proc feeHistory*(oracle: Oracle,
       break
 
     let
-      cacheKey = CacheKey(number: blockNumber, percentiles: percentileKey)
+      header = oracle.chain.headerByNumber(blockNumber).valueOr:
+        return err(error)
+      blockHash = header.computeBlockHash
+      cacheKey = CacheKey(blockHash: blockHash, percentiles: percentileKey)
       fr = oracle.historyCache.lruFetch(cacheKey)
 
     if fr.isOk:
       res.addToResult((blockNumber - oldestBlock).int, fr.get)
     else:
-      let bc = oracle.getBlockContent(blockNumber, blockNumber, fullBlock).valueOr:
+      let bc = oracle.getBlockContent(header, blockHash, fullBlock).valueOr:
         return err(error)
       let fees = oracle.processBlock(bc, rewardPercentiles)
       discard oracle.historyCache.lruAppend(cacheKey, fees, 2048)
