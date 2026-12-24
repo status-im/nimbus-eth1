@@ -187,10 +187,19 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
     # https://ethereum.github.io/execution-apis/api/methods/debug_getRawBlock
     proc debug_getRawBlock(blockTag: BlockTag): seq[byte] {.raises: [RpcResponseError].} =
       ## Returns an RLP-encoded block.
-      let blockFromTag = chain.blockFromTag(blockTag).valueOr:
-        raise invalidParams(error)
+      let
+        header = chain.headerFromTag(blockTag).valueOr:
+          raise invalidParams(error)
+        blk = chain.blockFromTag(blockTag).valueOr:
+          raise prunedHistory()
 
-      RlpBuf.encode(blockFromTag)
+      # Uncles and withdrawals that are not stored read back as empty lists.
+      if (blk.uncles.len == 0 and header.ommersHash != EMPTY_UNCLE_HASH) or
+          (blk.withdrawals.get(@[]).len == 0 and
+          header.withdrawalsRoot.get(EMPTY_ROOT_HASH) != EMPTY_ROOT_HASH):
+        raise prunedHistory()
+
+      RlpBuf.encode(blk)
 
     # https://ethereum.github.io/execution-apis/api/methods/debug_getRawHeader
     proc debug_getRawHeader(blockTag: BlockTag): seq[byte] {.raises: [RpcResponseError, RlpError].} =
@@ -200,13 +209,12 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
       RlpBuf.encode(header, seq[byte])
 
     # https://ethereum.github.io/execution-apis/api/methods/debug_getRawReceipts
-    proc debug_getRawReceipts(blockTag: BlockTag): seq[seq[byte]] {.raises: [RpcResponseError, RlpError].} =
+    proc debug_getRawReceipts(blockTag: BlockTag): seq[seq[byte]] {.raises: [RpcResponseError, ValueError].} =
       ## Returns an array of EIP-2718 binary-encoded receipts.
       let header = chain.headerFromTag(blockTag).valueOr:
         raise invalidParams(error)
-      let txFrame = chain.txFrame(header)
       var res: seq[seq[byte]]
-      for receipt in txFrame.getReceipts(header.receiptsRoot):
+      for receipt in chain.receiptsOrPruned(header):
         res.add RlpBuf.encode(receipt.to(Receipt))
 
       res
