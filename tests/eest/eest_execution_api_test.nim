@@ -25,8 +25,6 @@ const skipFiles = [
   "txpool_contentFrom",
   "txpool_content",
   "testing_commitBlockV1",
-  "eth_getHeaderByNumber",
-  "eth_getHeaderByHash",
   "eth_capabilities",
   "debug_traceTransaction",
   "debug_traceCall",
