@@ -245,6 +245,7 @@ func chainConfigForNetwork*(id: NetworkId): ChainConfig =
       osakaTime:           Opt.some(1_764_798_551.EthTime),  # 2025-12-03 21:49:11 UTC
       bpo1Time:            Opt.some(1_765_290_071.EthTime),  # 2025-12-09 14:21:11 UTC
       bpo2Time:            Opt.some(1_767_747_671.EthTime),  # 2026-01-07 01:01:11 UTC
+      amsterdamTime:       Opt.some(1_800_974_423.EthTime),  # 2027-01-26 02:40:23 UTC
       depositContractAddress: Opt.some(MAINNET_DEPOSIT_CONTRACT_ADDRESS),
       blobSchedule:        defaultBlobSchedule(),
     )
