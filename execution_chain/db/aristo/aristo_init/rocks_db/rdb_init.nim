@@ -111,7 +111,8 @@ proc init*(rdb: var RdbInst, opts: DbOptions, baseDb: RocksDbInstanceRef) =
   rdb.threadSafeCaches = opts.threadSafeCaches
 
   rdb.vtxCol = baseDb.db.getColFamily($VtxCF).valueOr:
-    raiseAssert "Cannot initialise VtxCF descriptor: " & error
+    baseDb.db.getColFamily($LegacyVtxCF).valueOr:
+      raiseAssert "Cannot initialise VtxCF descriptor: " & error
 
 proc close*(rdb: var RdbInst, wipe: bool) =
   ## Destructor

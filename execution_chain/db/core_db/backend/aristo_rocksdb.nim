@@ -14,6 +14,7 @@ import
   std/[os, sequtils],
   chronicles,
   rocksdb,
+  rocksdb/lib/librocksdb,
   results,
   ../../aristo/aristo_init/[rocks_db as use_ari, persistent],
   ../../kvt/kvt_init/[rocks_db as use_kvt, persistent],
@@ -61,7 +62,55 @@ proc toDbOpts*(opts: DbOptions): DbOptionsRef =
   dbOpts.maxSubcompactions = dbOpts.maxBackgroundJobs
   dbOpts
 
-proc toCfOpts*(opts: DbOptions, cache: CacheRef, bulk: bool): ColFamilyOptionsRef =
+proc vtxKeyCompare(
+    state: pointer, a: cstring, aLen: csize_t, b: cstring, bLen: csize_t
+): cint {.cdecl, gcsafe, raises: [].} =
+  ## Orders the vertex keys of each trie by numeric vertex id.
+  ##
+  ## A key is `rootLen | root | vid` where `root` and `vid` are big-endian
+  ## integers without leading zeros and `vid` is left out for the root vertex
+  ## itself (see `blobify(RootedVertexID)`). The children of a branch have
+  ## consecutive ids, but in bytewise order every longer id starting with the
+  ## bytes `01 00` sorts between vertex `0x0100` and its sibling `0x0101`,
+  ## which scatters siblings across the column family.
+  ##
+  ## The comparison has three steps:
+  ## * The first `rootLen + 1` bytes are compared bytewise, which groups the
+  ##   keys by trie in the same order as before.
+  ## * When they are equal the shorter key sorts first, because without
+  ##   leading zeros a shorter `vid` is a smaller number.
+  ## * Keys of equal length are compared bytewise on the remaining `vid`
+  ##   bytes, which is numeric order for equal lengths.
+  ##
+  ## `p` is capped at the length of the shorter key so that truncated keys and
+  ## the empty key of the admin record never read out of bounds. The result is
+  ## a total order over arbitrary byte strings in which only identical keys
+  ## compare equal, as RocksDB requires.
+  let
+    x = cast[ptr UncheckedArray[byte]](a)
+    y = cast[ptr UncheckedArray[byte]](b)
+    n = int(min(aLen, bLen))
+    p = if n == 0: 0 else: min(n, int(x[0]) + 1)
+    c = cmpMem(x, y, p)
+  if c != 0:
+    cint(c)
+  elif aLen != bLen:
+    cint(cmp(aLen, bLen))
+  else:
+    cint(cmpMem(x[p].addr, y[p].addr, n - p))
+
+proc vtxKeyName(state: pointer): cstring {.cdecl, gcsafe, raises: [].} =
+  "nimbus.VertexKeyOrder"
+
+proc vtxKeyDestroy(state: pointer) {.cdecl, gcsafe, raises: [].} =
+  discard
+
+let vtxKeyComparator =
+  rocksdb_comparator_create(nil, vtxKeyDestroy, vtxKeyCompare, vtxKeyName)
+
+proc toCfOpts*(
+    opts: DbOptions, cache: CacheRef, bulk: bool, vtxKeyOrder = false
+): ColFamilyOptionsRef =
   let tableOpts = defaultTableOptions(autoClose = true)
   # This bloom filter helps avoid having to read multiple SST files when looking
   # for a value.
@@ -156,20 +205,18 @@ proc toCfOpts*(opts: DbOptions, cache: CacheRef, bulk: bool): ColFamilyOptionsRe
   cfOpts.ttl = 0
   cfOpts.periodicCompactionSeconds = 0
 
+  if vtxKeyOrder:
+    rocksdb_options_set_comparator(cfOpts.cPtr, vtxKeyComparator)
+
   cfOpts
 
 # ------------------------------------------------------------------------------
 # Public constructor
 # ------------------------------------------------------------------------------
 
-proc newRocksDbCoreDbRef*(basePath: string, opts: DbOptions, wipe = false): CoreDbRef =
-  # Single rocksdb database with separate column families for mpt/kvt
-
-  # The same column family options are used for all column families meaning that
-  # the options are a compromise between the various write and access patterns
-  # of what's stored in there - there's room for improvement here!
-
-  # Legacy support: adm CF, if it exists
+proc openInstance*(
+    basePath: string, opts: DbOptions, wipe: bool, vtxCFs: openArray[AristoCFs]
+): Result[RocksDbInstanceRef, string] =
   let
     cache =
       if opts.blockCacheSize > 0:
@@ -188,17 +235,37 @@ proc newRocksDbCoreDbRef*(basePath: string, opts: DbOptions, wipe = false): Core
       else:
         nil
     dbOpts = opts.toDbOpts()
-    acfOpts = opts.toCfOpts(cache, true)
     # The KVT is is not bulk-flushed so we have to use a skiplist memtable for
     # it
     kcfOpts = opts.toCfOpts(cache, false)
 
     cfDescs =
-      @[($AristoCFs.VtxCF, acfOpts)] & KvtCFs.items().toSeq().mapIt(($it, kcfOpts))
-    baseDb = RocksDbInstanceRef.open(basePath, dbOpts, cfDescs, wipe).expect(
-        "Open database from " & basePath
-      )
+      vtxCFs.mapIt(($it, opts.toCfOpts(cache, true, it == VtxCF))) &
+      KvtCFs.items().toSeq().mapIt(($it, kcfOpts))
+  RocksDbInstanceRef.open(basePath, dbOpts, cfDescs, wipe)
 
+proc newRocksDbCoreDbRef*(basePath: string, opts: DbOptions, wipe = false): CoreDbRef =
+  # Single rocksdb database with separate column families for mpt/kvt
+
+  # The same column family options are used for all column families meaning that
+  # the options are a compromise between the various write and access patterns
+  # of what's stored in there - there's room for improvement here!
+
+  # Legacy support: adm CF, if it exists
+  let
+    cfs =
+      if wipe:
+        newSeq[string]()
+      else:
+        basePath.columnFamilies().expect("Column families of " & basePath)
+    legacy = $LegacyVtxCF in cfs
+  if legacy and $VtxCF in cfs:
+    raiseAssert "Unfinished vertex order migration in " & basePath &
+      ", start the execution client to finish it"
+
+  let
+    baseDb = openInstance(basePath, opts, wipe, [if legacy: LegacyVtxCF else: VtxCF])
+      .expect("Open database from " & basePath)
     adb = AristoDbRef.init(opts, baseDb).valueOr:
       raiseAssert "Could not initialize aristo: " & $error
     kdb = KvtDbRef.init(opts, baseDb)

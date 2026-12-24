@@ -56,7 +56,8 @@ type
 
   AristoCFs* = enum
     ## Column family symbols/handles and names used on the database
-    VtxCF = "AriVtx"                   ## Vertex column family name
+    VtxCF = "AriVtxV2"                 ## Vertex column family name
+    LegacyVtxCF = "AriVtx"
 
   RdbLruCounter* = array[bool, Atomic[uint64]]
 

@@ -54,7 +54,7 @@ proc openBaseDb(basePath: string, opts: DbOptions, wipe = false): RocksDbInstanc
       nil
 
   RocksDbInstanceRef
-    .open(basePath, opts.toDbOpts(), @[($VtxCF, opts.toCfOpts(cache, true))], wipe)
+    .open(basePath, opts.toDbOpts(), @[($VtxCF, opts.toCfOpts(cache, true, true))], wipe)
     .expect("open benchmark RocksDB")
 
 proc openAristoDb(basePath: string, opts: DbOptions, wipe = false): AristoDbRef =
