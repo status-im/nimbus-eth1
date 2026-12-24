@@ -187,17 +187,8 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
     # https://ethereum.github.io/execution-apis/api/methods/debug_getRawBlock
     proc debug_getRawBlock(blockTag: BlockTag): seq[byte] {.raises: [RpcResponseError].} =
       ## Returns an RLP-encoded block.
-      let
-        header = chain.headerFromTag(blockTag).valueOr:
-          raise invalidParams(error)
-        blk = chain.blockFromTag(blockTag).valueOr:
-          raise prunedHistory()
-
-      # Uncles and withdrawals that are not stored read back as empty lists.
-      if (blk.uncles.len == 0 and header.ommersHash != EMPTY_UNCLE_HASH) or
-          (blk.withdrawals.get(@[]).len == 0 and
-          header.withdrawalsRoot.get(EMPTY_ROOT_HASH) != EMPTY_ROOT_HASH):
-        raise prunedHistory()
+      let blk = chain.completeBlockOrPruned(blockTag).valueOr:
+        raise invalidParams(error)
 
       RlpBuf.encode(blk)
 
@@ -242,7 +233,7 @@ proc setupDebugRpc*(com: CommonRef, txPool: TxPoolRef, server: RpcServer) =
       let
         (blockHash, txId) = chain.txDetailsByTxHash(txHash).valueOr:
           raise newException(ValueError, "Transaction not found")
-        blk = chain.blockByHash(blockHash).valueOr:
+        blk = chain.blockOrPruned(blockTag(blockHash)).valueOr:
           raise newException(ValueError, "Block not found")
 
       if blk.transactions.len <= int(txId):

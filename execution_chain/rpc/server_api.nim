@@ -323,7 +323,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getBlockByHash(
       data: Hash32, fullTransactions: bool
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       ## Returns information about a block by hash.
       ##
       ## data: Hash of a block.
@@ -331,7 +331,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns BlockObject or nil when no block was found.
       let blockHash = data
 
-      let blk = api.chain.blockByHash(blockHash).valueOr:
+      let blk = api.chain.completeBlockOrPruned(blockTag(blockHash)).valueOr:
         return nil
 
       return populateBlockObject(
@@ -340,13 +340,13 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getBlockByNumber(
       blockTag: BlockTag, fullTransactions: bool
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       ## Returns information about a block by block number.
       ##
       ## blockTag: integer of a block number, or the string "earliest", "latest" or "pending", as in the default block parameter.
       ## fullTransactions: If true it returns the full transaction objects, if false only the hashes of the transactions.
       ## Returns BlockObject or nil when no block was found.
-      let blk = api.blockFromTag(blockTag, noHash = true).valueOr:
+      let blk = api.chain.completeBlockOrPruned(blockTag, noHash = true).valueOr:
         return nil
 
       let blockHash = blk.header.computeBlockHash
@@ -503,24 +503,26 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       for k in am[].addresses:
         result.add k
 
-    proc eth_getBlockTransactionCountByHash(data: Hash32): Opt[Quantity] =
+    proc eth_getBlockTransactionCountByHash(
+      data: Hash32
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of transactions in a block from a block matching the given block hash.
       ##
       ## data: hash of a block
       ## Returns integer of the number of transactions in this block, or null when no block was found.
-      let blk = api.chain.blockByHash(data).valueOr:
+      let blk = api.chain.blockOrPruned(blockTag(data)).valueOr:
         return Opt.none(Quantity)
 
       Opt.some(Quantity(blk.transactions.len))
 
     proc eth_getBlockTransactionCountByNumber(
       blockTag: BlockTag
-    ): Opt[Quantity] =
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of transactions in a block from a block matching the given block number.
       ##
       ## blockTag: integer of a block number, or the string "latest", "earliest" or "pending", see the default block parameter.
       ## Returns integer of the number of transactions in this block, or null when no block was found.
-      let blk = api.blockFromTag(blockTag, noHash = true).valueOr:
+      let blk = api.chain.blockOrPruned(blockTag, noHash = true).valueOr:
         return Opt.none(Quantity)
 
       Opt.some(Quantity(blk.transactions.len))
@@ -660,14 +662,14 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getTransactionByBlockHashAndIndex(
       data: Hash32, quantity: Quantity
-    ): TransactionObject =
+    ): TransactionObject {.raises: [RpcResponseError].} =
       ## Returns information about a transaction by block hash and transaction index position.
       ##
       ## data: hash of a block.
       ## quantity: integer of the transaction index position.
       ## Returns  requested transaction information.
       let index = uint64(quantity)
-      let blk = api.chain.blockByHash(data).valueOr:
+      let blk = api.chain.blockOrPruned(blockTag(data)).valueOr:
         return nil
 
       if index >= uint64(blk.transactions.len):
@@ -684,13 +686,13 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getTransactionByBlockNumberAndIndex(
       quantityTag: BlockTag, quantity: Quantity
-    ): TransactionObject =
+    ): TransactionObject {.raises: [RpcResponseError].} =
       ## Returns information about a transaction by block number and transaction index position.
       ##
       ## quantityTag: a block number, or the string "earliest", "latest" or "pending", as in the default block parameter.
       ## quantity: the transaction index position.
       let index = uint64(quantity)
-      let blk = api.blockFromTag(quantityTag, noHash = true).valueOr:
+      let blk = api.chain.blockOrPruned(quantityTag, noHash = true).valueOr:
         return nil
 
       if index >= uint64(blk.transactions.len):
@@ -756,11 +758,9 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           "requireCanonical is a pre-merge concept and is not supported")
 
       let
-        header = api.headerFromTag(quantityTag).valueOr:
+        blk = api.chain.blockOrPruned(quantityTag).valueOr:
           return Opt.none(seq[ReceiptObject])
-        blk = api.blockFromTag(quantityTag).valueOr:
-          raise prunedHistory()
-        receipts = api.chain.receiptsOrPruned(header)
+        receipts = api.chain.receiptsOrPruned(blk.header)
 
       if blk.transactions.len == 0:
         return Opt.some(newSeq[ReceiptObject]())
