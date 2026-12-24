@@ -962,6 +962,28 @@ proc rpcMain*() =
         call.string == latestCall.string
         accessList.string == latestAccessList.string
 
+    test "eth_createAccessList returns the access list of a failed call":
+      # PUSH1 5 SLOAD, PUSH20 extraAddress BALANCE, PUSH1 0 PUSH1 0, then
+      # RETURN or REVERT: both access the same state and use the same gas.
+      let
+        code = "600554" & "73" & extraAddress.toHex & "31" & "60006000"
+        returns = TransactionArgs(
+          `from`: Opt.some(signer),
+          gas: Opt.some(w3Qty(100000'u)),
+          input: Opt.some(hexToSeqByte(code & "f3")))
+        reverts = TransactionArgs(
+          `from`: Opt.some(signer),
+          gas: Opt.some(w3Qty(100000'u)),
+          input: Opt.some(hexToSeqByte(code & "fd")))
+        expected = await client.eth_createAccessList(returns, "latest")
+        res = await client.eth_createAccessList(reverts, "latest")
+      check:
+        expected.error.isNone
+        expected.accessList.len == 2
+        res.accessList == expected.accessList
+        res.gasUsed == expected.gasUsed
+        res.error == Opt.some("execution reverted")
+
     test "blob fee without blob hashes and empty blob hashes are rejected":
       const
         missingHashes = "blob transaction missing blob hashes"
