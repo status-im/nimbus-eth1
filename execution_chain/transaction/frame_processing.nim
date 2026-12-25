@@ -247,19 +247,20 @@ proc executeFrame(vmState: BaseVMState,
       resolvedTarget == tx.sender and
       targetCodeHash == EMPTY_CODE_HASH and
       hasSetDelegateSelector(frame.data):
-    var
-      accessListSnapshot = ledger.copyAccessList()
     let
+      accessListSnapshot = ledger.accessListSnapshot()
       status = executeDefaultSetDelegateCode(vmState, frame, gasMeter).valueOr:
         vmState.restoreFrameContext(entrySnapshot)
         vmState.frameOutcomeFailure(executionBudget)
-        ledger.restoreAccessList(accessListSnapshot)
+        # There will be no self destruct in the access list
+        ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
         return
 
     if status == FRAME_STATUS_SUCCESS:
       vmState.commitPendingDelegations()
     else:
-      ledger.restoreAccessList(accessListSnapshot)
+      # There will be no self destruct in the access list
+      ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
 
     vmState.frameOutcome(status,
       executionBudget - gasMeter.executionGasLeft,
@@ -309,14 +310,15 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
     tx = vmState.getTransaction()
     verifier = resolveFrameTarget(tx[], frame)
     ledger = vmState.ledger
+    accessListSnapshot = ledger.accessListSnapshot()
 
   var
     gasMeter = GasMeter.init(frame.gasLimit)
-    # TODO: Optimize without copying?
-    accessListSnapshot = ledger.copyAccessList()
 
   defer:
-    ledger.restoreAccessList(accessListSnapshot)
+    # The execution is is static mode, so there will be no
+    # self destruct in the access list.
+    ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
 
   for c in activePrecompiles(vmState.fork):
     ledger.accessList(c)
@@ -501,17 +503,14 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
       continue
 
     var
-      # TODO: Optimize without copying?
-      accessListSnapshot = ledger.copyAccessList()
-      selfDestructSnapshot = ledger.copySelfDestruct()
+      accessListSnapshot = ledger.accessListSnapshot()
 
     let
       refundCounter = executeFrame(vmState, frame)
       receipt = vmState.latestFrameReceipt()
 
     if receipt.status == FRAME_STATUS_FAILURE:
-      ledger.restoreAccessList(accessListSnapshot)
-      ledger.restoreSelfDestruct(selfDestructSnapshot)
+      ledger.accessListRollback(accessListSnapshot)
       if frame.mode == VERIFY_MODE:
         breakLoopErr("VERIFY frame failed: " & vmState.frameCtx.error)
 
