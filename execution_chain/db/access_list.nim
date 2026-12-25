@@ -9,7 +9,8 @@
 # according to those terms.
 
 import
-  std/[tables, sets],
+  std/[algorithm, tables, sets],
+  stew/byteutils,
   stint,
   eth/common/[addresses, transactions]
 
@@ -42,6 +43,7 @@ type
 func toStorageKeys(slots: SlotSet): seq[Bytes32] =
   for slot in slots:
     result.add slot.to(Bytes32)
+  result.sort(proc(x, y: Bytes32): int = cmp(x.data, y.data))
 
 func addJournal(al: var LedgerAccessList, kind: JournalKind, address: Address) =
   al.journal.add JournalEntry(kind: kind, address: address)
@@ -114,6 +116,8 @@ func clear*(al: var LedgerAccessList) {.inline.} =
 # ------------------------------------------------------------------------------
 
 func getAccessList*(al: LedgerAccessList): AccessList =
+  ## The access list sorted by address, and the storage keys of each address
+  ## sorted by value.
   for address, slots in al.storageKeys:
     result.add transactions.AccessPair(
       address    : address,
@@ -124,6 +128,7 @@ func getAccessList*(al: LedgerAccessList): AccessList =
       result.add transactions.AccessPair(
         address: address,
       )
+  result.sort(proc(x, y: AccessPair): int = cmp(x.address.data, y.address.data))
 
 func equal*(al: LedgerAccessList, other: LedgerAccessList): bool =
   # Only compare addresses and storageKeys
