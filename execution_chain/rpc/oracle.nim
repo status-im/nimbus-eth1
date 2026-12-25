@@ -10,7 +10,6 @@
 import
   std/[hashes, algorithm],
   json_rpc/errors,
-  eth/eip1559,
   stew/keyed_queue,
   stew/endians2,
   results,
@@ -18,6 +17,7 @@ import
   ../common/common,
   ../core/eip4844,
   ../core/eip7691,
+  ../core/gaslimit,
   ../core/chain/forked_chain
 
 from ./rpc_types import
@@ -86,10 +86,7 @@ func toBytes(list: openArray[float64]): seq[byte] =
 
 func calcBaseFee(com: CommonRef, bc: BlockContent): UInt256 =
   if com.isLondonOrLater(bc.blockNumber + 1, bc.header.timestamp):
-    calcEip1599BaseFee(
-      bc.header.gasLimit,
-      bc.header.gasUsed,
-      bc.header.baseFeePerGas.get(0.u256))
+    com.calcEip1599BaseFee(bc.header)
   else:
     0.u256
 
@@ -139,6 +136,9 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
     )
     prevUsed = bc.receipts[i].cumulativeGasUsed
 
+  # The percentiles are of the gas used by the transactions. From Amsterdam on,
+  # the gas used in the header is a different number.
+  let receiptGas = prevUsed
 
   sorter.sort(proc(a, b: TxGasAndReward): int =
     if a.reward >= b.reward: 1
@@ -150,7 +150,7 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
     sumGasUsed = sorter[0].gasUsed
 
   for i, p in percentiles:
-    let thresholdGasUsed = uint64(float64(bc.header.gasUsed) * p / 100.0'f64)
+    let thresholdGasUsed = uint64(float64(receiptGas) * p / 100.0'f64)
     while sumGasUsed < thresholdGasUsed and txIndex < bc.txs.len-1:
       inc txIndex
       sumGasUsed += sorter[txIndex].gasUsed
