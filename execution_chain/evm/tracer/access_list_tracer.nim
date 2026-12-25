@@ -10,7 +10,7 @@
 
 import
   std/[sets],
-  eth/common/eth_types as common,
+  eth/common/eth_types,
   ".."/[types, stack],
   ../interpreter/op_codes,
   ../../db/access_list,
@@ -18,11 +18,11 @@ import
 
 type
   AccessListTracer* = ref object of TracerRef
-    list: access_list.AccessList
+    list: LedgerAccessList
     excl: HashSet[EthAddress]
 
 proc new*(T: type AccessListTracer,
-          acl: common.AccessList,
+          acl: AccessList,
           sender: Address,
           to: Address,
           precompiles: openArray[Address]): T =
@@ -66,5 +66,5 @@ method captureOpStart*(act: AccessListTracer, c: Computation,
 func equal*(alt: AccessListTracer, other: AccessListTracer): bool =
   alt.list.equal(other.list)
 
-func accessList*(alt: AccessListTracer): common.AccessList =
+func accessList*(alt: AccessListTracer): AccessList =
   alt.list.getAccessList()
