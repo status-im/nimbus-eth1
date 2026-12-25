@@ -12,7 +12,7 @@ import
   web3/eth_api,
   stew/byteutils,
   json_rpc/[rpcserver, rpcclient],
-  eth/rlp,
+  eth/[eip1559, rlp],
   eth/common/[transaction_utils, addresses],
   ../execution_api/engine_client,
   ../execution_chain/[constants, transaction, conf, version_info],
@@ -20,12 +20,12 @@ import
   ../execution_chain/db/[ledger, storage_types],
   ../execution_chain/pruner/db_utils,
   ../execution_chain/sync/wire_protocol,
-  ../execution_chain/core/[tx_pool, chain, pow/difficulty],
+  ../execution_chain/core/[tx_pool, chain, block_import, pow/difficulty],
   ../execution_chain/core/pooled_txs_rlp,
   ../execution_chain/core/eip4844,
   ../execution_chain/utils/utils,
   ../execution_chain/[common, rpc],
-  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common, params],
+  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common, params, oracle],
   ../execution_chain/beacon/web3_eth_conv,
   ../execution_chain/core/gaslimit,
   ../execution_chain/evm/[state, types],
@@ -435,6 +435,30 @@ proc generateBlock(env: var TestEnv) =
   env.contractTxHash = tx3.computeTxHash
   env.blockHash = blk.header.computeBlockHash
   chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
+
+proc generateTwoTipsBlock(env: var TestEnv): Block =
+  ## A block with one transfer with a low tip and five with a high tip. The
+  ## first one creates an account, which costs state gas in Amsterdam.
+  let acc = env.am[].getAccount(signer).tryGet()
+  for i in 0 .. 5:
+    let tx = signTransaction(Transaction(
+      txType: TxLegacy,
+      chainId: env.chainId,
+      nonce: AccountNonce(env.nonce),
+      gasPrice: (if i == 0: 30_000_000_000 else: 40_000_000_000).u256,
+      gasLimit: 400_000.GasInt,
+      to: Opt.some(if i == 0: extraAddress else: contractAddress),
+      value: 1.u256), acc.privateKey, eip155 = true)
+    inc env.nonce
+    env.txPool.addTx(tx).expect("transaction added")
+
+  env.txPool.timestamp = EthTime.now()
+  let blk = env.txPool.assembleBlock(env.chain.latestHash).expect("block").blk
+  doAssert blk.transactions.len == 6
+  doAssert (waitFor env.chain.importBlock(blk)).isOk
+  env.chain.forkChoice(
+    blk.header.computeBlockHash, zeroHash32, zeroHash32).expect("ok")
+  blk
 
 func contractsInConfig(c: ConfigObject, contracts: openArray[addresses.Address]): bool =
   for z in contracts:
@@ -2022,6 +2046,62 @@ proc rpcMain*() =
       check (await feeHistory()) == full
 
     env.close()
+
+  suite "Remote Procedure Calls - fee history gas":
+    # From Amsterdam on, the gas used in the header is not the sum of the gas
+    # used by the transactions.
+    var
+      pragueEnv = setupEnv(Prague)
+      amsterdamEnv = setupEnv(Amsterdam)
+    let
+      pragueBlock = pragueEnv.generateTwoTipsBlock()
+      amsterdamBlock = amsterdamEnv.generateTwoTipsBlock()
+
+      londonParams = makeConfig(
+        @["--network:tests/trace_compat/genesis.json"]).computeNetworkParams()
+      london = londonParams.config.londonBlock.expect("London block")
+      londonChain = ForkedChainRef.init(setupCom(londonParams))
+    doAssert (waitFor importRlpBlocks(
+      "tests/trace_compat/chain.rlp", londonChain, finalize = true)).isOk
+
+    proc checkRewards(env: TestEnv, blk: Block, sameGas: bool) {.async.} =
+      let
+        receipts = env.chain.receiptsByBlockHash(
+          blk.header.computeBlockHash).expect("receipts")
+        receiptGas = receipts[^1].cumulativeGasUsed
+        baseFee = blk.header.baseFeePerGas
+        low = blk.transactions[0].effectiveGasTip(baseFee)
+        high = blk.transactions[1].effectiveGasTip(baseFee)
+        fees = await env.client.eth_feeHistory(
+          w3Qty(1'u64), "latest", Opt.some(@[10.0, 75.0, 100.0]))
+      check:
+        (blk.header.gasUsed == receiptGas) == sameGas
+        # The first transaction used less than three quarters of the gas
+        receipts[0].cumulativeGasUsed * 4 < receiptGas * 3
+        fees.reward.get(@[]) == @[@[low, high, high]]
+        # The ratio is the one of the header
+        abs(fees.gasUsedRatio[0] -
+          blk.header.gasUsed.float64 / blk.header.gasLimit.float64) < 1e-9
+
+    test "eth_feeHistory reward percentiles before Amsterdam":
+      await checkRewards(pragueEnv, pragueBlock, sameGas = true)
+
+    test "eth_feeHistory reward percentiles in Amsterdam use the receipt gas":
+      await checkRewards(amsterdamEnv, amsterdamBlock, sameGas = false)
+
+    test "eth_feeHistory next base fee before London":
+      let
+        header = londonChain.headerByNumber(london).expect("London header")
+        oracle = Oracle.new(londonChain)
+      check:
+        header.baseFeePerGas == Opt.some(EIP1559_INITIAL_BASE_FEE)
+        oracle.feeHistory(1, blockId(london - 1), []).expect("fees").
+          baseFeePerGas == @[0.u256, EIP1559_INITIAL_BASE_FEE]
+        oracle.feeHistory(1, blockId(london - 2), []).expect("fees").
+          baseFeePerGas == @[0.u256, 0.u256]
+
+    pragueEnv.close()
+    amsterdamEnv.close()
 
   suite "Remote Procedure Calls - Osaka":
     var env = setupEnv(Osaka)
