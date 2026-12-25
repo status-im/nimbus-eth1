@@ -21,7 +21,7 @@ import
   ../concurrency/maybe_owned,
   ../constants,
   ../block_access_list/[bal_overlay, bal_utils],
-  ./[access_list as ac_access_list, core_db, storage_types],
+  ./[access_list, core_db, storage_types],
   ./aristo/[aristo_blobify, aristo_desc]
 
 logScope:
@@ -208,6 +208,9 @@ type
       ## is that a separate ledger instance is used for each transaction each having
       ## its own overlay instance for the given BAL index.
 
+    accessList: LedgerAccessList
+      ## Journaled access list of address, slot and self destruct.
+
   ReadOnlyLedger* = distinct LedgerRef
 
   LedgerSpRef* = ref object
@@ -216,8 +219,8 @@ type
       ## The length of the ledger's undo journal at the moment this save point
       ## began. `rollback` pops the journal back to this index (applying the
       ## entries in reverse); `commit` leaves the entries in place.
-    selfDestruct: HashSet[Address]
-    accessList: ac_access_list.AccessList
+    accessListJournalIndex: int
+      ## Similar with journalIndex, but for LedgerAccessList
     pendingCode: Table[Hash32, CodeBytesRef]
       ## Executed initcode awaiting successful commit of all enclosing frames.
     writtenCode: Table[Hash32, CodeBytesRef]
@@ -620,6 +623,7 @@ proc beginSavePoint*(ledger: LedgerRef): LedgerSpRef =
   let savePoint = LedgerSpRef(
     parentSavePoint: ledger.savePoint,
     journalIndex: ledger.journal.len,
+    accessListJournalIndex: ledger.accessList.snapshot(),
   )
 
   ledger.savePoint = savePoint
@@ -631,6 +635,8 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   # Any child transaction must be committed or rolled-back before
   # its parent transactions:
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
+
+  ledger.accessList.rollback(savePoint.accessListJournalIndex)
 
   # Pop the undo journal back to this save point's index, applying the entries
   # in reverse: restore each changed field and delete the accounts that were
@@ -686,8 +692,6 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
 
   ledger.savePoint = savePoint.parentSavePoint
-  ledger.savePoint.accessList.mergeAndReset(savePoint.accessList)
-  ledger.savePoint.selfDestruct.mergeAndReset(savePoint.selfDestruct)
   ledger.savePoint.writtenCode.mergeAndReset(savePoint.writtenCode)
   ledger.savePoint.pendingDelegations.mergeAndReset(savePoint.pendingDelegations)
 
@@ -709,6 +713,7 @@ proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   ledger.cache.reset()
   ledger.cache2.reset()
   ledger.journal.reset()
+  ledger.accessList.clear()
 
 proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef, storeSlotHash: bool, collectWitness = false, stateless = false): LedgerRef =
   new result
@@ -735,6 +740,7 @@ proc reinit*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
   ledger.heldCode.reset()
   ledger.witnessKeys.clear()
   ledger.savePoint.writtenCode.clear()
+  ledger.accessList.clear()
 
 proc getCodeHash*(ledger: LedgerRef, address: Address): Hash32 =
   const noCodeHash = default(Hash32)
@@ -1145,7 +1151,7 @@ proc selfDestruct*(ledger: LedgerRef, address: Address) =
   acc = ledger.makeDirty(address, acc)
   acc.statement.balance = 0'u256
   acc.flags.incl SelfDestructed
-  ledger.savePoint.selfDestruct.incl address
+  ledger.accessList.selfDestruct address
 
 proc selfDestruct6780*(ledger: LedgerRef, address: Address): bool =
   # EIP-6780: SELFDESTRUCT, same but only if it's a newly created contract
@@ -1160,7 +1166,7 @@ proc selfDestruct6780*(ledger: LedgerRef, address: Address): bool =
     let acc = ledger.makeDirty(address, acc)
     acc.statement.balance = 0'u256
     acc.flags.incl SelfDestructed
-    ledger.savePoint.selfDestruct.incl address
+    ledger.accessList.selfDestruct address
 
     true
   else:
@@ -1176,14 +1182,14 @@ proc selfDestruct8246*(ledger: LedgerRef, address: Address): bool =
     ledger.addJournal JournalEntry(kind: Flags, address: address, flags: acc.flags)
     let acc = ledger.makeDirty(address, acc)
     acc.flags.incl SelfDestructed8246
-    ledger.savePoint.selfDestruct.incl address
+    ledger.accessList.selfDestruct address
 
     true
   else:
     false
 
-proc selfDestructLen*(ledger: LedgerRef): int =
-  ledger.savePoint.selfDestruct.len
+template selfDestructLen*(ledger: LedgerRef): int =
+  ledger.accessList.selfDestructLen
 
 template ripemdSpecial*(ledger: LedgerRef) =
   ledger.ripemdTouched = true
@@ -1329,8 +1335,7 @@ proc persist*(
   # The top-level save point is never rolled back, so its journal entries are
   # permanent (already committed to the frame): discard them.
   ledger.journal.setLen(0)
-  ledger.savePoint.selfDestruct.clear()
-  ledger.savePoint.accessList.clear() # EIP2929
+  ledger.accessList.clear() # EIP2929
 
   if clearWitness:
     ledger.clearWitnessKeys()
@@ -1388,44 +1393,28 @@ proc getStorageRoot*(ledger: LedgerRef, address: Address): Hash32 =
   if acc.isNil: EMPTY_ROOT_HASH
   else: ledger.txFrame.fetchStorageRoot(acc.accPath).valueOr: EMPTY_ROOT_HASH
 
-proc accessList*(ledger: LedgerRef, address: Address) =
-  ledger.savePoint.accessList.add(address)
+template accessList*(ledger: LedgerRef, address: Address) =
+  ledger.accessList.add(address)
 
-proc accessList*(ledger: LedgerRef, address: Address, slot: UInt256) =
-  ledger.savePoint.accessList.add(address, slot)
+template accessList*(ledger: LedgerRef, address: Address, slot: UInt256) =
+  ledger.accessList.add(address, slot)
 
-func inAccessList*(ledger: LedgerRef, address: Address): bool =
-  var sp = ledger.savePoint
-  while sp != nil:
-    result = sp.accessList.contains(address)
-    if result:
-      return
-    sp = sp.parentSavePoint
+template inAccessList*(ledger: LedgerRef, address: Address): bool =
+  ledger.accessList.contains(address)
 
-func inAccessList*(ledger: LedgerRef, address: Address, slot: UInt256): bool =
-  var sp = ledger.savePoint
-  while sp != nil:
-    result = sp.accessList.contains(address, slot)
-    if result:
-      return
-    sp = sp.parentSavePoint
+template inAccessList*(ledger: LedgerRef, address: Address, slot: UInt256): bool =
+  ledger.accessList.contains(address, slot)
 
-func getAccessList*(ledger: LedgerRef): transactions.AccessList =
+func getAccessList*(ledger: LedgerRef): AccessList =
   # make sure all savePoint already committed
   doAssert(ledger.savePoint.parentSavePoint.isNil)
-  ledger.savePoint.accessList.getAccessList()
+  ledger.accessList.getAccessList()
 
-func copyAccessList*(ledger: LedgerRef): ac_access_list.AccessList =
-  ledger.savePoint.accessList
+template accessListSnapshot*(ledger: LedgerRef): int =
+  ledger.accessList.snapshot()
 
-func restoreAccessList*(ledger: LedgerRef, accessList: sink ac_access_list.AccessList) =
-  ledger.savePoint.accessList = move(accessList)
-
-func copySelfDestruct*(ledger: LedgerRef): HashSet[Address] =
-  ledger.savePoint.selfDestruct
-
-func restoreSelfDestruct*(ledger: LedgerRef, selfDestruct: sink HashSet[Address]) =
-  ledger.savePoint.selfDestruct = move(selfDestruct)
+template accessListRollback*(ledger: LedgerRef, index: int, noSelfDestruct = false) =
+  ledger.accessList.rollback(index, noSelfDestruct)
 
 func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] =
   ## The indicator recorded for `address` by EIP-7851 and not yet written,
