@@ -9,6 +9,7 @@
 
 import
   std/[hashes, algorithm],
+  json_rpc/errors,
   eth/eip1559,
   stew/keyed_queue,
   stew/endians2,
@@ -26,7 +27,7 @@ from ./rpc_types import
   FeeHistoryResult,
   FeeHistoryReward
 
-from ./rpc_utils import headerFromTag
+from ./rpc_utils import headerFromTag, prunedHistory, receiptsOrPruned
 
 type
   # ProcessedFees contains the results of a processed block.
@@ -119,10 +120,6 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
     # rewards were not requested, return
     return
 
-  if bc.receipts.len == 0 and bc.txs.len != 0:
-    # log.Error("receipts are missing while reward percentiles are requested")
-    return
-
   result.reward = newSeq[UInt256](percentiles.len)
   if bc.txs.len == 0:
     # return an all zero row if there are no transactions to gather data from
@@ -200,23 +197,23 @@ proc resolveBlockRange(oracle: Oracle, blockId: BlockTag, numBlocks: uint64): Re
 proc getBlockContent(oracle: Oracle,
                      header: Header,
                      blockHash: Hash32,
-                     fullBlock: bool): Result[BlockContent, string] =
+                     fullBlock: bool): BlockContent {.raises: [RpcResponseError, ValueError].} =
   var bc = BlockContent(
     blockNumber: header.number,
     header: header,
   )
 
   if not fullBlock:
-    return ok(bc)
+    return bc
 
+  # The header is known, so a missing body is a pruned one.
   let blk = oracle.chain.blockByHash(blockHash).valueOr:
-    return err(error)
+    raise prunedHistory()
 
   bc.txs = blk.transactions
-  bc.receipts = oracle.chain.receiptsByBlockHash(blockHash).valueOr:
-    return err(error)
+  bc.receipts = oracle.chain.receiptsOrPruned(header)
 
-  ok(bc)
+  bc
 
 type
   OracleResult = object
@@ -265,12 +262,16 @@ proc addToResult(res: var OracleResult, i: int, fees: ProcessedFees) =
 #   - baseFee: base fee per gas in the given block
 #   - gasUsedRatio: gasUsed/gasLimit in the given block
 #
+# When percentiles are requested and the body or the receipts of a block in the range are
+# pruned, the pruned history error is raised.
+#
 # Note: baseFee includes the next block after the newest of the returned range, because this
 # value can be derived from the newest block.
 proc feeHistory*(oracle: Oracle,
                  blocks: uint64,
                  unresolvedLastBlock: BlockTag,
-                 rewardPercentiles: openArray[float64]): Result[FeeHistoryResult, string] =
+                 rewardPercentiles: openArray[float64]): Result[FeeHistoryResult, string] {.
+                   raises: [RpcResponseError, ValueError].} =
 
   var blocks = blocks
   if blocks < 1:
@@ -323,9 +324,9 @@ proc feeHistory*(oracle: Oracle,
     if fr.isOk:
       res.addToResult((blockNumber - oldestBlock).int, fr.get)
     else:
-      let bc = oracle.getBlockContent(header, blockHash, fullBlock).valueOr:
-        return err(error)
-      let fees = oracle.processBlock(bc, rewardPercentiles)
+      let
+        bc = oracle.getBlockContent(header, blockHash, fullBlock)
+        fees = oracle.processBlock(bc, rewardPercentiles)
       discard oracle.historyCache.lruAppend(cacheKey, fees, 2048)
       # send to results even if empty to guarantee that blocks items are sent in total
       res.addToResult((blockNumber - oldestBlock).int, fees)

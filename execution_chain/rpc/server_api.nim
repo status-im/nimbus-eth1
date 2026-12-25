@@ -930,7 +930,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_feeHistory(
       blockCount: Quantity, newestBlock: BlockTag, rewardPercentiles: Opt[seq[float64]]
-    ): FeeHistoryResult {.raises: [ValueError].} =
+    ): FeeHistoryResult {.raises: [RpcResponseError, ValueError].} =
       api.oracle.feeHistory(blockCount.uint64, newestBlock, rewardPercentiles.get(@[])).valueOr:
         raise newException(ValueError, error)
 
