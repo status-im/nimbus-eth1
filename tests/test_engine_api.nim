@@ -691,6 +691,49 @@ proc olderMethodsRejectLaterForkTest(env: TestEnv): Result[void, string] =
 
   ok()
 
+template failsWithInvalidParams(call: untyped): bool =
+  try:
+    discard waitFor call
+    false
+  except RpcResponseError as exc:
+    exc.code == engineApiInvalidParams
+  except CatchableError:
+    false
+
+proc newPayloadV2WithdrawalsTest(env: TestEnv): Result[void, string] =
+  # newPayloadV2 takes an ExecutionPayloadV1 before Shanghai, and an
+  # ExecutionPayloadV2 from Shanghai on.
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    timestamp = getTime().toUnix + 1
+    isShanghai = env.com.isShanghaiOrLater(EthTime(timestamp))
+    noWithdrawals = Opt.some(newSeq[WithdrawalV1]())
+    attr = PayloadAttributes(
+      timestamp:   w3Qty(timestamp),
+      withdrawals: if isShanghai: noWithdrawals
+                   else: Opt.none(seq[WithdrawalV1]),
+    )
+    fcuRes = ? client.forkchoiceUpdated(Version.V2,
+      ForkchoiceState(headBlockHash: header.computeBlockHash), Opt.some(attr))
+    payload = (? client.getPayload(
+      Version.V2, fcuRes.payloadId.get)).executionPayload
+
+  if payload.withdrawals.isSome != isShanghai:
+    return err("Only a Shanghai payload should have withdrawals")
+
+  var wrongVersion = payload
+  wrongVersion.withdrawals =
+    if isShanghai: Opt.none(seq[WithdrawalV1]) else: noWithdrawals
+  if not failsWithInvalidParams(client.engine_newPayloadV2(wrongVersion)):
+    return err("The wrong payload version should fail with invalid params")
+
+  let res = ? client.newPayloadV2(payload)
+  if res.status != PayloadExecutionStatus.valid:
+    return err("newPayloadV2 should return valid, got: " & $res.status)
+
+  ok()
+
 proc genesisShouldCanonicalTest(env: TestEnv): Result[void, string] =
   const
     paramsFile = "tests/engine_api/genesis_base_canonical.json"
@@ -1220,6 +1263,16 @@ const testList = [
     name: "Older methods reject payloads of a later fork",
     fork: Prague,
     testProc: olderMethodsRejectLaterForkTest
+  ),
+  TestSpec(
+    name: "newPayloadV2 before Shanghai",
+    fork: MergeFork,
+    testProc: newPayloadV2WithdrawalsTest
+  ),
+  TestSpec(
+    name: "newPayloadV2 in Shanghai",
+    fork: Shanghai,
+    testProc: newPayloadV2WithdrawalsTest
   ),
   TestSpec(
     name: "Genesis block hash should canonical",

@@ -141,12 +141,12 @@ template validateVersion(com, timestamp, payloadVersion, apiVersion, payload) =
         ": slotNumber appear before Amsterdam")
 
 template validatePayload(apiVersion, payload) =
-  if apiVersion >= Version.V2:
+  # newPayloadV2 also takes payloads from before Shanghai, which have no
+  # withdrawals. `validateVersion` requires them from Shanghai on.
+  if apiVersion >= Version.V3:
     if payload.withdrawals.isNone:
       raise invalidParams("newPayload" & $apiVersion &
         ": withdrawals is expected from execution payload")
-
-  if apiVersion >= Version.V3:
     if payload.blobGasUsed.isNone:
       raise invalidParams("newPayload" & $apiVersion &
         ": blobGasUsed is expected from execution payload")
