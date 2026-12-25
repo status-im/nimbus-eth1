@@ -388,7 +388,7 @@ proc createAccessList*(
   # one more time using the final access list which will impact the gas used value
   # returned in the callResult.
 
-  var al = access_list.AccessList()
+  var al = LedgerAccessList()
   for k, codeTouched in witnessKeys:
     let (adr, maybeSlot) = k
     if adr == fromAdr:
