@@ -12,14 +12,17 @@
 ## Fixture provenance: tests/trace_compat/SOURCE.txt
 
 import
-  std/[json, os, strutils],
+  std/[json, os, strutils, tables],
   unittest2,
   chronos,
+  stint,
+  eth/common/[keys, transaction_utils],
   json_rpc/rpcserver,
   ../execution_chain/conf,
   ../execution_chain/common/common,
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/core/[tx_pool, chain, block_import],
+  ../execution_chain/[constants, transaction],
   ../execution_chain/rpc,
   ../execution_chain/rpc/trace
 
@@ -64,3 +67,79 @@ suite "trace_* .io conformance fixtures":
         for exchange in parseIoFile(path):
           let response = waitFor server.router.route(exchange.request)
           check parseJson(response) == parseJson(exchange.expected)
+
+proc setupPragueEnv(sender: Address): (ForkedChainRef, TxPoolRef, RpcHttpServer) =
+  let
+    fixtures = makeConfig(@["--network:" & baseDir / "genesis.json"])
+      .computeNetworkParams()
+    params = makeConfig(@["--network:tests/customgenesis/prague.json"])
+      .computeNetworkParams()
+  for contract in [
+      BEACON_ROOTS_ADDRESS, HISTORY_STORAGE_ADDRESS,
+      WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
+      CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS]:
+    params.genesis.alloc[contract] = fixtures.genesis.alloc[contract]
+  params.genesis.alloc[sender] = GenesisAccount(balance: 10.u256.pow(18))
+  params.config.osakaTime = Opt.none(EthTime)
+
+  let
+    com = CommonRef.new(newCoreDbRef DefaultDbMemory, params)
+    chain = ForkedChainRef.init(com)
+    txPool = TxPoolRef.new(chain)
+    server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
+      raiseAssert "Failed to create RPC server: " & error
+  setupTraceRpc(com, txPool, server)
+  (chain, txPool, server)
+
+suite "trace_* replay":
+  test "a replayed transaction sees the system calls of its block":
+    let
+      key = PrivateKey.fromHex("46".repeat(32)).expect("valid key")
+      beaconRoot = Hash32.fromHex("0x" & "ab".repeat(32))
+      (chain, txPool, server) = setupPragueEnv(key.toPublicKey().to(Address))
+      parentHash = chain.latestHash
+      timestamp = EthTime.now()
+
+    # One transaction reads the beacon root of its own block, the other one the
+    # hash of the parent block, which has number 0
+    var txs: seq[Transaction]
+    for (contract, input) in [
+        (BEACON_ROOTS_ADDRESS, timestamp.uint64.u256),
+        (HISTORY_STORAGE_ADDRESS, 0.u256)]:
+      let tx = signTransaction(Transaction(
+        txType: TxLegacy,
+        chainId: chain.com.chainId,
+        nonce: AccountNonce(txs.len),
+        gasPrice: 30_000_000_000'u64.u256,
+        gasLimit: 100_000.GasInt,
+        to: Opt.some(contract),
+        payload: @(input.toBytesBE)), key, eip155 = true)
+      check txPool.addTx(tx).isOk
+      txs.add tx
+
+    txPool.timestamp = timestamp
+    txPool.parentBeaconBlockRoot = beaconRoot
+    let
+      blk = txPool.assembleBlock(parentHash).expect("block").blk
+      blockHash = blk.header.computeBlockHash
+    check:
+      blk.transactions == txs
+      (waitFor chain.importBlock(blk)).isOk
+      chain.forkChoice(blockHash, zeroHash32).isOk
+    for receipt in chain.receiptsByBlockHash(blockHash).expect("receipts"):
+      check receipt.status
+
+    proc call(meth: string, params: JsonNode): JsonNode =
+      let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": params}
+      parseJson(waitFor server.router.route($request))["result"]
+
+    let
+      expected = [beaconRoot.to0xHex, parentHash.to0xHex]
+      blockTraces = call("trace_block", %*["0x1"])
+      replays = call("trace_replayBlockTransactions", %*["0x1", ["trace"]])
+    for i, output in expected:
+      let traces = call("trace_transaction", %*[txs[i].computeTxHash.to0xHex])
+      check:
+        traces[0]{"result", "output"}.getStr == output
+        blockTraces[i]{"result", "output"}.getStr == output
+        replays[i]{"output"}.getStr == output
