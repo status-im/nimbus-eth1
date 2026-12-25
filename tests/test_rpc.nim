@@ -529,9 +529,61 @@ proc rpcMain*() =
       check res == $env.com.networkId
 
     test "net_listening":
-      let res = await client.net_listening()
-      let listening = node.numPeers < env.conf.maxPeers
-      check res == listening
+      # The listener of this node is not started
+      check not (await client.net_listening())
+
+    test "net_listening does not depend on free peer slots":
+      proc newNode(maxPeers: int): EthereumNode =
+        newEthereumNode(
+          KeyPair.random(newRng()[]),
+          Opt.some(parseIpAddress("127.0.0.1")),
+          Opt.none(Port), Opt.none(Port),
+          networkId = com.networkId,
+          maxPeers = maxPeers,
+          bindUdpPort = Port(0),
+          bindTcpPort = Port(0),
+          bindIp = parseIpAddress("127.0.0.1"),
+          enableDiscV5 = false)
+
+      let
+        conf = makeConfig(@["--network:" & genesisFile, "--max-peers:1"])
+        listener = newNode(conf.maxPeers)
+        dialer = newNode(1)
+        listenerWire = listener.addEthHandlerCapability(env.txPool)
+        dialerWire = dialer.addEthHandlerCapability(env.txPool)
+        server = newRpcHttpServerWithParams("127.0.0.1:0").expect("rpc server")
+        client = newRpcHttpClient()
+      setupCommonRpc(listener, conf, com, server)
+      server.start()
+      await client.connect("127.0.0.1", server.localAddress[0].port, false)
+
+      check not (await client.net_listening())
+
+      listener.startListening()
+      check await client.net_listening()
+
+      # Take the only peer slot
+      let port = listener.listeningServer.localAddress.port
+      await dialer.connectToNode(ENode(
+        pubkey: listener.keys.pubkey,
+        address: enode.Address(
+          ip: parseIpAddress("127.0.0.1"), tcpPort: port, udpPort: port)))
+      let deadline = Moment.now() + 5.seconds
+      while listener.numPeers == 0 and Moment.now() < deadline:
+        await sleepAsync(10.milliseconds)
+      check:
+        listener.numPeers == conf.maxPeers
+        await client.net_listening()
+
+      listener.stopListening()
+      check not (await client.net_listening())
+
+      await client.close()
+      await server.closeWait()
+      await dialer.closeWait()
+      await listener.closeWait()
+      await dialerWire.stop()
+      await listenerWire.stop()
 
     test "net_peerCount":
       let res = await client.net_peerCount()

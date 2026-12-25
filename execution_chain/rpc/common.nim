@@ -72,8 +72,7 @@ proc setupCommonRpc*(node: EthereumNode, config: ExecutionClientConf, com: Commo
       result = $com.networkId
 
     proc net_listening(): bool =
-      let numPeers = node.numPeers
-      result = numPeers < config.maxPeers
+      result = node.isListening
 
     proc net_peerCount(): Quantity =
       let peerCount = uint node.numPeers
