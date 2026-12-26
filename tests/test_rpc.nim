@@ -31,6 +31,7 @@ import
   ../execution_chain/evm/[state, types],
   ../execution_chain/networking/p2p,
   ../execution_chain/nimbus_desc,
+  ./transaction/blobs as tblobs,
    ./shared_data/eip8282data,
    ./test_helpers,
    ./macro_assembler,
@@ -290,6 +291,19 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       blobs: blobs,
       commitments: @[pooled_txs.KzgCommitment(commitment.bytes)],
       proofs: @[pooled_txs.KzgProof(proof.bytes)]))
+
+func blobTxArgs(data: BlobTxWrapData): TransactionArgs =
+  TransactionArgs(
+    `from`: Opt.some(signer),
+    to: Opt.some(extraAddress),
+    gas: Opt.some(w3Qty(21000'u)),
+    maxFeePerGas: Opt.some(30_000_000_000.u256),
+    maxPriorityFeePerGas: Opt.some(1.u256),
+    maxFeePerBlobGas: Opt.some(1000.u256),
+    blobVersionedHashes: Opt.some(data.hashes),
+    blobs: Opt.some(data.blobs.mapIt(pooled_txs.KzgBlob(it.bytes))),
+    commitments: Opt.some(data.commitments.mapIt(pooled_txs.KzgCommitment(it.bytes))),
+    proofs: Opt.some(data.proofs.mapIt(pooled_txs.KzgProof(it.bytes))))
 
 proc setupEnv(
     envFork: HardFork = MergeFork,
@@ -2011,6 +2025,12 @@ proc rpcMain*() =
       check config.blobSchedule.target.uint64 == 0
       check config.blobSchedule.baseFeeUpdateFraction.uint64 == 0
 
+    test "eth_sendTransaction with one proof per blob":
+      let
+        txHash = await client.eth_sendTransaction(blobTxArgs(blobDataGenerator(1.BlobID, 2)))
+        item = env.txPool.getItem(txHash).expect("transaction in the pool")
+      check item.pooledTx.blobsBundle.wrapperVersion == WrapperVersionEIP4844
+
     env.close()
 
   suite "Remote Procedure Calls - fee history after a reorg":
@@ -2142,6 +2162,26 @@ proc rpcMain*() =
         to: Opt.some(extraAddress),
         value: Opt.some(100.u256))
       check (await client.eth_estimateGas(ec)) == w3Qty(21000'u64)
+
+    test "eth_sendTransaction with cell proofs":
+      let
+        cellProofs = blobTxArgs(blobDataGenerator7594(1.BlobID, 2))
+        blobProofs = blobTxArgs(blobDataGenerator(1.BlobID, 2))
+      var missingProof = cellProofs
+      missingProof.proofs.get.setLen(2 * CELLS_PER_EXT_BLOB - 1)
+
+      for (args, msg) in [(blobProofs, $txErrorInvalidBlob),
+                          (missingProof, "Incorrect number of proofs")]:
+        try:
+          discard await client.eth_sendTransaction(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
+
+      let
+        txHash = await client.eth_sendTransaction(cellProofs)
+        item = env.txPool.getItem(txHash).expect("transaction in the pool")
+      check item.pooledTx.blobsBundle.wrapperVersion == WrapperVersionEIP7594
 
     env.close()
 
