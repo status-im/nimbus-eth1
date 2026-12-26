@@ -50,8 +50,6 @@ const skipFiles = [
   "estimate-eip7623-calldata-floor.io",
   "estimate-successful-call.io",
   "create-al-abi-revert.io",
-  "create-al-contract-eip1559.io",
-  "create-al-contract.io",
   "commit-block-empty-transactions.io",
   "commit-block-invalid-transaction.io",
   "commit-block-with-extra-data.io",

@@ -628,6 +628,28 @@ proc runLedgerBasicOperationsTests() =
       check ledger.verifySlots(0xcc, 0x01)
       check ledger.verifySlots(0xdd, 0x04)
 
+    test "getAccessList sorts addresses and storage keys":
+      const
+        slots = [0x07, 0x0100, 0x03, 0xff, 0x00, 0x1234, 0x02, 0x10]
+        sortedSlots = [0x00, 0x02, 0x03, 0x07, 0x10, 0xff, 0x0100, 0x1234]
+
+      # Only the odd addresses have storage keys
+      var ledger = LedgerRef.init(memDB.baseTxFrame())
+      for address in [0xdd, 0x0100, 0xaa, 0xff, 0x02, 0xcc, 0x1235, 0xbb]:
+        ledger.accessList(address.initAddr)
+        if address mod 2 == 1:
+          for slot in slots:
+            ledger.accessList(address.initAddr, slot.u256)
+
+      var expected: transactions.AccessList
+      for address in [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xff, 0x0100, 0x1235]:
+        expected.add AccessPair(
+          address: address.initAddr,
+          storageKeys:
+            if address mod 2 == 1: sortedSlots.mapIt(it.u256.to(Bytes32))
+            else: @[])
+      check ledger.getAccessList() == expected
+
     test "ReadOnlyLedger accessList slot check":
       var ledger = LedgerRef.init(memDB.baseTxFrame())
       let
