@@ -13,7 +13,7 @@
 import
   chronicles,
   metrics,
-  std/[times, tables, typetraits],
+  std/[times, tables, sets, typetraits],
   eth/eip1559,
   eth/common/transaction_utils,
   stew/[sorted_set, bitseqs],
@@ -29,6 +29,7 @@ import
   ../pow/header,
   ../eip4844,
   ../eip7594,
+  ../eip7702,
   ../validate,
   ../pooled_txs,
   ../tx_hash,
@@ -411,6 +412,42 @@ proc removeExpiredTxs*(xp: TxPoolRef, lifeTime: Duration = TX_ITEM_LIFETIME) =
   # Txs added later are newer, removed ones only make the oldest newer
   xp.oldestTxTime = oldest
 
+proc removeEcdsaDisabledTxs*(xp: TxPoolRef) =
+  ## Evict parked ECDSA transactions from senders whose code has transitioned
+  ## to an EIP-7851 ECDSA-disabled delegation (0xef0101 || delegate).
+  ## EIP-8141 frame transactions do not rely on ECDSA sender authentication
+  ## and are preserved; senders with only TxEip8141 txs are skipped without
+  ## reading their account code.
+  if xp.chain.latestHash != xp.vmState.blockCtx.parentHash:
+    xp.followLatest()
+
+  if xp.hardFork < Bogota or xp.idTab.len == 0:
+    return
+
+  var ecdsaSenders: HashSet[Address]
+  for _, item in xp.idTab:
+    if item.tx.txType != TxEip8141:
+      ecdsaSenders.incl(item.sender)
+
+  if ecdsaSenders.len == 0:
+    return
+
+  var disabledSenders: HashSet[Address]
+  for sender in ecdsaSenders:
+    if isEcdsaDisabledDelegation(xp.vmState.ledger.getCode(sender)):
+      disabledSenders.incl(sender)
+
+  if disabledSenders.len == 0:
+    return
+
+  var toRemove: seq[Hash32]
+  for txHash, item in xp.idTab:
+    if item.sender in disabledSenders and item.tx.txType != TxEip8141:
+      toRemove.add txHash
+
+  for txHash in toRemove:
+    xp.removeTx(txHash)
+
 proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   if xp.chain.latestHash != xp.vmState.blockCtx.parentHash:
     # The chain head moved without a block-building cycle (payload import,
@@ -473,6 +510,13 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       txHash = id,
       error = error
     return err(txErrorBasicValidation)
+
+  if ptx.tx.txType != TxEip8141 and xp.hardFork >= Bogota and
+      isEcdsaDisabledDelegation(xp.vmState.ledger.getCode(sender)):
+    debug "Invalid transaction: sender has ECDSA-disabled delegation",
+      txHash = id,
+      sender = sender
+    return err(txErrorTxInvalid)
 
   let
     nonce = xp.getNonce(sender)
