@@ -20,16 +20,8 @@ import
    ./call_types
 
 proc validateAuthorization(auth: Authorization, vmState: BaseVMState): Opt[addresses.Address] =
-  # 1. Verify the chain id is either 0 or the chain's current ID.
-  if not(auth.chainId == 0.u256 or auth.chainId == vmState.com.chainId):
-    return Opt.none(addresses.Address)
-
-  # 2. Verify the nonce is less than 2**64 - 1.
-  if auth.nonce+1 < auth.nonce:
-    return Opt.none(addresses.Address)
-
-  # 3. authority = ecrecover(keccak(MAGIC || rlp([chain_id, address, nonce])), y_parity, r, s]
-  let authority = authority(auth).valueOr:
+  # 1. to 3. Verify the chain id, the nonce limit and the signature.
+  let authority = auth.validAuthority(vmState.com.chainId).valueOr:
     return Opt.none(addresses.Address)
 
   # 4. Add authority to accessed_addresses (as defined in EIP-2929.)

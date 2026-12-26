@@ -96,6 +96,13 @@ const
     Push1 "0x1C"
     Revert
   revertAddress = address"0x000000000000000000000000000000000000beef"
+  # Reads the balance of the address given as calldata
+  balanceOfCode = evmByteCode:
+    Push1 "0x00"
+    CallDataLoad
+    Balance
+    Stop
+  balanceOfAddress = address"0x00000000000000000000000000000000000000b4"
   # Init code that returns the balance of the zero address as the created code
   zeroBalanceCode = evmByteCode:
     Push1 "0x00"
@@ -307,6 +314,7 @@ proc setupEnv(
   params.genesis.alloc[blockNumberAddress] = GenesisAccount(code: blockNumberCode)
   params.genesis.alloc[baseFeeAddress] = GenesisAccount(code: baseFeeCode)
   params.genesis.alloc[gasLeftAddress] = GenesisAccount(code: gasLeftCode)
+  params.genesis.alloc[balanceOfAddress] = GenesisAccount(code: balanceOfCode)
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
@@ -1082,6 +1090,78 @@ proc rpcMain*() =
         res.accessList == expected.accessList
         res.gasUsed == expected.gasUsed
         res.error == Opt.some("execution reverted")
+
+    test "eth_createAccessList runs in the context of the requested block":
+      # NUMBER SLOAD: the storage key is the block number
+      let
+        args = TransactionArgs(input: Opt.some(hexToSeqByte("4354")))
+        head = await client.eth_blockNumber()
+        latest = await client.eth_createAccessList(args, "latest")
+        genesis = await client.eth_createAccessList(args, "earliest")
+      check:
+        uint64(head) > 0
+        latest.accessList[0].storageKeys == @[uint64(head).u256.to(Bytes32)]
+        genesis.accessList[0].storageKeys == @[0.u256.to(Bytes32)]
+
+    test "eth_createAccessList base fee depends on the call fees":
+      # BASEFEE SLOAD: the storage key is the base fee
+      let
+        latestBlock = await client.eth_getBlockByNumber("latest", false)
+        baseFee = latestBlock.baseFeePerGas.get(0.u256)
+      check baseFee > 0.u256
+
+      var args = TransactionArgs(input: Opt.some(hexToSeqByte("4854")))
+      let free = await client.eth_createAccessList(args, "latest")
+      check free.accessList[0].storageKeys == @[0.u256.to(Bytes32)]
+
+      args.`from` = Opt.some(signer)
+      args.gas = Opt.some(w3Qty(100000'u))
+      args.maxFeePerGas = Opt.some(baseFee)
+      let paid = await client.eth_createAccessList(args, "latest")
+      check paid.accessList[0].storageKeys == @[baseFee.to(Bytes32)]
+
+    test "eth_createAccessList leaves out the valid EIP-7702 authorities":
+      let
+        key = PrivateKey.fromHex(
+          "0x0101010101010101010101010101010101010101010101010101010101010101").expect("key")
+        authority = key.toPublicKey.to(addresses.Address)
+
+      proc signAuth(chainId: ChainId, nonce: AccountNonce): Authorization =
+        result = Authorization(
+          chainId: chainId, address: extraAddress, nonce: nonce)
+        let sig = key.sign(result.rlpHashForSigning.data.SkMessage).toRaw
+        result.r = UInt256.fromBytesBE(sig.toOpenArray(0, 31))
+        result.s = UInt256.fromBytesBE(sig.toOpenArray(32, 63))
+        result.yParity = sig[64]
+
+      # The call reads the balance of the authority
+      proc accessList(auth: Authorization): Future[AccessListResult] {.async.} =
+        var calldata: array[32, byte]
+        calldata[12..31] = authority.data
+        await client.eth_createAccessList(TransactionArgs(
+          to: Opt.some(balanceOfAddress),
+          input: Opt.some(@calldata),
+          authorizationList: Opt.some(@[auth])), "latest")
+
+      # The nonce 5 does not match the state, but the authority is still warm
+      for auth in [
+          signAuth(env.chainId, 0), signAuth(0.u256, 0), signAuth(env.chainId, 5)]:
+        let res = await accessList(auth)
+        check:
+          res.error.isNone
+          res.accessList.len == 0
+
+      # An authorization that is not valid does not warm its authority
+      var badSignature = signAuth(env.chainId, 0)
+      badSignature.yParity = 2
+      for auth in [
+          signAuth(env.chainId + 1.u256, 0),
+          signAuth(env.chainId, high(AccountNonce)),
+          badSignature]:
+        let res = await accessList(auth)
+        check:
+          res.accessList.len == 1
+          res.accessList[0].address == authority
 
     test "blob fee without blob hashes and empty blob hashes are rejected":
       const

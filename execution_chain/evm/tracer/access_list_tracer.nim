@@ -25,12 +25,16 @@ proc new*(T: type AccessListTracer,
           acl: AccessList,
           sender: Address,
           to: Address,
-          precompiles: openArray[Address]): T =
+          precompiles: openArray[Address],
+          authorities: openArray[Address]): T =
   let act = T()
   act.excl.incl sender
   act.excl.incl to
 
   for address in precompiles:
+    act.excl.incl address
+
+  for address in authorities:
     act.excl.incl address
 
   for acp in acl:
