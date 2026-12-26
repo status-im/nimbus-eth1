@@ -382,6 +382,13 @@ type
         "include the jump destination bitmap"
       name: "debug-migrate-code".}: bool
 
+    migrateVertexOrder* {.
+      hidden
+      defaultValue: false
+      desc: "Move the Aristo vertices at startup into a column family that " &
+        "stores sibling vertices next to each other"
+      name: "debug-migrate-vertex-order".}: bool
+
     aristoDbMaxSnapshots* {.
       hidden
       defaultValue: defaultMaxSnapshots
