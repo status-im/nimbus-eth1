@@ -312,14 +312,15 @@ proc internalRestart(
   let
     txFrame = com.db.baseTxFrame()
     ctx = nimbus.snapSyncRef.ctx
-    stopOnError = true
+    stopOnError = false
 
   discard com.db.importCoreDb(txFrame, ctx, "Snap Import", stopOnError).valueOr:
     fatal "CoreDb import failed. STOP"
     quit(QuitFailure)
 
   # Remove snap sync cache DB
-  ctx.wipeCacheDb()
+  #ctx.wipeCacheDb()
+  #if true: raiseAssert "CoreDb imported ok. STOP"
 
   # Shut down currently unwanted modules. No async poller must be running.
   QuitFailure.onException("Exception while reconfiguring"):
