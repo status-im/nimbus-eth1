@@ -305,7 +305,7 @@ proc stateDiffToJson(sd: StateDiff): JsonNode =
 proc replayTx(com: CommonRef, chain: ForkedChainRef, blk: Block,
               txIndex: int, blockHash: Hash32,
               traceTypes: set[TraceTypeFlag],
-              setLoc = true): ParityTracer =
+              setLoc = true): ParityTracer {.raises: [RpcResponseError].} =
   let
     txFrame    = chain.txFrame(blk.header.parentHash).txFrameBegin()
     tracerInst = newParityTracer(traceTypes)
@@ -314,6 +314,9 @@ proc replayTx(com: CommonRef, chain: ForkedChainRef, blk: Block,
   defer:
     vmState.dispose()
     txFrame.dispose()
+  # The system calls that the block runs before its transactions
+  vmState.procBlkPreamble(blk).isOkOr:
+    raise invalidParams(error)
   for idx, tx in blk.transactions:
     let sender = tx.recoverSenderCached().expect("valid signature")
     if idx == txIndex:
