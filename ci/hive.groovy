@@ -17,7 +17,10 @@ pipeline {
     dockerfile {
       label 'linuxcontainer'
       filename 'docker/Dockerfile.hive'
-      args '-v /var/run/docker.sock:/var/run/docker.sock -u root'
+      args '--volume=/var/run/docker.sock:/var/run/docker.sock ' +
+           '--volume=/nix:/nix ' +
+           '--volume=/etc/nix:/etc/nix ' +
+           '--user=root '
     }
   }
 
@@ -44,6 +47,8 @@ pipeline {
     SIMULATION_NAME    = "${params.SIMULATION_NAME    ?: 'ethereum/sync'}"
     PARALLELISM        = "${params.PARALLELISM        ?: '40'}"
     DOCKER_BUILDOUTPUT = "${params.DOCKER_BUILDOUTPUT ?: true}"
+    PATH               = "/nix/var/nix/profiles/default/bin:${env.PATH}"
+    NIX_REMOTE         = 'daemon'
   }
 
   options {
