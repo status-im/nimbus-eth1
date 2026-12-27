@@ -512,6 +512,13 @@ createRpcSigsFromNim(RpcClient, EthJson):
   proc eth_maxPriorityFeePerGas(): Quantity
 
 proc rpcMain*() =
+  template checkError(call: untyped, expected: int) =
+    try:
+      discard await call
+      check false
+    except RpcResponseError as exc:
+      check exc.code == expected
+
   suite "Remote Procedure Calls":
     var env = setupEnv(Prague)
     env.generateBlock()
@@ -1456,13 +1463,6 @@ proc rpcMain*() =
         blk.header.computeBlockHash == env.blockHash
         blk.transactions.len == 3
 
-    template checkError(call: untyped, expected: int) =
-      try:
-        discard await call
-        check false
-      except RpcResponseError as exc:
-        check exc.code == expected
-
     test "receipts and raw blocks that are not stored are pruned history":
       let header = getBlockHeader4514995()
       for id in [
@@ -1497,6 +1497,8 @@ proc rpcMain*() =
       checkError prunedClient.eth_getBlockByNumber("latest", false), 4444
       checkError prunedClient.eth_getBlockTransactionCountByHash(hash), 4444
       checkError prunedClient.eth_getBlockTransactionCountByNumber(number), 4444
+      checkError prunedClient.eth_getUncleByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
+      checkError prunedClient.eth_getUncleByBlockNumberAndIndex(number, w3Qty(0'u64)), 4444
       checkError prunedClient.eth_getTransactionByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
       checkError prunedClient.eth_getTransactionByBlockNumberAndIndex(number, w3Qty(0'u64)), 4444
       checkError prunedClient.debug_getRawTransaction(txHash), 4444
@@ -1520,6 +1522,7 @@ proc rpcMain*() =
           (await prunedClient.eth_getBlockByNumber(id, false)).isNil
           (await prunedClient.call("eth_getBlockTransactionCountByNumber",
             %[%("0x" & number.u256.toHex)], EthJson)).string == "null"
+          (await prunedClient.eth_getUncleByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
           (await prunedClient.eth_getTransactionByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
 
       let unknown = env.txHash
@@ -2234,6 +2237,67 @@ proc rpcMain*() =
 
     pragueEnv.close()
     amsterdamEnv.close()
+
+  suite "Remote Procedure Calls - uncles":
+    proc checkUncle(baseDistance: uint64, onDisk: bool) {.async.} =
+      # Block 3 of this chain has one uncle
+      let
+        params = makeConfig(
+          @["--network:tests/trace_compat/genesis.json"]).computeNetworkParams()
+        chain = ForkedChainRef.init(
+          setupCom(params), baseDistance, persistBatchSize = 1)
+        server = newRpcHttpServerWithParams("127.0.0.1:0").expect("server")
+      doAssert (await importRlpBlocks(
+        "tests/trace_compat/chain.rlp", chain, finalize = true)).isOk
+      await chain.flushBaseLoop()
+      doAssert (chain.baseNumber >= 3) == onDisk
+
+      setupServerAPI(newServerAPI(TxPoolRef.new(chain)), server, new AccountsManager)
+      server.start()
+      let client = newRpcHttpClient()
+      await client.connect("127.0.0.1", server.localAddress[0].port, false)
+
+      let
+        blk = chain.blockByNumber(3).expect("block 3")
+        blockHash = blk.header.computeBlockHash
+        uncle = blk.uncles[0]
+      for res in [
+          await client.eth_getUncleByBlockHashAndIndex(blockHash, w3Qty(0'u64)),
+          await client.eth_getUncleByBlockNumberAndIndex(blockId(3), w3Qty(0'u64))]:
+        if res.isNil:
+          fail()
+          continue
+        check:
+          res.hash == uncle.computeBlockHash
+          res.hash != blk.header.parentHash
+          res.number == w3Qty(2'u64)
+          res.parentHash == uncle.parentHash
+          res.miner == uncle.coinbase
+          res.stateRoot == uncle.stateRoot
+          res.difficulty == uncle.difficulty
+          res.size == Quantity(RlpBuf.encode(EthBlock(header: uncle)).len)
+          res.transactions.len == 0
+          res.uncles.len == 0
+
+      check:
+        (await client.eth_getUncleByBlockHashAndIndex(blockHash, w3Qty(1'u64))).isNil
+        (await client.eth_getUncleByBlockNumberAndIndex(blockId(3), w3Qty(1'u64))).isNil
+
+      if onDisk:
+        # Missing uncles read back as an empty list
+        doAssert chain.baseTxFrame.del(
+          genericHashKey(blk.header.ommersHash).toOpenArray).isOk
+        checkError client.eth_getUncleByBlockHashAndIndex(blockHash, w3Qty(0'u64)), 4444
+        checkError client.eth_getUncleByBlockNumberAndIndex(blockId(3), w3Qty(0'u64)), 4444
+
+      await client.close()
+      await server.closeWait()
+
+    test "uncle of a block in memory":
+      await checkUncle(baseDistance = 128, onDisk = false)
+
+    test "uncle of a block on disk":
+      await checkUncle(baseDistance = 0, onDisk = true)
 
   suite "Remote Procedure Calls - Osaka":
     var env = setupEnv(Osaka)
