@@ -276,7 +276,7 @@ proc feeHistory*(oracle: Oracle,
   var blocks = blocks
   if blocks < 1:
     # returning with no data and no error means there are no retrievable blocks
-    return
+    return ok(FeeHistoryResult())
 
   let maxFeeHistory = if rewardPercentiles.len == 0:
                         oracle.maxHeaderHistory

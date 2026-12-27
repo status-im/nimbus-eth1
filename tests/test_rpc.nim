@@ -1585,6 +1585,17 @@ proc rpcMain*() =
       let genesis = await client.eth_feeHistory(one, "earliest", median)
       check genesis.reward.get(@[]) == @[@[0.u256]]
 
+    test "eth_feeHistory of zero blocks is empty":
+      for percentiles in [%*[], %*[50.0]]:
+        let res = await client.call("eth_feeHistory",
+          %[%"0x0", %"latest", percentiles], EthJson)
+        check parseJson(res.string) == %*{
+          "oldestBlock": "0x0",
+          "baseFeePerGas": [],
+          "baseFeePerBlobGas": [],
+          "gasUsedRatio": [],
+          "blobGasUsedRatio": []}
+
     test "debug_getRawBlockAccessList - Block before Amsterdam":
       try:
         discard await client.call("debug_getRawBlockAccessList",
