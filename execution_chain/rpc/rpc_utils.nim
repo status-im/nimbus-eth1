@@ -107,6 +107,11 @@ proc unsignedTx*(tx: TransactionArgs,
     # with the traditional mechanism (see `signTransaction`).
     return err("frame transactions are not supported by this method")
 
+  let requestedChainId = tx.chainId.get(chainId)
+  if requestedChainId != chainId:
+    return err("chainId does not match node's (have=" & $requestedChainId &
+      ", want=" & $chainId & ")")
+
   var res = to(tx, Transaction)
 
   res.chainId = chainId

@@ -896,6 +896,31 @@ proc rpcMain*() =
         signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
       check signedTx.nonce == AccountNonce(pending)
 
+    test "eth_signTransaction, eth_sendTransaction with a chainId":
+      var args = TransactionArgs(
+        `from`: Opt.some(signer),
+        to: Opt.some(contractAddress),
+        gas: Opt.some(w3Qty(100000'u)),
+        value: Opt.some(100.u256),
+        chainId: Opt.some(env.chainId))
+      let signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
+      check signedTx.chainId == env.chainId
+
+      for chainId in [0.u256, env.chainId + 1.u256, env.chainId + (1.u256 shl 64)]:
+        args.chainId = Opt.some(chainId)
+        let msg = "chainId does not match node's (have=" & $chainId &
+          ", want=" & $env.chainId & ")"
+        try:
+          discard await client.eth_signTransaction(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
+        try:
+          discard await client.eth_sendTransaction(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
+
     test "eth_call":
       let ec = TransactionArgs(
         `from`: Opt.some(signer),
