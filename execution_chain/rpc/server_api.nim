@@ -637,9 +637,16 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
               raise newException(ValueError, "Incorrect number of blobs")
             if data.commitments.get.len != signedTx.versionedHashes.len:
               raise newException(ValueError, "Incorrect number of commitments")
-            if data.proofs.get.len != signedTx.versionedHashes.len:
-              raise newException(ValueError, "Incorrect number of proofs")
+            # One proof per blob before Osaka, the cell proofs of EIP-7594 from Osaka on.
+            let wrapperVersion =
+              if data.proofs.get.len == signedTx.versionedHashes.len:
+                WrapperVersionEIP4844
+              elif data.proofs.get.len == signedTx.versionedHashes.len * CELLS_PER_EXT_BLOB:
+                WrapperVersionEIP7594
+              else:
+                raise newException(ValueError, "Incorrect number of proofs")
             BlobsBundle(
+              wrapperVersion: wrapperVersion,
               blobs: data.blobs.get,
               commitments: data.commitments.get,
               proofs: data.proofs.get,
