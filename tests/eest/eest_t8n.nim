@@ -275,11 +275,11 @@ proc validateTransactions(txs: openArray[TxObject], blk: Block): Result[void, st
   for i, n in txs:
     let
       tx = ? parseTxJson(n, MainNet)
-      txHash = tx.computeTxHash()
-      expected = blk.transactions[i].computeTxHash()
+      txHashVal = tx_hash.computeTxHash(tx)
+      expected = tx_hash.computeTxHash(blk.transactions[i])
 
-    if txHash != expected:
-      return err("txHash mismatch: " & $txHash &
+    if txHashVal != expected:
+      return err("txHash mismatch: " & $txHashVal &
         ", want: " & $expected)
 
     transactions.add tx
