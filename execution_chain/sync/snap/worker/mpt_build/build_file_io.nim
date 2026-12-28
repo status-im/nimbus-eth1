@@ -215,7 +215,7 @@ proc dumpToFile*[T: AccountRangePacket|StorageRangesPacket](
   let s =
     $root.to(Hash32) & "\n" &
     $start.to(Hash32) & "\n" &
-    rlp.encode(pck).toHex & "\n" &
+    RlpBuf.encode(pck).toHex & "\n" &
     "\n"
   try:
     var fd: File

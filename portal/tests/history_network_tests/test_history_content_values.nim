@@ -38,7 +38,7 @@ suite "History Network Content Values":
 
         let contentValue = decodeRlp(bodyEncoded, BlockBody)
         check contentValue.isOk()
-        check rlp.encode(contentValue.get()) == bodyEncoded
+        check RlpBuf.encode(contentValue.get()) == bodyEncoded
 
   test "Receipts Encoding/Decoding and Verification":
     for kind, path in walkDir(testsPath):
@@ -57,4 +57,4 @@ suite "History Network Content Values":
 
         let contentValue = decodeRlp(receiptsEncoded, StoredReceipts)
         check contentValue.isOk()
-        check rlp.encode(contentValue.get()) == receiptsEncoded
+        check RlpBuf.encode(contentValue.get()) == receiptsEncoded

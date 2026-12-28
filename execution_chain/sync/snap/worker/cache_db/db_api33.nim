@@ -85,6 +85,14 @@ template put33*(
     data: openArray[byte];
       ): untyped =
   db.adb.rPut(col.key33 key1, data)
+template put33*(
+    db: CacheDbRef;
+    col: MptAsmCol;
+    key1: untyped;
+    value: ArrayBuf;
+      ): untyped =
+  let v = value
+  db.adb.rPut(col.key33 key1, v.data())
 
 template del33*(db: CacheDbRef; col: MptAsmCol; key1: untyped): untyped =
   db.adb.rDel(col.key33 key1)

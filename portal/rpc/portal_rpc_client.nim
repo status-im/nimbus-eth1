@@ -53,7 +53,7 @@ proc historyGetBlockBody*(
   ## trying to fetch it from the network. The block header needs to be passed
   ## in order to run the content validation.
   let
-    headerBytes = rlp.encode(header).to0xHex()
+    headerBytes = RlpBuf.encode(header).data().to0xHex()
     content =
       try:
         await RpcClient(client).portal_historyGetBlockBody(headerBytes)
@@ -81,7 +81,7 @@ proc historyGetReceipts*(
   ## trying to fetch it from the network. The block header needs to be passed
   ## in order to run the content validation.
   let
-    headerBytes = rlp.encode(header).to0xHex()
+    headerBytes = RlpBuf.encode(header).data().to0xHex()
     content =
       try:
         await RpcClient(client).portal_historyGetReceipts(headerBytes)

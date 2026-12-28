@@ -56,8 +56,10 @@ const
     (number: 15050000'u64, time: 1765290070'u64, id: (hash: 0x5167e2a6'u32, next: 1765290071'u64)), # Last Osaka time
     (number: 15050000'u64, time: 1765290071'u64, id: (hash: 0xcba2a1c0'u32, next: 1767747671'u64)), # First BPO1 time
     (number: 15050000'u64, time: 1767747670'u64, id: (hash: 0xcba2a1c0'u32, next: 1767747671'u64)), # Last BPO1 time
-    (number: 15050000'u64, time: 1767747671'u64, id: (hash: 0x07c9462e'u32, next: 0'u64)),          # First BPO2 time
-    (number: 15050000'u64, time: 1767747672'u64, id: (hash: 0x07c9462e'u32, next: 0'u64)),          # Future BPO2 time
+    (number: 15050000'u64, time: 1767747671'u64, id: (hash: 0x07c9462e'u32, next: 1800974423'u64)), # First BPO2 time
+    (number: 15050000'u64, time: 1800974422'u64, id: (hash: 0x07c9462e'u32, next: 1800974423'u64)), # Last BPO2 time
+    (number: 15050000'u64, time: 1800974423'u64, id: (hash: 0xb58019c7'u32, next: 0'u64)),          # First Amsterdam time
+    (number: 15050000'u64, time: 1800974425'u64, id: (hash: 0xb58019c7'u32, next: 0'u64)),          # Future Amsterdam time
   ]
 
   SepoliaNetIDs = [
@@ -340,6 +342,7 @@ template runCompatibleForkIdTest(tests: untyped, legacy: bool) =
       params.config.osakaTime = Opt.none(EthTime)
       params.config.bpo1Time = Opt.none(EthTime)
       params.config.bpo2Time = Opt.none(EthTime)
+      params.config.amsterdamTime = Opt.none(EthTime)
 
     let
       com = CommonRef.new(newCoreDbRef DefaultDbMemory, params)

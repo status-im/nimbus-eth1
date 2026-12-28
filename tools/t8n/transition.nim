@@ -133,7 +133,7 @@ proc calcLogsHash(receipts: openArray[StoredReceipt]): Hash32 =
   var logs: seq[Log]
   for rec in receipts:
     logs.add rec.logs
-  computeRlpHash(logs)
+  RlpBuf.computeHash(logs)
 
 proc defaultTraceStreamFilename(conf: T8NConf,
                                 txIndex: int,
@@ -503,7 +503,7 @@ proc dispatchOutput*(ctx: TransContext, conf: T8NConf, res: ExecOutput): Result[
     ? dis.dispatch(conf.outputBaseDir, conf.outputResult, "result", @@(res.result))
 
     let txList = ctx.filterGoodTransactions()
-    let body = @@(rlp.encode(txList))
+    let body = @@(RlpBuf.encode(txList))
     ? dis.dispatch(conf.outputBaseDir, conf.outputBody, "body", body)
 
     if dis.stdout.len > 0:

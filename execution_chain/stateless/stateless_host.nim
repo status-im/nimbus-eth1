@@ -85,7 +85,7 @@ func build_stateless_input*(
     transactions = newSeqOfCap[gloas.Transaction](blk.transactions.len)
     versioned_hashes: VersionedHashes
   for tx in blk.transactions:
-    transactions.add(gloas.Transaction.init(rlp.encode(tx)))
+    transactions.add(gloas.Transaction.init(RlpBuf.encode(tx)))
 
     if tx.txType == TxEip4844:
       for versioned_hash in tx.versionedHashes:

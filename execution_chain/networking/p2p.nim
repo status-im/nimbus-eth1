@@ -378,6 +378,12 @@ proc stopListening*(node: EthereumNode) =
   except TransportOsError as exc:
     error "Failure when try to stop stop listening server", msg=exc.msg
 
+func isListening*(node: EthereumNode): bool =
+  ## `true` while the RLPx listener is up. This does not depend on whether
+  ## there is room for more peers.
+  not node.listeningServer.isNil and
+    node.listeningServer.status == ServerStatus.Running
+
 iterator peers*(node: EthereumNode): Peer =
   for peer in node.peerPool.peers:
     yield peer

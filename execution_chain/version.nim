@@ -17,13 +17,13 @@
 #------------------------------------------------------------------------------
 
 const
-  NimbusMajor* = 0
+  NimbusMajor* = 26
   ## is the major number of Nimbus' version.
 
-  NimbusMinor* = 4
+  NimbusMinor* = 12
   ## is the minor number of Nimbus' version.
 
-  NimbusPatch* = 5
+  NimbusPatch* = 0
   ## is the patch number of Nimbus' version.
 
   NimbusVersion* = $NimbusMajor & "." & $NimbusMinor & "." & $NimbusPatch

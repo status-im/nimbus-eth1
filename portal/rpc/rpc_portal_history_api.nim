@@ -173,7 +173,7 @@ proc installPortalHistoryApiHandlers*(rpcServer: RpcServer, n: HistoryNetwork) =
       let blockBody = (await n.getBlockBody(header)).valueOr:
         raise contentNotFoundErr()
 
-      rlp.encode(blockBody).to0xHex()
+      RlpBuf.encode(blockBody).to0xHex()
 
     proc portal_historyGetReceipts(
         headerBytes: string
@@ -184,4 +184,4 @@ proc installPortalHistoryApiHandlers*(rpcServer: RpcServer, n: HistoryNetwork) =
       let receipts = (await n.getReceipts(header)).valueOr:
         raise contentNotFoundErr()
 
-      rlp.encode(receipts).to0xHex()
+      RlpBuf.encode(receipts).to0xHex()

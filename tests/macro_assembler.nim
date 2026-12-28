@@ -288,7 +288,7 @@ proc initVMEnv*(network: string): BaseVMState =
       conf,
       conf.chainId.NetworkId)
     parent = Header(stateRoot: EMPTY_ROOT_HASH)
-    parentHash = computeRlpHash(parent)
+    parentHash = parent.computeBlockHash()
     header = Header(
       number: 1'u64,
       stateRoot: EMPTY_ROOT_HASH,

@@ -173,7 +173,7 @@ proc debugSum*(h: Header): string =
   result.add "sumHash        : " & $sumHash(h)   & "\n"
 
 proc debugSum*(body: BlockBody): string =
-  let ommersHash = keccak256(rlp.encode(body.uncles))
+  let ommersHash = computeOmmersHash(body.uncles)
   let txRoot = calcTxRoot(body.transactions)
   let wdRoot = if body.withdrawals.isSome:
                  calcWithdrawalsRoot(body.withdrawals.get)

@@ -78,12 +78,12 @@ suite "Snap Proof Node Edge Cases":
 
   func branchNode(child: seq[byte], value = seq[byte].default): seq[byte] =
     ## A 17-item branch node with `child` at index 0 and the value slot `value`
-    var w = initRlpList 17
-    w.appendRawBytes child
-    for _ in 1 .. 15:
-      w.append ""
-    w.append value
-    w.finish()
+    result = RlpBuf.withEncoder(w):
+      w.withListLen(ww):
+        ww.appendRawBytes child
+        for _ in 1 .. 15:
+          ww.append ""
+        ww.append value
 
   test "Proof node of one byte is rejected":
     check root.validate(low(ItemKey), seq[SnapAccount].default,
@@ -99,16 +99,14 @@ suite "Snap Proof Node Edge Cases":
       @[ProofNode(branchNode(@[0x85'u8, 1, 2, 3, 4, 5]))]).isErr
 
   test "Branch node with an embedded child list of 33 bytes is rejected":
-    var child = initRlpList 1
-    child.append newSeq[byte](31)                   # list payload 32 bytes
-    let enc = child.finish()
+    let enc = RlpBuf.encode((newSeq[byte](31),))   # 1-item list, payload 32 bytes
     check enc.len == 33
     check root.validate(low(ItemKey), seq[SnapAccount].default,
       @[ProofNode(branchNode(enc))]).isErr
 
   test "Branch node with a non-empty value slot is rejected":
     let
-      node = branchNode(rlp.encode(zeroHash32), @(zeroHash32.data))
+      node = branchNode(RlpBuf.encode(zeroHash32, seq[byte]), @(zeroHash32.data))
       nodeRoot = StateRoot(node.keccak256)
     check NodeTrieRef.init(
       nodeRoot, low(ItemKey), @[ProofNode(node)], high(ItemKey).to(Hash32)

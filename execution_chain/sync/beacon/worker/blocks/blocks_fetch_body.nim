@@ -176,7 +176,7 @@ template fetchBodies*(
       break body                                    # return err()
 
     # Update download statistics
-    let bps {.used.} = buddy.bdySampleSize(elapsed, b.getEncodedLength)
+    let bps {.used.} = buddy.bdySampleSize(elapsed, RlpBuf.len(b))
 
     # Request did not fail
     buddy.only.failedReq.bdyHash = zeroHash32

@@ -33,6 +33,9 @@ type
     state: seq[seq[byte]]
     keys: seq[seq[byte]]
 
+template isRlpObject*(_: type ExtWitness): bool =
+  true
+
 func encodeExtWitness(w: ExecutionWitnessWithKeys): Result[seq[byte], string] =
   ## RLP-encode the witness into geth's execution witness wire format.
   var headers: seq[Header]
@@ -45,7 +48,9 @@ func encodeExtWitness(w: ExecutionWitnessWithKeys): Result[seq[byte], string] =
     headers.add(header)
 
   ok(
-    rlp.encode(ExtWitness(headers: headers, codes: w.codes, state: w.state, keys: @[]))
+    RlpBuf.encode(
+      ExtWitness(headers: headers, codes: w.codes, state: w.state, keys: @[])
+    )
   )
 
 proc collectWitness*(ben: BeaconEngineRef, blk: Block): Opt[seq[byte]] =

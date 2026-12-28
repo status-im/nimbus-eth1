@@ -1,3 +1,82 @@
+2026-12-27 v26.12.0
+===================
+
+The Nimbus Ethereum client `v26.12.0` and verified proxy are `high-urgency` for all of mainnet, Hoodi, and Sepolia due to scheduling soft forks on 2027-01-07 around 06:30 UTC to temporarily disable attester slashings per EIP-8560. It also schedules Glamsterdam on mainnet at 2027-01-26 02:40:23 UTC. Nimbus Ethereum client users on any of mainnet, Hoodi, or Sepolia must update to v26.12.0 or later by 2027-01-07 to continue participating on those chains.
+
+### Improvements
+
+- Schedule Glamsterdam on mainnet:
+  https://github.com/status-im/nimbus-eth1/pull/5403
+  https://github.com/status-im/nimbus-eth1/pull/5430
+
+- Verify the blob sidecar after the cheaper admission checks:
+  https://github.com/status-im/nimbus-eth1/pull/5283
+
+- Add Parity trace API:
+  https://github.com/status-im/nimbus-eth1/pull/4993
+
+- Drop transaction gossip undecoded while syncing:
+  https://github.com/status-im/nimbus-eth1/pull/5337
+
+- Add `eth_getHeaderByHash` and `eth_getHeaderByNumber`:
+  https://github.com/status-im/nimbus-eth1/pull/5410
+
+- Enable the parallel state root computation by default:
+  https://github.com/status-im/nimbus-eth1/pull/5284
+
+- Log percentage progress for the parallel state root computation:
+  https://github.com/status-im/nimbus-eth1/pull/5273
+
+- Limit pool lookups in `GetPooledTransactions`:
+  https://github.com/status-im/nimbus-eth1/pull/5351
+
+- Use jemalloc on Linux:
+  https://github.com/status-im/nimbus-eth1/pull/5274
+
+- Reject snap sync range proofs that do not cover the returned items:
+  https://github.com/status-im/nimbus-eth1/pull/5243
+
+### Fixes
+
+- Accept payloads from before Shanghai in `engine_newPayloadV2`:
+  https://github.com/status-im/nimbus-eth1/pull/5416
+
+- Cap `eth_estimateGas` at the EIP-7825 gas limit:
+  https://github.com/status-im/nimbus-eth1/pull/5275
+
+- Look up transactions on the fork choice head:
+  https://github.com/status-im/nimbus-eth1/pull/5404
+
+- Fix size of the header read from baked-in genesis states:
+  https://github.com/status-im/nimbus-eth1/pull/5382
+
+- Align `eth_getProof` with execution APIs:
+  https://github.com/status-im/nimbus-eth1/pull/5024
+
+- Do not serve `eth_feeHistory` from replaced blocks after a reorg:
+  https://github.com/status-im/nimbus-eth1/pull/5405
+
+- Take `eth_feeHistory` rewards from the gas used in the receipts:
+  https://github.com/status-im/nimbus-eth1/pull/5414
+
+- Clamp getPayloadBodiesV1/V2 to `headNumber` rather than `latestNumber`:
+  https://github.com/status-im/nimbus-eth1/pull/5394
+
+- Accept cell proofs in `eth_sendTransaction`:
+  https://github.com/status-im/nimbus-eth1/pull/5421
+
+- Return the listener state from `net_listening`:
+  https://github.com/status-im/nimbus-eth1/pull/5419
+
+- Run `eth_createAccessList` in the same context as `eth_call`:
+  https://github.com/status-im/nimbus-eth1/pull/5411
+
+- Return error code 3 for reverts without data:
+  https://github.com/status-im/nimbus-eth1/pull/5408
+
+- Don't run `eth_call` and `eth_createAccessList` on the base state for older blocks:
+  https://github.com/status-im/nimbus-eth1/pull/5389
+
 2026-12-01 v0.4.5
 =================
 

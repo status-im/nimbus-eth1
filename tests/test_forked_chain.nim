@@ -17,10 +17,12 @@ import
   testutils,
   std/[heapqueue, os, sets, strutils, tempfiles],
   eth/common/blocks_rlp,
+  eth/rlp,
   ../execution_chain/common,
   ../execution_chain/conf,
   ../execution_chain/utils/utils,
   ../execution_chain/core/chain/forked_chain,
+  ../execution_chain/core/block_import,
   ../execution_chain/core/tx_pool,
   ./transaction/tx_sender,
   ../execution_chain/core/chain/forked_chain/chain_desc,
@@ -169,12 +171,9 @@ proc patchParentIndex(txFrame: CoreDbTxRef, numBlocks: int, badIndex: uint): boo
       # The base block, it has no parent to corrupt
       continue
 
-    var w = initRlpWriter()
-    w.startList(3)
-    w.append(header)
-    w.append(blockHash)
-    w.append(badIndex)
-    return txFrame.put(key.toOpenArray, w.finish()).isOk
+    return txFrame.put(
+      key.toOpenArray, RlpBuf.encode((header, blockHash, badIndex)).data()
+    ).isOk
 
   false
 
@@ -1030,6 +1029,50 @@ suite "ForkedChainRef tests":
     checkForkChoice(chain, blk7, blk1)
     check chain.finalizedHeader.number == 1'u64
     check chain.validate info & " (1)"
+
+  test "an RLP import sets the head to the last imported block":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+      blocks = rlp.encode(blk1) & rlp.encode(blk2) & rlp.encode(blk3)
+    check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isOk
+    checkHeadHash(chain, blk3.blockHash)
+
+  test "an RLP import that fails part way sets the head to the last imported block":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+      # `blk3` is missing, so `blk4` does not import.
+      blocks = rlp.encode(blk1) & rlp.encode(blk2) & rlp.encode(blk4)
+    check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isErr
+    checkHeadHash(chain, blk2.blockHash)
+
+  test "a fork choice update is applied when its head block is imported":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    chain.setPendingForkChoice(blk3.blockHash, blk2.blockHash, blk2.blockHash)
+    checkImportBlock(chain, blk1)
+    checkImportBlock(chain, blk2)
+    checkHeadHash(chain, genesisHash)
+
+    checkImportBlock(chain, blk3)
+    checkHeadHash(chain, blk3.blockHash)
+    check:
+      chain.fcuSafe.hash == blk2.blockHash
+      chain.fcuFinalized.hash == blk2.blockHash
+
+  test "a fork choice update to an imported head replaces a pending one":
+    let
+      com = env.newCom()
+      chain = ForkedChainRef.init(com)
+    chain.setPendingForkChoice(blk3.blockHash, zeroHash32, zeroHash32)
+    checkImportBlock(chain, blk1)
+    checkImportBlock(chain, blk2)
+    check chain.forkChoice(blk2.blockHash, zeroHash32).isOk
+
+    checkImportBlock(chain, blk3)
+    checkHeadHash(chain, blk2.blockHash)
 
   test "newBase move forward, auto mode":
     const info = "newBase move forward, auto mode"
@@ -1977,7 +2020,7 @@ suite "ForkedChainRef tests":
       chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
 
     # fcuFinalized still at genesis(base)
-    check com.genesisHash == chain.finalizedHeader().computeRlpHash
+    check com.genesisHash == chain.finalizedHeader().computeBlockHash()
     check com.genesisHash == chain.fcuFinalized.hash
 
     chain.latestFinalized = FcuHashAndNumber(hash: blk8.blockHash, number: blk8.header.number)
@@ -1986,7 +2029,7 @@ suite "ForkedChainRef tests":
     check chain.heads.len == 1
 
     # finalized moved to block 5, 3 blocks behind head(baseDistance)
-    check blk5.blockHash == chain.finalizedHeader().computeRlpHash
+    check blk5.blockHash == chain.finalizedHeader().computeBlockHash()
     check blk5.header.number == chain.finalizedHeader().number
     check blk5.header.number == chain.fcuFinalized.number
 
@@ -2183,11 +2226,22 @@ suite "ForkedChain transactions shared between branches":
       else:
         debugEcho "TX NOT FOUND: ", res.error
 
-    # `latest` is B3, so `shared` resolves on the B lineage. A2's copy of it
+    # No fork choice yet: the head is genesis, no imported block is canonical.
+    check chain.txDetailsByTxHash(shared).isErr
+
+    # The head is B3, so `shared` resolves on the B lineage. A2's copy of it
     # does not shadow B2's.
+    checkForkChoice(chain, B3, zeroHash32)
     block:
       checkTxIn(shared, B2)
     check chain.memoryTxHashesForBlock(A2.blockHash) == Opt.some(@[shared])
+
+    # Moving the head to A3 moves the lookup, though B3 was imported last.
+    checkForkChoice(chain, A3, zeroHash32)
+    check chain.latestHash == B3.blockHash
+    block:
+      checkTxIn(shared, A2)
+    check chain.txDetailsByTxHash(bOnly).isErr
 
     # Finalizing A2 prunes the B branch: `shared` survives in A2, `bOnly` goes.
     checkForkChoice(chain, A3, A2)
@@ -2210,6 +2264,7 @@ suite "ForkedChain transactions shared between branches":
     let blk2 = env.assemble(blk1.blockHash, 2)
     checkImportBlock(chain, blk2)
     check blk2.transactions.len == 1
+    checkForkChoice(chain, blk2, zeroHash32)
 
     check chain.serialize(chain.baseTxFrame).isOk
     env.com.db.persist(chain.baseTxFrame)

@@ -55,6 +55,7 @@ type
 
   OutputResult* = object
     error*:   string
+    status*:  StatusCode                # EVM status code when the call failed.
     output*:  seq[byte]
 
   IntrinsicGas* = object

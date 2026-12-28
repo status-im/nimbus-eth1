@@ -159,6 +159,35 @@ proc executeFrame(vmState: BaseVMState,
       vmState.frameOutcomeFailure(executionBudget - gasMeter.executionGasLeft)
       return
 
+  func hasSetDelegateSelector(data: openArray[byte]): bool =
+    data.len >= SET_DELEGATE_SELECTOR.len and
+      data.toOpenArray(0, SET_DELEGATE_SELECTOR.len - 1) == SET_DELEGATE_SELECTOR
+
+  if frame.mode == SENDER_MODE and
+      resolvedTarget == tx.sender and
+      targetCodeHash == EMPTY_CODE_HASH and
+      hasSetDelegateSelector(frame.data):
+    let
+      accessListSnapshot = ledger.accessListSnapshot()
+      status = executeDefaultSetDelegateCode(vmState, frame, gasMeter).valueOr:
+        vmState.restoreFrameContext(entrySnapshot)
+        vmState.frameOutcomeFailure(executionBudget)
+        # There will be no self destruct in the access list
+        ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
+        return
+
+    if status == FRAME_STATUS_SUCCESS:
+      vmState.commitPendingDelegations()
+    else:
+      # There will be no self destruct in the access list
+      ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
+
+    vmState.frameOutcome(status,
+      executionBudget - gasMeter.executionGasLeft,
+      stateBudget - vmState.frameStateGasLeft,
+    )
+    return
+
   let
     evm = createEVMFromFrame(
         vmState, frame, gasMeter, resolvedTarget, runsDefaultCode).valueOr:
@@ -219,14 +248,15 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
     tx = vmState.getTransaction()
     verifier = resolveFrameTarget(tx[], frame)
     ledger = vmState.ledger
+    accessListSnapshot = ledger.accessListSnapshot()
 
   var
     gasMeter = GasMeter.init(frame.gasLimit)
-    # TODO: Optimize without copying?
-    accessListSnapshot = ledger.copyAccessList()
 
   defer:
-    ledger.restoreAccessList(accessListSnapshot)
+    # The execution is is static mode, so there will be no
+    # self destruct in the access list.
+    ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
 
   for c in activePrecompiles(vmState.fork):
     ledger.accessList(c)
@@ -413,16 +443,13 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
       vmState.frameOutcome(FRAME_STATUS_SUCCESS, frame.gasLimit, 0)
       continue
 
-    var
-      # TODO: Optimize without copying?
-      accessListSnapshot = ledger.copyAccessList()
-
     let
+      accessListSnapshot = ledger.accessListSnapshot()
       refundCounter = executeFrame(vmState, frame)
       receipt = vmState.latestFrameReceipt()
 
     if receipt.status == FRAME_STATUS_FAILURE:
-      ledger.restoreAccessList(accessListSnapshot)
+      ledger.accessListRollback(accessListSnapshot)
       if frame.mode == VERIFY_MODE:
         breakLoopErr("VERIFY frame failed: " & vmState.frameCtx.error)
 

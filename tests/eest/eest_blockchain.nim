@@ -256,7 +256,7 @@ proc runTest(
         # Tests that rewrite the input to another chain (e.g. a crafted parent
         # state) are only checked on the guest verdict above.
         if Hash32(statelessInput.new_payload_request.executionPayload.block_hash.data) !=
-            blk.blk.header.computeRlpHash:
+            blk.blk.header.computeBlockHash():
           continue
         ?compare(statelessInput.witness, blk.witness.get(), strict = true)
 
@@ -268,7 +268,7 @@ proc runTest(
     # import for not bad block fails early.
     if res.isOk:
       let
-        blockHash = blk.blk.header.computeRlpHash
+        blockHash = blk.blk.header.computeBlockHash()
         witnessWithKeys = env.chain.getExecutionWitness(blockHash).valueOr:
           return err("Execution witness was not found in the database")
         generatedWitness = witnessWithKeys.toExecutionWitness()
@@ -363,7 +363,7 @@ proc processFile*(
         skip()
       else:
         let header = testUnit.genesisBlockHeader.to(Header)
-        check testUnit.genesisBlockHeader.hash == header.computeRlpHash
+        check testUnit.genesisBlockHeader.hash == header.computeBlockHash()
         let env = prepareEnv(
           testUnit, header, statelessEnabled, parallelEnabled
         )

@@ -10,12 +10,12 @@
 {.push raises: [].}
 
 import
-  eth/common/base,
+  eth/common/base_rlp,
   eth/rlp,
   ../db/kvt/[kvt_desc, kvt_utils],
   ../db/storage_types
 
-export base
+export base_rlp
 
 # ------------------------------------------------------------------------------
 # Public types
@@ -31,15 +31,12 @@ type
     head*: BlockNumber
       ## old head of the last pruner operation before closing
 
+template isRlpObject*(_: type PrunerState): bool =
+  true
+
 # ------------------------------------------------------------------------------
 # RLP serialization
 # ------------------------------------------------------------------------------
-
-proc append(w: var RlpWriter, s: PrunerState) =
-  w.startList(3)
-  w.append(s.active.byte)
-  w.append(s.tail)
-  w.append(s.head)
 
 proc read(rlp: var Rlp, T: type PrunerState): T {.raises: [RlpError].} =
   rlp.tryEnterList()
@@ -54,8 +51,8 @@ proc read(rlp: var Rlp, T: type PrunerState): T {.raises: [RlpError].} =
 proc savePrunerStateBe*(kvt: KvtDbRef, state: PrunerState) =
   let
     key = prunerStateKey()
-    value = rlp.encode(state)
-  kvt.put(key.toOpenArray, value).expect("pruner: savePrunerState put")
+    value = RlpBuf.encode(state)
+  kvt.put(key.toOpenArray, value.data()).expect("pruner: savePrunerState put")
 
 proc loadPrunerStateBe*(kvt: KvtDbRef): PrunerState =
   let data = kvt.getBe(prunerStateKey().toOpenArray).valueOr:

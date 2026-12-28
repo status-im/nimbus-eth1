@@ -96,9 +96,9 @@ func toBlocks(list: openArray[BCBlock]): seq[Block] =
       discard
 
 func collectHashes(genesis: Block, blocks: openArray[Block]): Table[uint64, Hash32] =
-  result[genesis.header.number] = computeRlpHash(genesis.header)
+  result[genesis.header.number] = genesis.header.computeBlockHash()
   for blk in blocks:
-    result[blk.header.number] = computeRlpHash(blk.header)
+    result[blk.header.number] = blk.header.computeBlockHash()
 
 func eth(n: int): UInt256 {.compileTime.} =
   n.u256 * pow(10.u256, 18)
@@ -322,7 +322,7 @@ proc runTest(bcdata: BCData, filePath: string, unitIndex: int): Result[void, str
     var
       ctx = TransContext(
         alloc: prevAlloc,
-        txsRlp: rlp.encode(currBlock.transactions),
+        txsRlp: RlpBuf.encode(currBlock.transactions),
         env: toEnvStruct(prevBlock, currBlock, hashes),
       )
 

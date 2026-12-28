@@ -9,7 +9,7 @@
 
 import
   std/[hashes, algorithm],
-  eth/eip1559,
+  json_rpc/errors,
   stew/keyed_queue,
   stew/endians2,
   results,
@@ -17,6 +17,7 @@ import
   ../common/common,
   ../core/eip4844,
   ../core/eip7691,
+  ../core/gaslimit,
   ../core/chain/forked_chain
 
 from ./rpc_types import
@@ -26,7 +27,7 @@ from ./rpc_types import
   FeeHistoryResult,
   FeeHistoryReward
 
-from ./rpc_utils import headerFromTag
+from ./rpc_utils import headerFromTag, prunedHistory, receiptsOrPruned
 
 type
   # ProcessedFees contains the results of a processed block.
@@ -47,7 +48,8 @@ type
     receipts   : seq[StoredReceipt]
 
   CacheKey = object
-    number:      uint64
+    # Not the block number: a reorg puts another block at the same number
+    blockHash:   Hash32
     percentiles: seq[byte]
 
   # txGasAndReward is sorted in ascending order based on reward
@@ -84,10 +86,7 @@ func toBytes(list: openArray[float64]): seq[byte] =
 
 func calcBaseFee(com: CommonRef, bc: BlockContent): UInt256 =
   if com.isLondonOrLater(bc.blockNumber + 1, bc.header.timestamp):
-    calcEip1599BaseFee(
-      bc.header.gasLimit,
-      bc.header.gasUsed,
-      bc.header.baseFeePerGas.get(0.u256))
+    com.calcEip1599BaseFee(bc.header)
   else:
     0.u256
 
@@ -118,10 +117,6 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
     # rewards were not requested, return
     return
 
-  if bc.receipts.len == 0 and bc.txs.len != 0:
-    # log.Error("receipts are missing while reward percentiles are requested")
-    return
-
   result.reward = newSeq[UInt256](percentiles.len)
   if bc.txs.len == 0:
     # return an all zero row if there are no transactions to gather data from
@@ -141,6 +136,9 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
     )
     prevUsed = bc.receipts[i].cumulativeGasUsed
 
+  # The percentiles are of the gas used by the transactions. From Amsterdam on,
+  # the gas used in the header is a different number.
+  let receiptGas = prevUsed
 
   sorter.sort(proc(a, b: TxGasAndReward): int =
     if a.reward >= b.reward: 1
@@ -152,7 +150,7 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
     sumGasUsed = sorter[0].gasUsed
 
   for i, p in percentiles:
-    let thresholdGasUsed = uint64(float64(bc.header.gasUsed) * p / 100.0'f64)
+    let thresholdGasUsed = uint64(float64(receiptGas) * p / 100.0'f64)
     while sumGasUsed < thresholdGasUsed and txIndex < bc.txs.len-1:
       inc txIndex
       sumGasUsed += sorter[txIndex].gasUsed
@@ -165,9 +163,7 @@ proc processBlock(oracle: Oracle, bc: BlockContent, percentiles: openArray[float
 # retrievable blocks in the specified range then zero block count is returned with no error.
 proc resolveBlockRange(oracle: Oracle, blockId: BlockTag, numBlocks: uint64): Result[BlockRange, string] =
   # Get the chain's current head.
-  let
-    headBlock = oracle.chain.latestHeader
-    head = headBlock.number
+  let head = oracle.chain.headNumber
 
   var
     reqEnd: uint64
@@ -199,27 +195,25 @@ proc resolveBlockRange(oracle: Oracle, blockId: BlockTag, numBlocks: uint64): Re
   ))
 
 proc getBlockContent(oracle: Oracle,
-                     blockNumber: uint64,
-                     blockTag: uint64,
-                     fullBlock: bool): Result[BlockContent, string] =
+                     header: Header,
+                     blockHash: Hash32,
+                     fullBlock: bool): BlockContent {.raises: [RpcResponseError, ValueError].} =
   var bc = BlockContent(
-    blockNumber: blockNumber
+    blockNumber: header.number,
+    header: header,
   )
 
-  bc.header = oracle.chain.headerByNumber(blockNumber.BlockNumber).valueOr:
-    return err(error)
-
   if not fullBlock:
-    return ok(bc)
+    return bc
 
-  let blk = oracle.chain.blockByNumber(blockNumber.BlockNumber).valueOr:
-    return err(error)
+  # The header is known, so a missing body is a pruned one.
+  let blk = oracle.chain.blockByHash(blockHash).valueOr:
+    raise prunedHistory()
 
   bc.txs = blk.transactions
-  bc.receipts = oracle.chain.receiptsByBlockHash(bc.header.computeBlockHash).valueOr:
-    return err(error)
+  bc.receipts = oracle.chain.receiptsOrPruned(header)
 
-  ok(bc)
+  bc
 
 type
   OracleResult = object
@@ -268,17 +262,21 @@ proc addToResult(res: var OracleResult, i: int, fees: ProcessedFees) =
 #   - baseFee: base fee per gas in the given block
 #   - gasUsedRatio: gasUsed/gasLimit in the given block
 #
+# When percentiles are requested and the body or the receipts of a block in the range are
+# pruned, the pruned history error is raised.
+#
 # Note: baseFee includes the next block after the newest of the returned range, because this
 # value can be derived from the newest block.
 proc feeHistory*(oracle: Oracle,
                  blocks: uint64,
                  unresolvedLastBlock: BlockTag,
-                 rewardPercentiles: openArray[float64]): Result[FeeHistoryResult, string] =
+                 rewardPercentiles: openArray[float64]): Result[FeeHistoryResult, string] {.
+                   raises: [RpcResponseError, ValueError].} =
 
   var blocks = blocks
   if blocks < 1:
     # returning with no data and no error means there are no retrievable blocks
-    return
+    return ok(FeeHistoryResult())
 
   let maxFeeHistory = if rewardPercentiles.len == 0:
                         oracle.maxHeaderHistory
@@ -317,15 +315,18 @@ proc feeHistory*(oracle: Oracle,
       break
 
     let
-      cacheKey = CacheKey(number: blockNumber, percentiles: percentileKey)
+      header = oracle.chain.headerByNumber(blockNumber).valueOr:
+        return err(error)
+      blockHash = header.computeBlockHash
+      cacheKey = CacheKey(blockHash: blockHash, percentiles: percentileKey)
       fr = oracle.historyCache.lruFetch(cacheKey)
 
     if fr.isOk:
       res.addToResult((blockNumber - oldestBlock).int, fr.get)
     else:
-      let bc = oracle.getBlockContent(blockNumber, blockNumber, fullBlock).valueOr:
-        return err(error)
-      let fees = oracle.processBlock(bc, rewardPercentiles)
+      let
+        bc = oracle.getBlockContent(header, blockHash, fullBlock)
+        fees = oracle.processBlock(bc, rewardPercentiles)
       discard oracle.historyCache.lruAppend(cacheKey, fees, 2048)
       # send to results even if empty to guarantee that blocks items are sent in total
       res.addToResult((blockNumber - oldestBlock).int, fees)

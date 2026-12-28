@@ -12,7 +12,7 @@
 
 import
   std/typetraits,
-  pkg/[chronicles, eth/common],
+  pkg/[chronicles, eth/common/eth_types_rlp],
   ../../../constants
 
 from ../../../core/chain/forked_chain import ForkedChainRef
@@ -21,12 +21,12 @@ from ../../../core/chain/forked_chain import ForkedChainRef
 from ../eth/eth_types import
   RawBlockAccessList,
   BlockAccessListsPacket,
-  append, read
+  append, read, isRlpObject
 
 export
   RawBlockAccessList,
   BlockAccessListsPacket,
-  append, read
+  append, read, eth_types_rlp
 
 logScope:
   topics = "snap-wire"
@@ -157,13 +157,13 @@ proc snapRd(r: var Rlp, T: type SnapCodeHash): T {.gcsafe, raises: [RlpError]} =
   else:
     r.read(Hash32).T
 
-proc snapApp(w: var RlpWriter, val: SnapRootHash) =
+proc append*(w: var RlpBufWriter, val: SnapRootHash) =
   if Hash32(val) == EMPTY_ROOT_HASH:
     w.append default(seq[byte])             # optimised snap encoding
   else:
     w.append Hash32(val)
 
-proc snapApp(w: var RlpWriter, val: SnapCodeHash) =
+proc append*(w: var RlpBufWriter, val: SnapCodeHash) =
   if Hash32(val) == EMPTY_CODE_HASH:
     w.append default(seq[byte])             # optimised snap encoding
   else:
@@ -227,20 +227,19 @@ proc read*(r: var Rlp, T: type SnapLimitHash): T {.gcsafe, raises: [RlpError]} =
   else:
     r.read(Hash32).T
 
-proc append*(w: var RlpWriter; val: SnapStartHash|SnapLimitHash) =
+proc append*(w: var RlpBufWriter; val: SnapStartHash|SnapLimitHash) =
   ## Always 32 bytes, accepted by all clients.
   w.append Hash32(val)
 
-proc append*(w: var RlpWriter; val: SnapDistinctBlobs) =
+proc append*(w: var RlpBufWriter; val: SnapDistinctBlobs) =
   ## RLP encoding for a sequence of some `distinct` type.
   w.append val.distinctBase
 
-proc append*(w: var RlpWriter, val: AccBody) =
-  w.startList 4
-  w.append val.nonce
-  w.append val.balance
-  w.snapApp val.storageRoot
-  w.snapApp val.codeHash
+type RlpObjects =
+  AccBody | SnapAccount | StorageItem | AccountRangePacket | StorageRangesRequest |
+  StorageRangesPacket
+template isRlpObject*(_: type[RlpObjects]): bool =
+  true
 
 # ------------------------------------------------------------------------------
 # End

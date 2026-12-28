@@ -22,7 +22,7 @@ import
   ../execution_chain/db/aristo/aristo_proof
 
 template getBytes(i: int): seq[byte] =
-  rlp.encode(u256(i))
+  RlpBuf.encode(u256(i), seq[byte])
 
 func toNodesTable(proofNodes: openArray[seq[byte]]): Table[Hash32, seq[byte]] =
   var nodes: Table[Hash32, seq[byte]]

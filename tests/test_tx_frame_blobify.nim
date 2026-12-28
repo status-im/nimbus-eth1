@@ -429,6 +429,9 @@ suite "TxFrame blobify round-trip":
     let hash = survivor.transactions[0].computeTxHash
     # Above base, the tx lookup is in memory only
     check chain.baseTxFrame.getTransactionKey(hash).get.blockNumber == 0
+    # The survivor is above the head: found once the head moves to it
+    check chain.txDetailsByTxHash(hash).isErr
+    check (chain.forkChoice(survivor.header.computeBlockHash, canonicalHash)).isOk
     check chain.txDetailsByTxHash(hash).get ==
       (survivor.header.computeBlockHash, 0'u64)
     check chain.baseTxFrame.getEthBlock(survivor.header.computeBlockHash).

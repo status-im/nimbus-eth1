@@ -11,7 +11,6 @@
 
 import
   results,
-  eth/rlp/writer,
   eth/common/[transactions_rlp, hashes],
   ./eip8141_hash,
   ./pooled_txs
@@ -47,10 +46,10 @@ proc getEncodedLengthAndTxHashes*(tx: Transaction): (int, TxHashes) =
   ## The encoded length of `tx`, its transaction hash and its wire hash.
   if tx.txType == TxEip8141:
     let hashes = computeFrameTransactionHashes(tx)
-    (getEncodedLength(tx),
+    (RlpBuf.len(tx),
       TxHashes(txHash: hashes.txHash, wireHash: hashes.payloadHash))
   else:
-    let (size, txHash) = getEncodedLengthAndHash(tx)
+    let (size, txHash) = RlpBuf.len(tx)
     (size, TxHashes(txHash: txHash, wireHash: txHash))
 
 proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =

@@ -20,7 +20,6 @@ import
   ../block_proofs/historical_hashes_accumulator,
   ../../utils/utils
 
-from eth/common/eth_types_rlp import computeRlpHash
 from nimcrypto/hash import fromHex
 
 export e2store.readRecord
@@ -177,8 +176,12 @@ func offsetsLen(startNumber: uint64, mergeBlockNumber: uint64): int =
   else:
     MaxEra1Size
 
+template data(v: openArray[byte]): openArray[byte] =
+  v
+
 proc toCompressedRlpBytes(item: auto): seq[byte] =
-  snappy.encodeFramed(rlp.encode(item))
+  let encoded = RlpBuf.encode(item)
+  snappy.encodeFramed(encoded.data())
 
 proc fromCompressedRlpBytes[T](bytes: openArray[byte], v: var T): Result[void, string] =
   try:
@@ -503,7 +506,9 @@ proc buildAccumulator*(f: Era1File): Result[EpochRecordCached, string] =
     let totalDifficulty = ?f.getTotalDifficulty(blockNumber)
 
     headerRecords.add(
-      HeaderRecord(blockHash: header.computeRlpHash(), totalDifficulty: totalDifficulty)
+      HeaderRecord(
+        blockHash: header.computeBlockHash(), totalDifficulty: totalDifficulty
+      )
     )
 
   ok(EpochRecordCached.init(headerRecords))
@@ -521,7 +526,7 @@ proc verify*(f: Era1File): Result[Digest, string] =
     if blockTuple.header.txRoot != calcTxRoot(blockTuple.body.transactions):
       return err("Invalid transactions root")
 
-    if blockTuple.header.ommersHash != computeRlpHash(blockTuple.body.uncles):
+    if blockTuple.header.ommersHash != blockTuple.body.uncles.computeOmmersHash():
       return err("Invalid ommers hash")
 
     if blockTuple.header.receiptsRoot != calcReceiptsRoot(blockTuple.receipts):
@@ -529,7 +534,7 @@ proc verify*(f: Era1File): Result[Digest, string] =
 
     headerRecords.add(
       HeaderRecord(
-        blockHash: blockTuple.header.computeRlpHash(), totalDifficulty: blockTuple.td
+        blockHash: blockTuple.header.computeBlockHash(), totalDifficulty: blockTuple.td
       )
     )
 
