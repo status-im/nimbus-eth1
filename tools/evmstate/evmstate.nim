@@ -112,7 +112,7 @@ proc verifyReceipt(ctx: var StateContext,
                 except RlpError as exc:
                   ctx.error = "verifyReceipt: " & exc.msg
                   return
-    decodedTxHash = decodedTx.computeTxHash()
+    decodedTxHash = tx_hash.computeTxHash(decodedTx)
 
   if decodedTxHash != rec.transactionHash:
     ctx.error = "receipt tx hash mismatch: got " &
@@ -122,7 +122,7 @@ proc verifyReceipt(ctx: var StateContext,
     return
 
   let
-    txHash = tx.computeTxHash()
+    txHash = tx_hash.computeTxHash(tx)
 
   if txHash != rec.transactionHash:
     ctx.error = "receipt tx hash mismatch: got " &

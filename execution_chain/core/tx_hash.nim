@@ -44,14 +44,9 @@ type
 
 proc getEncodedLengthAndTxHashes*(tx: Transaction): (int, TxHashes) =
   ## The encoded length of `tx`, its transaction hash and its wire hash.
-  if tx.txType == TxEip8141:
-    let hashes = computeFrameTransactionHashes(tx)
-    (RlpBuf.len(tx),
-      TxHashes(txHash: hashes.txHash, wireHash: hashes.payloadHash))
-  else:
-    let (size, txHash) = RlpBuf.len(tx)
-    (size, TxHashes(txHash: txHash, wireHash: txHash))
-
+  (RlpBuf.len(tx),
+    TxHashes(txHash: computeTxHash(tx), wireHash: computeWireHash(tx)))
+  
 proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =
   ## The transaction hash of an EIP-2718 encoded transaction.
   if encodedTx.len > 0 and encodedTx[0] == byte(TxEip8141):
@@ -60,6 +55,6 @@ proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =
         rlp.decode(encodedTx, Transaction)
       except RlpError as exc:
         return err("invalid frame transaction encoding: " & exc.msg)
-    ok(computeTxHash(tx))
+    ok(computeFrameTransactionHash(tx))
   else:
     ok(keccak256(encodedTx))

@@ -119,7 +119,7 @@ func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
         proofBytes = frame.data.len - claimLength
     else:
       tokens += countTokensInData(frame.data)
-    floorGas += (getEncodedLength(frame) - proofBytes) * TX_FRAME_FLOOR_PER_BYTE +
+    floorGas += (RlpBuf.len(frame) - proofBytes) * TX_FRAME_FLOOR_PER_BYTE +
       proofBytes * PROOF_FLOOR_GAS_PER_BYTE
     if frame.value.isZero.not and
        frame.target.isSome and

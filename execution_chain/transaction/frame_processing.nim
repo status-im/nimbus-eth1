@@ -159,35 +159,6 @@ proc executeFrame(vmState: BaseVMState,
       vmState.frameOutcomeFailure(executionBudget - gasMeter.executionGasLeft)
       return
 
-  func hasSetDelegateSelector(data: openArray[byte]): bool =
-    data.len >= SET_DELEGATE_SELECTOR.len and
-      data.toOpenArray(0, SET_DELEGATE_SELECTOR.len - 1) == SET_DELEGATE_SELECTOR
-
-  if frame.mode == SENDER_MODE and
-      resolvedTarget == tx.sender and
-      targetCodeHash == EMPTY_CODE_HASH and
-      hasSetDelegateSelector(frame.data):
-    let
-      accessListSnapshot = ledger.accessListSnapshot()
-      status = executeDefaultSetDelegateCode(vmState, frame, gasMeter).valueOr:
-        vmState.restoreFrameContext(entrySnapshot)
-        vmState.frameOutcomeFailure(executionBudget)
-        # There will be no self destruct in the access list
-        ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
-        return
-
-    if status == FRAME_STATUS_SUCCESS:
-      vmState.commitPendingDelegations()
-    else:
-      # There will be no self destruct in the access list
-      ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
-
-    vmState.frameOutcome(status,
-      executionBudget - gasMeter.executionGasLeft,
-      stateBudget - vmState.frameStateGasLeft,
-    )
-    return
-
   let
     evm = createEVMFromFrame(
         vmState, frame, gasMeter, resolvedTarget, runsDefaultCode).valueOr:

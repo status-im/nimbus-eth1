@@ -30,13 +30,6 @@ const
 type
   SignatureHash40* = array[40, byte]
 
-  FrameTransactionHashes* = object
-    txHash*: Hash32
-      ## The transaction hash, shared by the variants of a transaction that
-      ## differ only in proofs of the same length.
-    payloadHash*: Hash32
-      ## The payload hash, which identifies the transaction with its proofs.
-
 func claimEnd*(data: openArray[byte]): int =
   ## The end of the claim `k || m || key || msg` that leads a proof frame's
   ## data, as `claim_length(data)` but clamped to `data`: a transaction is
@@ -110,7 +103,7 @@ proc computeFrameSignatureHash40*(tx: Transaction): SignatureHash40 =
   discard ctx.output(sigHash)
   sigHash
 
-func signatureHash32*(sigHash: SignatureHash40): Hash32 =
+func signatureHash32(sigHash: SignatureHash40): Hash32 =
   ## The canonical 32-byte signature hash, the first 32 bytes of the 40-byte
   ## signature hash.
   Hash32.copyFrom(sigHash.toOpenArray(0, 31))
@@ -126,9 +119,4 @@ proc computeFrameTransactionHash*(tx: Transaction): Hash32 =
 proc computeFramePayloadHash*(tx: Transaction): Hash32 =
   ## keccak256(0x06 || payload), over the exact bytes of the transaction,
   ## proofs included.
-  keccak256(rlp.encode(tx))
-
-proc computeFrameTransactionHashes*(tx: Transaction): FrameTransactionHashes =
-  FrameTransactionHashes(
-    txHash: computeFrameTransactionHash(tx),
-    payloadHash: computeFramePayloadHash(tx))
+  keccak256(RlpBuf.encode(tx))
