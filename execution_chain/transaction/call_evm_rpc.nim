@@ -66,6 +66,8 @@ proc rpcCallEvm*(
     parentFrame: CoreDbTxRef,
     globalGasCap: GasInt,
 ): Result[CallResult, string] =
+  ? args.checkChainId(com.chainId)
+
   let txFrame = parentFrame.txFrameBegin()
   defer:
     txFrame.dispose() # always dispose state changes
@@ -216,6 +218,9 @@ proc rpcEstimateGas*(
     parentFrame: CoreDbTxRef,
     gasCap: GasInt,
 ): Result[GasInt, OutputResult] =
+  args.checkChainId(com.chainId).isOkOr:
+    return err(OutputResult(error: error))
+
   # Binary search the gas requirement, as it may be higher than the amount used
   let txFrame = parentFrame.txFrameBegin()
   defer:

@@ -68,6 +68,35 @@ suite "trace_* .io conformance fixtures":
           let response = waitFor server.router.route(exchange.request)
           check parseJson(response) == parseJson(exchange.expected)
 
+suite "trace_* calls":
+  test "trace_call, trace_callMany with a chainId":
+    let (com, server) = setupEnv()
+
+    proc call(meth: string, params: JsonNode): JsonNode =
+      let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": params}
+      parseJson(waitFor server.router.route($request))
+
+    let
+      nodeId = com.chainId
+      # Returns the chain id: CHAINID PUSH0 MSTORE PUSH1 32 PUSH0 RETURN
+      args = %*{"input": "0x465f5260205ff3", "chainId": "0x" & nodeId.toHex}
+      valid = %*[args, ["trace"]]
+      output = "0x" & nodeId.toHex.align(64, '0')
+    check:
+      call("trace_call", valid){"result", "output"}.getStr == output
+      call("trace_callMany", %*[[valid]]){"result"}[0]{"output"}.getStr == output
+
+    for chainId in [0.u256, nodeId + 1.u256, nodeId + (1.u256 shl 64)]:
+      let
+        other = %*[{"input": "0x465f5260205ff3", "chainId": "0x" & chainId.toHex}, ["trace"]]
+        msg = "chainId does not match node's (have=" & $chainId &
+          ", want=" & $nodeId & ")"
+      for response in [
+          call("trace_call", other), call("trace_callMany", %*[[valid, other]])]:
+        check:
+          response{"error", "code"}.getInt == -32602
+          response{"error", "message"}.getStr == msg
+
 proc setupPragueEnv(sender: Address): (ForkedChainRef, TxPoolRef, RpcHttpServer) =
   let
     fixtures = makeConfig(@["--network:" & baseDir / "genesis.json"])

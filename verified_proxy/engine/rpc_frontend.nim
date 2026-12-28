@@ -18,6 +18,7 @@ import
   ../../execution_chain/core/eip4844,
   ../../execution_chain/db/core_db/memory_only,
   ../../execution_chain/common/common,
+  ../../execution_chain/rpc/params,
   ./types,
   ./accounts,
   ./blocks,
@@ -251,6 +252,9 @@ proc getExecutionApiFrontend*(
     if tx.to.isNone():
       return err((FrontendError, "to address is required", UNTAGGED))
 
+    tx.checkChainId(engine.chainId).isOkOr:
+      return err((FrontendError, error, UNTAGGED))
+
     let header = engine.penaltyOr(await engine.getVerifiedHeader(blockTag))
 
     # Start fetching code to get it in the code cache
@@ -288,6 +292,9 @@ proc getExecutionApiFrontend*(
     if tx.to.isNone():
       return err((FrontendError, "to address is required", UNTAGGED))
 
+    tx.checkChainId(engine.chainId).isOkOr:
+      return err((FrontendError, error, UNTAGGED))
+
     let header = engine.penaltyOr(await engine.getVerifiedHeader(blockTag))
 
     # Start fetching code to get it in the code cache
@@ -324,6 +331,9 @@ proc getExecutionApiFrontend*(
 
     if tx.to.isNone():
       return err((FrontendError, "to address is required", UNTAGGED))
+
+    tx.checkChainId(engine.chainId).isOkOr:
+      return err((FrontendError, error, UNTAGGED))
 
     let header = engine.penaltyOr(await engine.getVerifiedHeader(blockTag))
 

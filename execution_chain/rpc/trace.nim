@@ -20,6 +20,7 @@ import
   json_rpc/rpcserver,
   web3/[eth_api_types, conversions],
   eth/common/eth_types_rlp,
+  ./params,
   ./rpc_utils,
   ./rpc_types,
   ./trace_types,
@@ -387,6 +388,8 @@ proc setupTraceRpc*(
   server.rpc(EthJson):
     proc trace_call(args: TransactionArgs, traceTypes: seq[string],
                     quantityTag: Opt[BlockTag]): JsonNode {.raises: [RpcResponseError].} =
+      args.checkChainId(com.chainId).isOkOr:
+        raise invalidParams(error)
       let
         tag        = quantityTag.get(blockId("latest"))
         header     = chain.headerFromTag(tag).valueOr:
@@ -443,6 +446,8 @@ proc setupTraceRpc*(
             EthJson.decode($(callItem[0]), TransactionArgs)
           except SerializationError as e:
             raise invalidParams("invalid call args: " & e.msg)
+        args.checkChainId(com.chainId).isOkOr:
+          raise invalidParams(error)
         var traceTypeStrs: seq[string]
         if callItem[1].kind == JArray:
           for t in callItem[1]:
