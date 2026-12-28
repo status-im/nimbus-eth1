@@ -42,19 +42,19 @@ suite "EIP-8141 hashes":
         let
           sigHash = Hash32.fromHex(vector["sigHash"].getStr)
           wideSigHash = array[40, byte].fromHex(vector["wideSigHash"].getStr)
-          txHash = Hash32.fromHex(vector["txHash"].getStr)
+          txHashVal = Hash32.fromHex(vector["txHash"].getStr)
         check:
           computeFrameSignatureHash40(tx) == wideSigHash
           computeFrameSignatureHash(tx) == sigHash
-          computeTxHash(tx) == txHash
-          computeTxHash(raw) == Result[Hash32, string].ok(txHash)
+          tx_hash.computeTxHash(tx) == txHashVal
+          tx_hash.computeTxHash(raw) == Result[Hash32, string].ok(txHashVal)
       if "payloadHash" in vector:
         let payloadHash = Hash32.fromHex(vector["payloadHash"].getStr)
         check:
           computeFramePayloadHash(tx) == payloadHash
           computeWireHash(tx) == payloadHash
           getEncodedLengthAndTxHashes(tx) == (raw.len, TxHashes(
-            txHash: computeTxHash(tx), wireHash: payloadHash))
+            txHash: tx_hash.computeTxHash(tx), wireHash: payloadHash))
 
   test "replacing a proof changes the payload hash only":
     let mixed = vectorTx("mixed")
@@ -62,7 +62,7 @@ suite "EIP-8141 hashes":
       let replaced = vectorTx(name)
       checkpoint name
       check:
-        computeTxHash(replaced) == computeTxHash(mixed)
+        tx_hash.computeTxHash(replaced) == tx_hash.computeTxHash(mixed)
         computeWireHash(replaced) != computeWireHash(mixed)
 
   test "a transaction that sets the elided flag is invalid":
@@ -97,5 +97,5 @@ suite "EIP-8141 hashes":
         "0xa48c839497717c454a55a2f3fc94412e1cba91608a5fb71fd9ec0b14c210b5eba4cffef2a0a7ca8f")
       computeFrameSignatureHash(tx) ==
         hash32"0xa48c839497717c454a55a2f3fc94412e1cba91608a5fb71fd9ec0b14c210b5eb"
-      computeTxHash(tx) == computeFrameSignatureHash(tx)
-      computeWireHash(tx) == keccak256(rlp.encode(tx))
+      tx_hash.computeTxHash(tx) == computeFrameSignatureHash(tx)
+      computeWireHash(tx) == keccak256(RlpBuf.encode(tx))

@@ -83,7 +83,7 @@ proc deriveLogs*(
   var logIndex = 0'u64
 
   for i, receipt in receipts:
-    var txHash = default(Hash32)
+    var txHashVal = default(Hash32)
     var txHashReady = false
 
     for log in receipt.txLogs:
@@ -91,11 +91,11 @@ proc deriveLogs*(
         if not txHashReady:
           # Resolve the transaction hash lazily: only matching logs need it, and
           # all logs in the same receipt share the same transaction hash.
-          txHash =
+          txHashVal =
             if txHashes.isSome:
               txHashes.get[i] # cached txHashes
             else:
-              transactions[i].computeTxHash
+              tx_hash.computeTxHash(transactions[i])
           txHashReady = true
 
         let filterLog = FilterLog(
@@ -105,7 +105,7 @@ proc deriveLogs*(
           removed: false,
           logIndex: Opt.some(Quantity(logIndex)),
           transactionIndex: Opt.some(Quantity(i)),
-          transactionHash: Opt.some(txHash),
+          transactionHash: Opt.some(txHashVal),
           blockHash: Opt.some(blkHash),
           blockNumber: Opt.some(Quantity(header.number)),
           blockTimestamp: Opt.some(Quantity(header.timestamp)),

@@ -163,7 +163,7 @@ proc removeNewBlockTxs*(xp: TxPoolRef, blk: Block, optHash = Opt.none(Hash32)) =
   # Remove only the latest block transactions
   if blk.header.parentHash == xp.rmHash:
     for tx in blk.transactions:
-      let txHash = computeTxHash(tx)
+      let txHash = tx_hash.computeTxHash(tx)
       xp.removeTx(txHash)
 
     xp.rmHash = fromHash

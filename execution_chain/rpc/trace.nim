@@ -335,7 +335,7 @@ proc replayTx(com: CommonRef, chain: ForkedChainRef, blk: Block,
       break
   tracerInst.finalizeStateDiff(vmState.ledger)
   if setLoc:
-    let txHash = blk.transactions[txIndex].computeTxHash()
+    let txHash = tx_hash.computeTxHash(blk.transactions[txIndex])
     for i in 0 ..< tracerInst.results.len:
       tracerInst.results[i].blockHash            = Opt.some(blockHash)
       tracerInst.results[i].blockNumber          = Opt.some(blk.header.number)
@@ -526,10 +526,10 @@ proc setupTraceRpc*(
         res.add traceObjectToJson(t)
       res
 
-    proc trace_replayTransaction(txHash: Hash32,
+    proc trace_replayTransaction(txHashVal: Hash32,
                                  traceTypes: seq[string]): JsonNode {.raises: [RpcResponseError].} =
       let
-        (blockHash, txIndex) = chain.txDetailsByTxHash(txHash).valueOr:
+        (blockHash, txIndex) = chain.txDetailsByTxHash(txHashVal).valueOr:
           return newJNull()
         blk = chain.blockByHash(blockHash).valueOr:
           return newJNull()
@@ -539,7 +539,7 @@ proc setupTraceRpc*(
       let res = newJObject()
       res["output"] = newJString(tracer.output.to0xHex)
       res["transactionHash"] = newJString(
-        blk.transactions[txIndex].computeTxHash().to0xHex)
+        tx_hash.computeTxHash(blk.transactions[txIndex]).to0xHex)
       res["stateDiff"] =
         if ttStateDiff in flags: stateDiffToJson(tracer.stateDiff)
         else: newJNull()
@@ -566,7 +566,7 @@ proc setupTraceRpc*(
         let entry  = newJObject()
         entry["output"] = newJString(tracer.output.to0xHex)
         entry["transactionHash"] = newJString(
-          blk.transactions[i].computeTxHash().to0xHex)
+          tx_hash.computeTxHash(blk.transactions[i]).to0xHex)
         entry["stateDiff"] =
           if ttStateDiff in flags: stateDiffToJson(tracer.stateDiff)
           else: newJNull()

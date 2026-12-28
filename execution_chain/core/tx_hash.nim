@@ -24,7 +24,7 @@ proc computeTxHash*(tx: Transaction): Hash32 =
   else:
     RlpBuf.computeHash(tx)
 
-template computeTxHash*(ptx: PooledTransaction): Hash32 =
+proc computeTxHash*(ptx: PooledTransaction): Hash32 =
   computeTxHash(ptx.tx)
 
 proc computeWireHash*(tx: Transaction): Hash32 =

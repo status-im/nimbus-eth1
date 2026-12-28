@@ -27,7 +27,7 @@ import
   ../evm/evm_errors,
   ../core/eip4844,
   ../core/gaslimit,
-  ../core/pooled_txs_rlp,
+  ../core/pooled_txs,
   ../utils/utils,
   ./oracle,
   ./rpc_types,
@@ -178,7 +178,7 @@ proc getLogsForBlock*(
 
   for i, receipt in receipts:
     var
-      txHash = default(Hash32)
+      txHashVal = default(Hash32)
       txHashReady = false
 
     for log in receipt.txLogs:
@@ -190,20 +190,20 @@ proc getLogsForBlock*(
             cachedHashes = chain.memoryTxHashesForBlock(blkHash)
             cacheResolved = true
 
-          txHash =
+          txHashVal =
             if cachedHashes.isSome and i < cachedHashes.get.len:
               cachedHashes.get[i]
             else:
               let tx = chain.txByBlockHashAndIndex(blkHash, i.uint64).valueOr:
                 return Opt.none(seq[FilterLog])
-              tx.computeTxHash
+              tx_hash.computeTxHash(tx)
           txHashReady = true
 
         resLogs.add(FilterLog(
           removed: false,
           logIndex: Opt.some(Quantity(logIndex)),
           transactionIndex: Opt.some(Quantity(i)),
-          transactionHash: Opt.some(txHash),
+          transactionHash: Opt.some(txHashVal),
           blockHash: Opt.some(blkHash),
           blockNumber: Opt.some(Quantity(header.number)),
           blockTimestamp: Opt.some(Quantity(header.timestamp)),
@@ -445,7 +445,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Note: Use eth_getTransactionReceipt to get the contract address, after the transaction was mined, when you created a contract.
       let
         pooledTx = decodePooledTx(txBytes)
-        txHash = computeTxHash(pooledTx.tx)
+        txHash = tx_hash.computeTxHash(pooledTx.tx)
 
       api.txPool.addTx(pooledTx).isOkOr:
         raise newException(ValueError, $error)
@@ -660,7 +660,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       api.txPool.addTx(pooledTx).isOkOr:
         raise newException(ValueError, $error)
 
-      let txHash = computeTxHash(signedTx)
+      let txHash = tx_hash.computeTxHash(signedTx)
 
       txHash
 

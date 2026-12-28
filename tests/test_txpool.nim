@@ -342,10 +342,10 @@ suite "TxPool test suite":
     xp.checkAddTx(ptx)
     xp.checkAddTx(ptx, txErrorAlreadyKnown)
     # Peers identify it by its transaction hash
-    check ptx.tx.computeWireHash == ptx.tx.computeTxHash
-    check xp.containsWireHash(ptx.tx.computeTxHash)
+    check ptx.tx.computeWireHash == tx_hash.computeTxHash(ptx.tx)
+    check xp.containsWireHash(tx_hash.computeTxHash(ptx.tx))
     xp.checkImportBlock(1, 0)
-    check not xp.containsWireHash(ptx.tx.computeTxHash)
+    check not xp.containsWireHash(tx_hash.computeTxHash(ptx.tx))
 
   test "nonce too small":
     let tc = BaseTx(
@@ -692,11 +692,11 @@ suite "TxPool test suite":
     check (env.chain.forkChoice(latestHash, latestHash)).isOk
 
     let hs = [
-      computeTxHash(tx1),
-      computeTxHash(tx2),
-      computeTxHash(tx3),
-      computeTxHash(tx4),
-      computeTxHash(tx5),
+      tx_hash.computeTxHash(tx1),
+      tx_hash.computeTxHash(tx2),
+      tx_hash.computeTxHash(tx3),
+      tx_hash.computeTxHash(tx4),
+      tx_hash.computeTxHash(tx5),
     ]
 
     let res = chain.blockByNumber(chain.latestHeader.number - 1)
@@ -1147,7 +1147,7 @@ suite "TxPool test suite":
         filler.nonce = n.AccountNonce
         let tx = signTransaction(filler, key)
         check xp.addTx(tx).isOk
-        last = tx.computeTxHash
+        last = tx_hash.computeTxHash(tx)
     check xp.len == MAX_POOL_SIZE
 
     # Added longer ago than its lifetime
@@ -2223,58 +2223,58 @@ suite "TxPool EIP-8141 nonce":
     xp.checkAddTx(PooledTransaction(tx: frameTx(1), blobsBundle: sidecar),
       txErrorInvalidBlob)
     xp.checkAddTx(PooledTransaction(tx: tx, blobsBundle: sidecar))
-    xp.removeTx(tx.computeTxHash)
+    xp.removeTx(tx_hash.computeTxHash(tx))
 
   test "peers identify a frame transaction by its payload hash":
     let
       key = sender.getAccount(1).key
       tx = frameTx(1).withSecp256k1Proofs([key], variant = 1)
       variant = frameTx(1).withSecp256k1Proofs([key], variant = 2)
-      txHash = tx.computeTxHash
+      txHashVal = tx_hash.computeTxHash(tx)
       payloadHash = tx.computeWireHash
     # The variant differs only in a proof of the same length.
     check:
-      variant.computeTxHash == txHash
+      tx_hash.computeTxHash(variant) == txHashVal
       variant.computeWireHash != payloadHash
-      payloadHash != txHash
+      payloadHash != txHashVal
 
     xp.checkAddTx(tx)
     check:
-      txHash in xp
+      txHashVal in xp
       xp.containsWireHash(payloadHash)
-      xp.getItemByWireHash(payloadHash).expect("pooled").id == txHash
-      xp.getItem(txHash).expect("pooled").wireId == payloadHash
+      xp.getItemByWireHash(payloadHash).expect("pooled").id == txHashVal
+      xp.getItem(txHashVal).expect("pooled").wireId == payloadHash
       # The transaction hash does not tell the variants apart.
-      not xp.containsWireHash(txHash)
+      not xp.containsWireHash(txHashVal)
       not xp.containsWireHash(variant.computeWireHash)
 
     # The pool holds a transaction with the same transaction hash.
     xp.checkAddTx(variant, txErrorAlreadyKnown)
     check not xp.containsWireHash(variant.computeWireHash)
 
-    xp.removeTx(txHash)
+    xp.removeTx(txHashVal)
     check:
-      txHash notin xp
+      txHashVal notin xp
       not xp.containsWireHash(payloadHash)
 
     # Once the first one is gone, the variant is admitted.
     xp.checkAddTx(variant)
     check xp.containsWireHash(variant.computeWireHash)
-    xp.removeTx(txHash)
+    xp.removeTx(txHashVal)
     check not xp.containsWireHash(variant.computeWireHash)
 
   test "a frame transaction with a proof that fails does not get into the pool":
     let
       tx = frameTx(1).withSecp256k1Proofs([sender.getAccount(1).key])
-      txHash = tx.computeTxHash
+      txHashVal = tx_hash.computeTxHash(tx)
     var forged = tx
     forged.frames[0].data[^1] = forged.frames[0].data[^1] xor 1
-    check forged.computeTxHash == txHash
+    check tx_hash.computeTxHash(forged) == txHashVal
     xp.checkAddTx(forged, txErrorInvalidProof)
 
     # So it does not keep out the valid one.
     xp.checkAddTx(tx)
-    xp.removeTx(txHash)
+    xp.removeTx(txHashVal)
 
   test "a proof frame's gas must cover the verifier":
     let key = sender.getAccount(1).key
@@ -2286,7 +2286,7 @@ suite "TxPool EIP-8141 nonce":
     var tx = frameTx(1)
     tx.maxFeePerGas = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
     xp.checkAddTx(tx)
-    xp.removeTx(tx.computeTxHash)
+    xp.removeTx(tx_hash.computeTxHash(tx))
     tx.maxFeePerGas += 1.u256
     xp.checkAddTx(tx, txErrorTxInvalid)
 

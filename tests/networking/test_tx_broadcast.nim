@@ -178,18 +178,18 @@ suite "Tx broadcast":
       # entry we are about to inspect.
 
       let
-        txHash = default(Hash32)
+        txHashVal = default(Hash32)
         packet = NewPooledTransactionHashesPacket(
           txTypes: @[2.byte],
           txSizes: @[100.uint64],
-          txHashes: @[txHash],
+          txHashes: @[txHashVal],
         )
 
       for _ in 0 ..< 5:
         await env1.wire.handleTxHashesBroadcast(packet, peer)
 
-      check txHash in env1.wire.seenTransactions
-      check env1.wire.seenTransactions.peek(txHash).get().peers == @[peer.id]
+      check txHashVal in env1.wire.seenTransactions
+      check env1.wire.seenTransactions.peek(txHashVal).get().peers == @[peer.id]
 
       await env2.close()
       await env1.close()
@@ -218,22 +218,22 @@ suite "Tx broadcast":
       check not env1.wire.syncerRunning()
 
       let
-        txHash = default(Hash32)
+        txHashVal = default(Hash32)
         packet = NewPooledTransactionHashesPacket(
           txTypes: @[2.byte],
           txSizes: @[100.uint64],
-          txHashes: @[txHash],
+          txHashes: @[txHashVal],
         )
 
       await env1.wire.handleTxHashesBroadcast(packet, peer)
       # The announcement claimed the dedupe slot.
-      check txHash in env1.wire.seenTransactions
+      check txHashVal in env1.wire.seenTransactions
 
       # env2 holds no such transaction, so it answers with an empty list.
       check await env1.wire.fetchDone(peer.id)
 
       # Slot released, so a later announcement can retrigger the fetch.
-      check txHash notin env1.wire.seenTransactions
+      check txHashVal notin env1.wire.seenTransactions
 
       await env2.close()
       await env1.close()
@@ -420,13 +420,13 @@ proc makeFrameTx(env: BroadcastTestEnv, variant: byte): Transaction =
       gasLimit: 50_000)]
   ).withSecp256k1Proofs([env.sender.getAccount(0).key], variant)
 
-proc waitForPooled(env: BroadcastTestEnv, txHash: Hash32,
+proc waitForPooled(env: BroadcastTestEnv, txHashVal: Hash32,
                    tries = 300): Future[bool] {.async.} =
   var waited = 0
-  while not env.txPool.contains(txHash) and waited < tries:
+  while not env.txPool.contains(txHashVal) and waited < tries:
     await sleepAsync(chronos.milliseconds(10))
     inc waited
-  env.txPool.contains(txHash)
+  env.txPool.contains(txHashVal)
 
 proc announcement(first, n: int): NewPooledTransactionHashesPacket =
   ## `n` type 2 announcements of distinct hashes, from `first` on.
@@ -521,13 +521,13 @@ suite "Tx propagation":
       # Simulate eth_sendRawTransaction: just add to the pool.
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       # With a single peer the sqrt subset is that peer: full 0x02 send.
-      check await env2.waitForPooled(txHash)
-      check txHash in env1.wire.seenTransactions
-      check peer.id in env1.wire.seenTransactions.peek(txHash).get().peers
+      check await env2.waitForPooled(txHashVal)
+      check txHashVal in env1.wire.seenTransactions
+      check peer.id in env1.wire.seenTransactions.peek(txHashVal).get().peers
 
       await env2.close()
       await env1.close()
@@ -542,7 +542,7 @@ suite "Tx propagation":
 
       let
         known = env1.makeSignedTx(0)
-        knownHash = computeTxHash(known.tx)
+        knownHash = tx_hash.computeTxHash(known.tx)
         fresh = env1.makeSignedTx(1).tx
       check env1.txPool.addTx(known).isOk
 
@@ -551,7 +551,7 @@ suite "Tx propagation":
       check:
         # Not sent back to the peer it came from.
         peer.id in env1.wire.seenTransactions.peek(knownHash).get().peers
-        computeTxHash(fresh) in env1.txPool
+        tx_hash.computeTxHash(fresh) in env1.txPool
 
       await env2.close()
       await env1.close()
@@ -574,7 +574,7 @@ suite "Tx propagation":
         packets.add NewPooledTransactionHashesPacket(
           txTypes: @[ptx.tx.txType.byte],
           txSizes: @[uint64(RlpBuf.len(ptx))],
-          txHashes: @[computeTxHash(ptx.tx)])
+          txHashes: @[tx_hash.computeTxHash(ptx.tx)])
 
       await env1.wire.handleTxHashesBroadcast(packets[0], peer)
       let fetch = env1.wire.peerFetches.getOrDefault(peer.id)
@@ -650,30 +650,30 @@ suite "Tx propagation":
 
       let
         tx = Transaction(nonce: 1)  # unsigned, so rejected
-        txHash = computeTxHash(tx)
+        txHashVal = tx_hash.computeTxHash(tx)
         packet = TransactionsPacket(transactions: @[tx])
       await env1.wire.handleTransactionsBroadcast(packet, peer)
       check:
-        txHash notin env1.txPool
-        txHash in env1.wire.rejectedTxs
+        txHashVal notin env1.txPool
+        txHashVal in env1.wire.rejectedTxs
 
       # Skipped: a new rejection would update when it was rejected.
       let rejectedAt = Moment.now() - chronos.minutes(1)
-      env1.wire.rejectedTxs.put(txHash, rejectedAt)
+      env1.wire.rejectedTxs.put(txHashVal, rejectedAt)
       await env1.wire.handleTransactionsBroadcast(packet, peer)
-      check env1.wire.rejectedTxs.peek(txHash).get() == rejectedAt
+      check env1.wire.rejectedTxs.peek(txHashVal).get() == rejectedAt
 
       # Not fetched when announced either, also once no longer seen.
-      env1.wire.seenTransactions.del(txHash)
+      env1.wire.seenTransactions.del(txHashVal)
       await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
         txTypes: @[0'u8], txSizes: @[uint64(RlpBuf.len(tx))],
-        txHashes: @[txHash]), peer)
+        txHashes: @[txHashVal]), peer)
       check peer.id notin env1.wire.peerFetches
 
       # Imported, and rejected, again once rejected long enough ago.
-      env1.wire.rejectedTxs.put(txHash, Moment.now() - chronos.minutes(6))
+      env1.wire.rejectedTxs.put(txHashVal, Moment.now() - chronos.minutes(6))
       await env1.wire.handleTransactionsBroadcast(packet, peer)
-      check env1.wire.rejectedTxs.peek(txHash).get() > rejectedAt
+      check env1.wire.rejectedTxs.peek(txHashVal).get() > rejectedAt
 
       await env2.close()
       await env1.close()
@@ -694,10 +694,10 @@ suite "Tx propagation":
 
       let
         tx = env2.makeFrameTx(variant = 1)
-        txHash = tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(tx)
         payloadHash = tx.computeWireHash
       check:
-        payloadHash != txHash
+        payloadHash != txHashVal
         env2.txPool.addTx(tx).isOk
 
       template announce(hash: Hash32) =
@@ -710,12 +710,12 @@ suite "Tx propagation":
 
       # The transaction hash does not identify it to peers, as the variants
       # with other proofs share it: nothing is served for it.
-      announce(txHash)
-      check txHash notin env1.txPool
+      announce(txHashVal)
+      check txHashVal notin env1.txPool
 
       announce(payloadHash)
       check:
-        txHash in env1.txPool
+        txHashVal in env1.txPool
         env1.txPool.containsWireHash(payloadHash)
         peer.id in env1.wire.seenTransactions.peek(payloadHash).get().peers
 
@@ -736,20 +736,20 @@ suite "Tx propagation":
       let
         tx = env1.makeFrameTx(variant = 1)
         variant = env1.makeFrameTx(variant = 2)
-        txHash = tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(tx)
         payloadHash = tx.computeWireHash
         variantHash = variant.computeWireHash
       check:
-        variant.computeTxHash == txHash
+        tx_hash.computeTxHash(variant) == txHashVal
         variantHash != payloadHash
         env1.txPool.addTx(tx).isOk
 
       # Pushed to the peer, which is tracked by the payload hash.
       check:
-        await env2.waitForPooled(txHash)
+        await env2.waitForPooled(txHashVal)
         env2.txPool.containsWireHash(payloadHash)
         peer.id in env1.wire.seenTransactions.peek(payloadHash).get().peers
-        txHash notin env1.wire.seenTransactions
+        txHashVal notin env1.wire.seenTransactions
 
       # The pool does not hold this payload, so the variant is imported, and
       # dropped for its transaction hash.
@@ -762,7 +762,7 @@ suite "Tx propagation":
         peer.id in env1.wire.seenTransactions.peek(variantHash).get().peers
         # Rejecting one variant does not reject another.
         payloadHash notin env1.wire.rejectedTxs
-        txHash notin env1.wire.rejectedTxs
+        txHashVal notin env1.wire.rejectedTxs
 
       # Not fetched when announced either, also once no longer seen.
       env1.wire.seenTransactions.del(variantHash)
@@ -795,14 +795,14 @@ suite "Tx propagation":
       var forged = tx
       forged.frames[0].data[^1] = forged.frames[0].data[^1] xor 1
       let
-        txHash = tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(tx)
         forgedHash = forged.computeWireHash
-      check forged.computeTxHash == txHash
+      check tx_hash.computeTxHash(forged) == txHashVal
 
       await env1.wire.handleTransactionsBroadcast(
         TransactionsPacket(transactions: @[forged]), peer)
       check:
-        txHash notin env1.txPool
+        txHashVal notin env1.txPool
         forgedHash in env1.wire.rejectedTxs
 
       await env1.wire.handleTransactionsBroadcast(
@@ -827,11 +827,11 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       # Delivered via 0x08 announce + GetPooledTransactions round trip.
-      check await env2.waitForPooled(txHash)
+      check await env2.waitForPooled(txHashVal)
 
       # A blob tx inside a 0x02 broadcast would make env2 disconnect us
       # with BreachOfProtocol; still being connected proves the announce
@@ -866,7 +866,7 @@ suite "Tx propagation":
       for nonce in 0 ..< numTxs:
         let ptx = env1.makeSignedTx(nonce.AccountNonce)
         check env1.txPool.addTx(ptx).isOk
-        lastHash = ptx.tx.computeTxHash
+        lastHash = tx_hash.computeTxHash(ptx.tx)
       check env1.wire.pendingTxGossip.len == numTxs
 
       # Restart the worker and time the drain. Debounce-per-flush would
@@ -907,7 +907,7 @@ suite "Tx propagation":
       # env2 holds the announced tx and serves GetPooledTransactions.
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the announcement arriving mid-handshake.
@@ -916,12 +916,12 @@ suite "Tx propagation":
       let packet = NewPooledTransactionHashesPacket(
         txTypes: @[ptx.tx.txType.byte],
         txSizes: @[uint64(RlpBuf.len(ptx))],
-        txHashes: @[txHash],
+        txHashes: @[txHashVal],
       )
       await env1.wire.handleTxHashesBroadcast(packet, peer)
 
       # The fetch must get the tx and pool it.
-      check await env1.waitForPooled(txHash)
+      check await env1.waitForPooled(txHashVal)
       peer.connectionState = Connected
 
       await env2.close()
@@ -953,14 +953,14 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the post-failure state: the (now gone) peer A and peer B
       # are both recorded as announcers of the hash.
       let failedId = default(NodeId) # peer A, no longer connected
       let announcers = @[failedId, peerB.id]
-      env1.wire.seenTransactions.put(txHash,
+      env1.wire.seenTransactions.put(txHashVal,
         SeenObject(firstSeen: getTime(), peers: announcers))
 
       # The carried metadata is peer A's and may be the very lie that made
@@ -970,9 +970,9 @@ suite "Tx propagation":
         NewPooledTransactionHashesPacket(
           txTypes: @[ptx.tx.txType.byte],
           txSizes: @[1'u64], # deliberately wrong
-          txHashes: @[txHash]))
+          txHashes: @[txHashVal]))
 
-      check await env1.waitForPooled(txHash)
+      check await env1.waitForPooled(txHashVal)
       check peerB.connectionState == ConnectionState.Connected
 
       await env2.close()
@@ -1002,16 +1002,16 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env2.txPool.addTx(ptx).isOk
 
       let packet = NewPooledTransactionHashesPacket(
         txTypes: @[ptx.tx.txType.byte],
         txSizes: @[uint64(RlpBuf.len(ptx)) - 1],
-        txHashes: @[txHash])
+        txHashes: @[txHashVal])
       await env1.wire.handleTxHashesBroadcast(packet, peer)
 
-      check await env1.waitForPooled(txHash)
+      check await env1.waitForPooled(txHashVal)
       check peer.connectionState == ConnectionState.Connected
 
       await env2.close()
@@ -1032,7 +1032,7 @@ suite "Tx propagation":
       let
         ptx0 = env2.makeSignedBlobTx(0)
         ptx1 = env2.makeSignedBlobTx(1)
-        hash1 = computeTxHash(ptx1.tx)
+        hash1 = tx_hash.computeTxHash(ptx1.tx)
       check:
         env2.txPool.addTx(ptx0).isOk
         env2.txPool.addTx(ptx1).isOk
@@ -1041,7 +1041,7 @@ suite "Tx propagation":
         await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
           txTypes: @[ptx.tx.txType.byte],
           txSizes: @[uint64(RlpBuf.len(ptx))],
-          txHashes: @[computeTxHash(ptx.tx)]), peer)
+          txHashes: @[tx_hash.computeTxHash(ptx.tx)]), peer)
 
       # Fetched first, and rejected for the nonce gap
       announce(ptx1)
@@ -1052,7 +1052,7 @@ suite "Tx propagation":
       check hash1 notin env1.txPool
 
       announce(ptx0)
-      check await env1.waitForPooled(computeTxHash(ptx0.tx))
+      check await env1.waitForPooled(tx_hash.computeTxHash(ptx0.tx))
       announce(ptx1)
       check await env1.waitForPooled(hash1)
 
@@ -1073,13 +1073,13 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       let peer = await connectPair(env1, env2)
       check not peer.isNil
 
-      check await env2.waitForPooled(txHash)
+      check await env2.waitForPooled(txHashVal)
 
       await env2.close()
       await env1.close()
@@ -1099,17 +1099,17 @@ suite "Tx propagation":
       # inbound handler with env1's peer handle for env2).
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
         packet = TransactionsPacket(transactions: @[ptx.tx])
       await env1.wire.handleTransactionsBroadcast(packet, peer)
 
-      check await env1.waitForPooled(txHash)
-      check peer.id in env1.wire.seenTransactions.peek(txHash).get().peers
+      check await env1.waitForPooled(txHashVal)
+      check peer.id in env1.wire.seenTransactions.peek(txHashVal).get().peers
 
       # Wait past the flush debounce: env1 must not gossip the tx back,
       # so env2 (which never really had it) must not receive it.
       await sleepAsync(chronos.milliseconds(800))
-      check not env2.txPool.contains(txHash)
+      check not env2.txPool.contains(txHashVal)
 
       await env2.close()
       await env1.close()
@@ -1129,13 +1129,13 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
-      env1.txPool.removeTx(txHash)
+      env1.txPool.removeTx(txHashVal)
 
-      await env1.wire.broadcastTransactions(@[txHash])
+      await env1.wire.broadcastTransactions(@[txHashVal])
       await sleepAsync(chronos.milliseconds(200))
-      check not env2.txPool.contains(txHash)
+      check not env2.txPool.contains(txHashVal)
 
       await env2.close()
       await env1.close()
@@ -1155,13 +1155,13 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeTxHash
+        txHashVal = tx_hash.computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       peer.connectionState = Disconnecting
 
       let completed = await withTimeout(
-        env1.wire.broadcastTransactions(@[txHash]),
+        env1.wire.broadcastTransactions(@[txHashVal]),
         chronos.seconds(2)
       )
       check completed
@@ -1178,7 +1178,7 @@ suite "Tx propagation":
 
       let
         ptx = env.makeSignedTx(0)
-        known = computeTxHash(ptx.tx)
+        known = tx_hash.computeTxHash(ptx.tx)
       check env.txPool.addTx(ptx).isOk
 
       var unknown: seq[Hash32]
@@ -1410,13 +1410,13 @@ suite "Tx gossip rate limits":
       # A waits after importing tx0, with tx1 still to import.
       let throttled = env.wire.handleTransactionsBroadcast(
         TransactionsPacket(transactions: @[tx0, tx1]), peerA)
-      check computeTxHash(tx0) in env.txPool
+      check tx_hash.computeTxHash(tx0) in env.txPool
 
       await env.wire.handleTransactionsBroadcast(
         TransactionsPacket(transactions: @[tx1]), peerB)
       check:
         not throttled.finished()
-        computeTxHash(tx1) in env.txPool
+        tx_hash.computeTxHash(tx1) in env.txPool
 
       var tries = 0
       while not throttled.finished() and tries < 100:
@@ -1451,7 +1451,7 @@ suite "Tx gossip rate limits":
         check env2.txPool.addTx(ptx).isOk
         packet.txTypes.add ptx.tx.txType.byte
         packet.txSizes.add uint64(RlpBuf.len(ptx))
-        packet.txHashes.add computeTxHash(ptx.tx)
+        packet.txHashes.add tx_hash.computeTxHash(ptx.tx)
 
       # The first import uses up the share: the fetch waits before the second.
       await env1.wire.handleTxHashesBroadcast(packet, peer)
@@ -1577,13 +1577,13 @@ suite "Tx gossip message limits":
       # At the limit the message is processed: the transactions are marked
       # as seen, then rejected by the pool.
       await peer.transactions(newSeq[Transaction](MAX_TXS_BROADCAST))
-      let txHash = computeTxHash(Transaction())
+      let txHashVal = tx_hash.computeTxHash(Transaction())
       var tries = 0
-      while txHash notin env2.wire.seenTransactions and tries < 300:
+      while txHashVal notin env2.wire.seenTransactions and tries < 300:
         await sleepAsync(chronos.milliseconds(10))
         inc tries
       check:
-        txHash in env2.wire.seenTransactions
+        txHashVal in env2.wire.seenTransactions
         peer.connectionState == Connected
 
       await peer.transactions(newSeq[Transaction](MAX_TXS_BROADCAST + 1))
@@ -1694,7 +1694,7 @@ suite "Tx gossip message limits":
           check env2.txPool.addTx(ptx).isOk
           packet.txTypes.add ptx.tx.txType.byte
           packet.txSizes.add uint64(RlpBuf.len(ptx))
-          packet.txHashes.add computeTxHash(ptx.tx)
+          packet.txHashes.add tx_hash.computeTxHash(ptx.tx)
       check packet.txHashes.len > MAX_POOLED_TXS_REQUEST
 
       await env1.wire.handleTxHashesBroadcast(packet, peer)

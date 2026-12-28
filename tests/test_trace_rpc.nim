@@ -138,7 +138,7 @@ suite "trace_* replay":
       blockTraces = call("trace_block", %*["0x1"])
       replays = call("trace_replayBlockTransactions", %*["0x1", ["trace"]])
     for i, output in expected:
-      let traces = call("trace_transaction", %*[txs[i].computeTxHash.to0xHex])
+      let traces = call("trace_transaction", %*[tx_hash.computeTxHash(txs[i]).to0xHex])
       check:
         traces[0]{"result", "output"}.getStr == output
         blockTraces[i]{"result", "output"}.getStr == output
