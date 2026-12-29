@@ -13,15 +13,10 @@
 import
   stint,
   eth/common/addresses,
-  eth/keccak/rapidhash,
-  ../concurrency/shared_types
+  ../concurrency/shared_types,
+  ../db/slot_key
 
 type
-  SlotKey = object
-    address: ptr Address
-    slot: ptr UInt256
-    addressHash: uint64
-
   Slot = object
     address: Address
     bucket: int32
@@ -48,25 +43,13 @@ type
 # Private helpers
 #######################################################################
 
-template hashOf(a: Address): uint64 =
-  cast[uint64](hash(a))
-
 template cached(a: Address, h: var uint64): uint64 =
   if h == 0:
     h = hashOf(a)
   h
 
-template slotKey(a: Address, s: UInt256, h: uint64): SlotKey =
-  SlotKey(address: unsafeAddr a, slot: unsafeAddr s, addressHash: h)
-
 template indexKey(entry: Slot): SlotKey =
   slotKey(entry.address, entry.slot, entry.addressHash)
-
-func `==`(a, b: SlotKey): bool {.inline.} =
-  a.slot[] == b.slot[] and a.address[] == b.address[]
-
-template indexHash(key: SlotKey): uint64 =
-  rapidhashNano(cast[ptr array[32, byte]](key.slot)[], key.addressHash)
 
 func init(T: type Slot, key: SlotKey, bucket: int32): T =
   result = Slot(bucket: bucket, undo: -1, addressHash: key.addressHash)

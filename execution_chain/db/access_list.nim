@@ -13,17 +13,12 @@ import
   stew/byteutils,
   stint,
   eth/common/[addresses, transactions],
-  eth/keccak/rapidhash,
-  ../concurrency/shared_types
+  ../concurrency/shared_types,
+  ./slot_key
 
 export addresses
 
 type
-  SlotKey = object
-    address: ptr Address
-    slot: ptr UInt256
-    addressHash: uint64
-
   AddressEntry = object
     address: Address
     bucket: int32
@@ -48,26 +43,11 @@ type
 # Private helpers
 # ------------------------------------------------------------------------------
 
-template hashOf(a: Address): uint64 =
-  cast[uint64](hash(a))
-
-template slotKey(a: Address, s: UInt256, h: uint64): SlotKey =
-  SlotKey(address: unsafeAddr a, slot: unsafeAddr s, addressHash: h)
-
 template indexKey(entry: AddressEntry): Address =
   entry.address
 
 template indexKey(entry: SlotEntry): SlotKey =
   slotKey(entry.address, entry.slot, entry.addressHash)
-
-func `==`(a, b: SlotKey): bool {.inline.} =
-  a.slot[] == b.slot[] and a.address[] == b.address[]
-
-template indexHash(key: Address): uint64 =
-  hashOf(key)
-
-template indexHash(key: SlotKey): uint64 =
-  rapidhashNano(cast[ptr array[32, byte]](key.slot)[], key.addressHash)
 
 template init(T: type AddressEntry, key: Address, b: int32): AddressEntry =
   AddressEntry(address: key, bucket: b)
