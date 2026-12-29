@@ -70,6 +70,17 @@ proc receiptsOrPruned*(
 
   receipts
 
+proc txFrameOrPruned*(
+    chain: ForkedChainRef, number: base.BlockNumber, blockHash: Hash32
+): CoreDbTxRef {.raises: [RpcResponseError].} =
+  ## The state after the block, or the pruned history error when it is below the
+  ## base and not kept. `ForkedChainRef.txFrame` returns the state of the base
+  ## for such a block.
+  if number < chain.baseNumber:
+    raise prunedHistory()
+
+  chain.txFrame(blockHash)
+
 func resourceNotFound*(): ref RpcResponseError =
   (ref RpcResponseError)(
     code: -32001,
