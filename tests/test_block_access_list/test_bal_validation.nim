@@ -11,11 +11,13 @@
 {.used.}
 
 import
+  std/strutils,
   unittest2,
   eth/common/block_access_lists_rlp,
   ../../execution_chain/common/evmforks,
   ../../execution_chain/constants,
-  ../../execution_chain/block_access_list/[bal_builder, bal_validation]
+  ../../execution_chain/block_access_list/[bal_builder, bal_validation],
+  ../../execution_chain/beacon/web3_eth_conv
 
 const
   ENABLE_BENCHMARKS = false
@@ -328,6 +330,20 @@ suite "Block access list validation":
       withItems(1001).checkBalSize(gasLimit, FkAmsterdam).isErr()
       withItems(13000).checkBalSize(gasLimit, FkBogota).isOk()
       withItems(13001).checkBalSize(gasLimit, FkBogota).isErr()
+
+  test "Bal decode trailing bytes":
+    builder.addBalanceChange(1, builder.addAccount(1, address2), 0.u256)
+    let
+      bal = builder.buildBlockAccessList()
+      bytes = RlpBuf.encode(bal[])
+      bytesWithTrailing = bytes & @[1.byte, 0, 0]
+
+    try:
+      let balref = ethBlockAccessList(bytesWithTrailing)
+      discard balref
+      check false
+    except MalformedRlpError as exc:
+      check "has trailing bytes" in exc.msg
 
 when ENABLE_BENCHMARKS:
   import std/times

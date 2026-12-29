@@ -78,7 +78,9 @@ proc read*(rlp: var Rlp, T: type PooledTransaction): T {.raises: [RlpError].} =
     rlp.readTxLegacy(result.tx)
   else:
     rlp.readTxTyped(result)
-
+  if rlp.hasData:
+    raise newException(MalformedRlpError, "PooledTransaction has trailing bytes")
+    
 proc read*(
     rlp: var Rlp, T: (type seq[PooledTransaction]) | (type openArray[PooledTransaction])
 ): seq[PooledTransaction] {.raises: [RlpError].} =
