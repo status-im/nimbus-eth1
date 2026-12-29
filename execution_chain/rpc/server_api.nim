@@ -374,7 +374,10 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## data: Hash of a block.
       ## Returns the execution header of the given block. Header fields introduced
       ## by a fork MUST be omitted for headers that predate that fork. The result
-      ## is `null` if the block is unknown.
+      ## is `null` if the block is unknown or if the `pending` tag is requested.
+      if blockTag.kind == bidAlias and blockTag.alias.toLowerAscii == "pending":
+        return nil
+
       let header = api.chain.headerFromTag(blockTag).valueOr:
         return nil
 
