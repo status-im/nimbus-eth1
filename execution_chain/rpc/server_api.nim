@@ -764,8 +764,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       let
         header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
           raise newException(ValueError, error)
-        txFrame = api.frameFromHeader(header).valueOr:
-          raise prunedHistory()
+        txFrame = api.chain.txFrameOrPruned(header.number, header.computeBlockHash)
 
       var
         proof = getProof(txFrame, data, keys)
