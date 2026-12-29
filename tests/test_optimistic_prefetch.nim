@@ -125,6 +125,7 @@ when defined(gcRefc):
       privateAccess(OptimisticTxEntry)
       let env = initEnv()
       defer:
+        env.vmState.dispose()
         env.com.shutdownTaskpool()
 
       # The create path must copy the initcode into the EVM code buffer rather
@@ -231,6 +232,7 @@ when defined(gcRefc):
     test "concurrent main and worker execution keeps payload refcounts stable":
       let env = initEnv()
       defer:
+        env.vmState.dispose()
         env.com.shutdownTaskpool()
 
       var txs = (0'u64 ..< 8'u64).toSeq().mapIt(createTx(it, env.com.chainId))

@@ -302,8 +302,8 @@ proc init*(xp: TxPoolRef; chain: ForkedChainRef) =
 proc dispose*(xp: TxPoolRef) =
   if not xp.vmState.isNil():
     xp.vmState.ledger.txFrame.dispose()
-    xp.vmState.ledger = nil
     xp.vmState.dispose()
+    xp.vmState.ledger = nil
     xp.vmState = nil
 
   xp.chain = nil
@@ -348,8 +348,8 @@ proc updateVmState*(xp: TxPoolRef, parentHeader: Header, parentHash: Hash32) =
   ## top of the given parent block.
   if not xp.vmState.isNil():
     xp.vmState.ledger.txFrame.dispose()
-    xp.vmState.ledger = nil
     xp.vmState.dispose()
+    xp.vmState.ledger = nil
   xp.vmState = setupVMState(xp.chain.com,
     parentHeader, parentHash,
     xp.pos, xp.chain.txFrame(parentHash))

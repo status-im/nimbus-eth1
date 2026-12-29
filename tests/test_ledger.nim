@@ -579,6 +579,8 @@ proc runLedgerBasicOperationsTests() =
         ledger.accessList(address.initAddr, slot.u256)
 
       var ledger = LedgerRef.init(memDB.baseTxFrame())
+      defer:
+        ledger.disposeAccessList()
 
       ledger.accessList(0xaa)
       ledger.accessList(0xbb, 0x01)
@@ -635,6 +637,8 @@ proc runLedgerBasicOperationsTests() =
 
       # Only the odd addresses have storage keys
       var ledger = LedgerRef.init(memDB.baseTxFrame())
+      defer:
+        ledger.disposeAccessList()
       for address in [0xdd, 0x0100, 0xaa, 0xff, 0x02, 0xcc, 0x1235, 0xbb]:
         ledger.accessList(address.initAddr)
         if address mod 2 == 1:
@@ -652,6 +656,8 @@ proc runLedgerBasicOperationsTests() =
 
     test "ReadOnlyLedger accessList slot check":
       var ledger = LedgerRef.init(memDB.baseTxFrame())
+      defer:
+        ledger.disposeAccessList()
       let
         a = initAddr(0xee)
         b = initAddr(0xef)
