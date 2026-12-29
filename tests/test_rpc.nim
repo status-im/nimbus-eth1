@@ -933,6 +933,41 @@ proc rpcMain*() =
       let res = await client.eth_call(ec, "latest")
       check res == hexToSeqByte("deadbeef")
 
+    test "eth_call, eth_estimateGas, eth_createAccessList with a chainId":
+      var args = TransactionArgs(
+        `from`: Opt.some(signer),
+        to: Opt.some(contractAddress))
+      let
+        output = await client.eth_call(args, "latest")
+        gas = await client.eth_estimateGas(args)
+        accessList = await client.eth_createAccessList(args, "latest")
+
+      args.chainId = Opt.some(env.chainId)
+      check:
+        (await client.eth_call(args, "latest")) == output
+        (await client.eth_estimateGas(args)) == gas
+        (await client.eth_createAccessList(args, "latest")) == accessList
+
+      for chainId in [0.u256, env.chainId + 1.u256, env.chainId + (1.u256 shl 64)]:
+        args.chainId = Opt.some(chainId)
+        let msg = "chainId does not match node's (have=" & $chainId &
+          ", want=" & $env.chainId & ")"
+        try:
+          discard await client.eth_call(args, "latest")
+          check false
+        except RpcResponseError as exc:
+          check exc.msg == "rpcCallEvm error: " & msg
+        try:
+          discard await client.eth_estimateGas(args)
+          check false
+        except RpcResponseError as exc:
+          check exc.msg == msg
+        try:
+          discard await client.eth_createAccessList(args, "latest")
+          check false
+        except RpcResponseError as exc:
+          check exc.msg == msg
+
     test "eth_call runs in the context of the requested block":
       let ec = TransactionArgs(
         to: Opt.some(blockNumberAddress),

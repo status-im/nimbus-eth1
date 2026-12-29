@@ -27,6 +27,15 @@ const
 func sender*(args: TransactionArgs): Address =
   args.source.get(ZeroAddr)
 
+func checkChainId*(args: TransactionArgs, chainId: ChainId): Result[void, string] =
+  ## Refuses a call or transaction for another chain. `toTransaction` can't do
+  ## this: the verified proxy runs OP calls with the chain config of the L1.
+  let requestedChainId = args.chainId.get(chainId)
+  if requestedChainId != chainId:
+    return err("chainId does not match node's (have=" & $requestedChainId &
+      ", want=" & $chainId & ")")
+  ok()
+
 proc toTransaction*(vmState: BaseVMState,
                     args: TransactionArgs,
                     globalGasCap: GasInt): Result[Transaction, string] =

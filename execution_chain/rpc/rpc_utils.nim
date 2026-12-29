@@ -107,10 +107,7 @@ proc unsignedTx*(tx: TransactionArgs,
     # with the traditional mechanism (see `signTransaction`).
     return err("frame transactions are not supported by this method")
 
-  let requestedChainId = tx.chainId.get(chainId)
-  if requestedChainId != chainId:
-    return err("chainId does not match node's (have=" & $requestedChainId &
-      ", want=" & $chainId & ")")
+  ? tx.checkChainId(chainId)
 
   var res = to(tx, Transaction)
 
@@ -406,6 +403,8 @@ proc createAccessList*(header: Header,
                        gasCap: GasInt): Result[AccessListResult, string] =
   ## The access list of the call. A call that fails still has one, next to the
   ## `error` it failed with.
+  ? args.checkChainId(com.chainId)
+
   var args = args
 
   let
