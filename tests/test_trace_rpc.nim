@@ -69,6 +69,24 @@ suite "trace_* .io conformance fixtures":
           check parseJson(response) == parseJson(exchange.expected)
 
 suite "trace_* calls":
+  test "trace_block, trace_filter have no reward for the genesis block":
+    let (com, server) = setupEnv()
+
+    proc call(meth: string, param: JsonNode): JsonNode =
+      let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": [param]}
+      parseJson(waitFor server.router.route($request))["result"]
+
+    check:
+      call("trace_block", %"0x0") == newJArray()
+      call("trace_filter", %*{"fromBlock": "0x0", "toBlock": "0x0"}) == newJArray()
+      call("trace_filter", %*{"blockHash": com.genesisHash.to0xHex}) == newJArray()
+
+    # Block 1 has a reward, also when the range starts at the genesis block
+    let traces = call("trace_block", %"0x1")
+    check:
+      traces[^1]["type"].getStr == "reward"
+      call("trace_filter", %*{"fromBlock": "0x0", "toBlock": "0x1"}) == traces
+
   test "trace_call, trace_callMany with a chainId":
     let (com, server) = setupEnv()
 
