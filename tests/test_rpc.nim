@@ -827,22 +827,25 @@ proc rpcMain*() =
           FixedBytes[32](2345.u256.toBytesBE)
 
     test "eth_sign":
-      let msg = "hello world"
-      let msgBytes = @(msg.toOpenArrayByte(0, msg.len-1))
-
       expect RpcResponseError:
-        discard await client.eth_sign(contractAddress, msgBytes)
+        discard await client.eth_sign(contractAddress, "hello world".toBytes)
 
-      let res = await client.eth_sign(signer, msgBytes)
-      let sig = Signature.fromRaw(res).tryGet()
-
-      # now let us try to verify signature
-      let msgData  = "\x19Ethereum Signed Message:\n" & $msg.len & msg
-      let msgDataBytes = @(msgData.toOpenArrayByte(0, msgData.len-1))
-      let msgHash = await client.web3_sha3(msgDataBytes)
-      let pubkey = recover(sig, SkMessage(msgHash.data)).tryGet()
-      let recoveredAddr = pubkey.toCanonicalAddress()
-      check recoveredAddr == signer # verified
+      # Verify the signatures with the ecrecover precompile, as a contract would.
+      const ecRecoverAddress = address"0x0000000000000000000000000000000000000001"
+      var vValues: set[byte]
+      for msg in ["", "hello world", "gr\u00fc\u00dfe", "a", "b", "c", "d"]:
+        let
+          res = await client.eth_sign(signer, msg.toBytes)
+          msgHash = await client.web3_sha3(
+            ("\x19Ethereum Signed Message:\n" & $msg.len & msg).toBytes)
+        check res.len == 65
+        vValues.incl res[64]
+        let
+          input = @(msgHash.data) & res[64].u256.toBytesBE.toSeq & res[0 ..< 64]
+          output = await client.eth_call(TransactionArgs(
+            to: Opt.some(ecRecoverAddress), input: Opt.some(input)), "latest")
+        check output == newSeq[byte](12) & @(signer.data)
+      check vValues == {27'u8, 28'u8}
 
     test "eth_signTransaction, eth_sendTransaction":
       let unsignedTx = TransactionArgs(

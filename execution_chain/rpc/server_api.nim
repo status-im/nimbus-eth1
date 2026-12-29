@@ -240,7 +240,10 @@ proc getLogsForRange*(
 template sign(privateKey: PrivateKey, message: string): seq[byte] =
   # message length encoded as ASCII representation of decimal
   let msgData = "\x19Ethereum Signed Message:\n" & $message.len & message
-  @(sign(privateKey, msgData.toBytes()).toRaw())
+  var signature = @(sign(privateKey, msgData.toBytes()).toRaw())
+  # ecrecover expects V as 27 or 28, not as the recovery id 0 or 1
+  signature[^1] += 27
+  signature
 
 func newGenericException(msg: sink string): ref RpcResponseError =
   new(RpcResponseError, SERVER_ERROR, msg)
