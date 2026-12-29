@@ -116,6 +116,8 @@ proc new*(
 
 proc dispose*(vmState: BaseVMState) =
   vmState.transientStorage.dispose()
+  if not vmState.ledger.isNil():
+    vmState.ledger.disposeAccessList()
   if not vmState.balTracker.isNil():
     vmState.balTracker.dispose()
     vmState.balTracker = nil

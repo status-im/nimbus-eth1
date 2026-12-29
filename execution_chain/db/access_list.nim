@@ -9,107 +9,117 @@
 # according to those terms.
 
 import
-  std/[algorithm, tables, sets],
+  std/[algorithm, tables],
   stew/byteutils,
   stint,
-  eth/common/[addresses, transactions]
+  eth/common/[addresses, transactions],
+  eth/keccak/rapidhash,
+  ../concurrency/shared_types
 
 export addresses
 
 type
-  SlotSet = HashSet[UInt256]
+  SlotKey = object
+    address: ptr Address
+    slot: ptr UInt256
+    addressHash: uint64
 
-  JournalKind = enum
-    AddAddress
-    AddSelfDestruct
-    NewSlotSet
-    AddSlot
-
-  JournalEntry = object
-    kind: JournalKind
+  AddressEntry = object
     address: Address
+    bucket: int32
+
+  SlotEntry = object
+    address: Address
+    bucket: int32
     slot: UInt256
+    addressHash: uint64
+
+  AccessListSnapshot* = object
+    addresses: int32
+    slots: int32
+    selfDestruct: int32
 
   LedgerAccessList* = object
-    addresses   : HashSet[Address]
-    storageKeys : Table[Address, SlotSet]
-    selfDestruct: HashSet[Address]
-    journal     : seq[JournalEntry]
+    addresses: PosTable[Address, AddressEntry]
+    slots: PosTable[SlotKey, SlotEntry]
+    selfDestruct: PosTable[Address, AddressEntry]
 
 # ------------------------------------------------------------------------------
 # Private helpers
 # ------------------------------------------------------------------------------
 
-func toStorageKeys(slots: SlotSet): seq[Bytes32] =
-  for slot in slots:
-    result.add slot.to(Bytes32)
-  result.sort(proc(x, y: Bytes32): int = cmp(x.data, y.data))
+template hashOf(a: Address): uint64 =
+  cast[uint64](hash(a))
 
-func addJournal(al: var LedgerAccessList, kind: JournalKind, address: Address) =
-  al.journal.add JournalEntry(kind: kind, address: address)
+template slotKey(a: Address, s: UInt256, h: uint64): SlotKey =
+  SlotKey(address: unsafeAddr a, slot: unsafeAddr s, addressHash: h)
 
-func addJournal(al: var LedgerAccessList, kind: JournalKind, address: Address, slot: UInt256) =
-  al.journal.add JournalEntry(kind: kind, address: address, slot: slot)
+template indexKey(entry: AddressEntry): Address =
+  entry.address
+
+template indexKey(entry: SlotEntry): SlotKey =
+  slotKey(entry.address, entry.slot, entry.addressHash)
+
+func `==`(a, b: SlotKey): bool {.inline.} =
+  a.slot[] == b.slot[] and a.address[] == b.address[]
+
+template indexHash(key: Address): uint64 =
+  hashOf(key)
+
+template indexHash(key: SlotKey): uint64 =
+  rapidhashNano(cast[ptr array[32, byte]](key.slot)[], key.addressHash)
+
+template init(T: type AddressEntry, key: Address, b: int32): AddressEntry =
+  AddressEntry(address: key, bucket: b)
+
+func init(T: type SlotEntry, key: SlotKey, bucket: int32): T =
+  result = SlotEntry(bucket: bucket, addressHash: key.addressHash)
+  result.address = key.address[]
+  result.slot = key.slot[]
 
 # ------------------------------------------------------------------------------
 # Public functions
 # ------------------------------------------------------------------------------
 
 func contains*(al: LedgerAccessList, address: Address): bool {.inline.} =
-  address in al.addresses
+  al.addresses.find(address) >= 0
 
 # returnValue: (addressPresent, slotPresent)
 func contains*(al: LedgerAccessList, address: Address, slot: UInt256): bool =
-  al.storageKeys.withValue(address, val):
-    return slot in val
+  al.slots.len > 0 and al.slots.find(slotKey(address, slot, hashOf(address))) >= 0
 
 func add*(al: var LedgerAccessList, address: Address) =
-  if address notin al.addresses:
-    al.addJournal(AddAddress, address)
-  al.addresses.incl address
+  discard al.addresses.getOrAdd(address)
 
 func add*(al: var LedgerAccessList, address: Address, slot: UInt256) =
-  al.storageKeys.withValue(address, val):
-    if slot notin val[]:
-      al.addJournal(AddSlot, address, slot)
-    val[].incl slot
-  do:
-    al.addJournal(NewSlotSet, address, slot)
-    al.storageKeys[address] = toHashSet([slot])
+  discard al.slots.getOrAdd(slotKey(address, slot, hashOf(address)))
 
-func snapshot*(al: LedgerAccessList): int =
-  al.journal.len
+template snapshot*(al: LedgerAccessList): AccessListSnapshot =
+  AccessListSnapshot(
+    addresses: al.addresses.len,
+    slots: al.slots.len,
+    selfDestruct: al.selfDestruct.len)
 
 func selfDestruct*(al: var LedgerAccessList, address: Address) =
-  if address notin al.selfDestruct:
-    al.addJournal(AddSelfDestruct, address)
-  al.selfDestruct.incl address
+  discard al.selfDestruct.getOrAdd(address)
 
-func selfDestructLen*(al: LedgerAccessList): int =
-  al.selfDestruct.len
+template selfDestructLen*(al: LedgerAccessList): int =
+  int(al.selfDestruct.len)
 
-func rollback*(al: var LedgerAccessList, index: int, noSelfDestruct: static[bool] = false) =
-  doAssert index >= 0 and index <= al.journal.len
-  while al.journal.len > index:
-    let entry = al.journal.pop()
-    case entry.kind
-    of AddAddress:
-      al.addresses.excl entry.address
-    of AddSelfDestruct:
-      when noSelfDestruct:
-        doAssert noSelfDestruct == false
-      al.selfDestruct.excl entry.address
-    of NewSlotSet:
-      al.storageKeys.del entry.address
-    of AddSlot:
-      al.storageKeys.withValue(entry.address, val):
-        val[].excl entry.slot
+func rollback*(al: var LedgerAccessList, snapshot: AccessListSnapshot, noSelfDestruct: static[bool] = false) =
+  doAssert snapshot.addresses in 0'i32 .. al.addresses.len
+  doAssert snapshot.slots in 0'i32 .. al.slots.len
+  doAssert snapshot.selfDestruct in 0'i32 .. al.selfDestruct.len
+  when noSelfDestruct:
+    doAssert snapshot.selfDestruct == al.selfDestruct.len
+  al.addresses.truncate(snapshot.addresses)
+  al.slots.truncate(snapshot.slots)
+  al.selfDestruct.truncate(snapshot.selfDestruct)
 
-func clear*(al: var LedgerAccessList) {.inline.} =
-  al.addresses.clear()
-  al.storageKeys.clear()
-  al.selfDestruct.clear()
-  al.journal.reset()
+func clear*(al: var LedgerAccessList) =
+  al.addresses.dispose()
+  al.slots.dispose()
+  al.selfDestruct.dispose()
 
 # ------------------------------------------------------------------------------
 # Public functions for eth_createAccessList
@@ -118,40 +128,31 @@ func clear*(al: var LedgerAccessList) {.inline.} =
 func getAccessList*(al: LedgerAccessList): AccessList =
   ## The access list sorted by address, and the storage keys of each address
   ## sorted by value.
-  for address, slots in al.storageKeys:
-    result.add transactions.AccessPair(
-      address    : address,
-      storageKeys: slots.toStorageKeys,
-    )
-  for address in al.addresses:
-    if address notin al.storageKeys:
-      result.add transactions.AccessPair(
-        address: address,
-      )
-  result.sort(proc(x, y: AccessPair): int = cmp(x.address.data, y.address.data))
+  var
+    pairs: AccessList
+    index: Table[Address, int]
+  for entry in al.slots:
+    let i = index.mgetOrPut(entry.address, pairs.len)
+    if i == pairs.len:
+      pairs.add transactions.AccessPair(address: entry.address)
+    pairs[i].storageKeys.add entry.slot.to(Bytes32)
+  for entry in al.addresses:
+    if entry.address notin index:
+      pairs.add transactions.AccessPair(address: entry.address)
+  for pair in pairs.mitems:
+    pair.storageKeys.sort(proc(x, y: Bytes32): int = cmp(x.data, y.data))
+  pairs.sort(proc(x, y: AccessPair): int = cmp(x.address.data, y.address.data))
+  move(pairs)
 
 func equal*(al: LedgerAccessList, other: LedgerAccessList): bool =
   # Only compare addresses and storageKeys
   # selfDestruct is ignored
-  if al.addresses.len != other.addresses.len:
+  if al.addresses.len != other.addresses.len or al.slots.len != other.slots.len:
     return false
-
-  if al.storageKeys.len != other.storageKeys.len:
-    return false
-
-  for address in al.addresses:
-    if address notin other.addresses:
+  for entry in al.addresses:
+    if entry.address notin other:
       return false
-
-  for address, otherSlots in other.storageKeys:
-    al.storageKeys.withValue(address, thisSlots):
-      if otherSlots.len != thisSlots.len:
-        return false
-
-      for slot in otherSlots:
-        if slot notin thisSlots:
-          return false
-    do:
+  for entry in al.slots:
+    if not other.contains(entry.address, entry.slot):
       return false
-
   true

@@ -429,6 +429,9 @@ proc createAccessList*(header: Header,
       precompiles,
       authorities)
 
+  defer:
+    prevTracer.dispose()
+
   while true:
     # Retrieve the current access list to expand
     var accessList = prevTracer.accessList()
@@ -447,17 +450,19 @@ proc createAccessList*(header: Header,
     vmState.dispose()
     txFrame.dispose()
 
+    let sameList = tracer.equal(prevTracer)
+    prevTracer.dispose()
+    prevTracer = tracer
+
     let res = callRes.valueOr:
       return err(error)
 
-    if tracer.equal(prevTracer):
+    if sameList:
       return ok(AccessListResult(
         accessList: move accessList,
         error: if res.isError: Opt.some(res.error) else: Opt.none(string),
         gasUsed: Quantity res.gasUsed,
       ))
-
-    prevTracer = tracer
 
 proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
   const

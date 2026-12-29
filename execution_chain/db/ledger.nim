@@ -219,7 +219,7 @@ type
       ## The length of the ledger's undo journal at the moment this save point
       ## began. `rollback` pops the journal back to this index (applying the
       ## entries in reverse); `commit` leaves the entries in place.
-    accessListJournalIndex: int
+    accessListJournalIndex: AccessListSnapshot
       ## Similar with journalIndex, but for LedgerAccessList
     pendingCode: Table[Hash32, CodeBytesRef]
       ## Executed initcode awaiting successful commit of all enclosing frames.
@@ -1399,6 +1399,9 @@ template accessList*(ledger: LedgerRef, address: Address) =
 template accessList*(ledger: LedgerRef, address: Address, slot: UInt256) =
   ledger.accessList.add(address, slot)
 
+template disposeAccessList*(ledger: LedgerRef) =
+  ledger.accessList.clear()
+
 template inAccessList*(ledger: LedgerRef, address: Address): bool =
   ledger.accessList.contains(address)
 
@@ -1410,10 +1413,10 @@ func getAccessList*(ledger: LedgerRef): AccessList =
   doAssert(ledger.savePoint.parentSavePoint.isNil)
   ledger.accessList.getAccessList()
 
-template accessListSnapshot*(ledger: LedgerRef): int =
+template accessListSnapshot*(ledger: LedgerRef): AccessListSnapshot =
   ledger.accessList.snapshot()
 
-template accessListRollback*(ledger: LedgerRef, index: int, noSelfDestruct = false) =
+template accessListRollback*(ledger: LedgerRef, index: AccessListSnapshot, noSelfDestruct = false) =
   ledger.accessList.rollback(index, noSelfDestruct)
 
 func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] =
