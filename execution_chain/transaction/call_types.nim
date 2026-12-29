@@ -19,7 +19,7 @@ import
   ../evm/types,
   ../evm/internals,
   ../evm/protocol_verifiers,
-  ../core/[eip7702, eip8037, eip8141_hash],
+  ../core/[eip7702, eip8037],
   ../constants
 
 export types

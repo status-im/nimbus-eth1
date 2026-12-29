@@ -123,7 +123,7 @@ proc provesKey(vmState: BaseVMState, verifier: Address, key: openArray[byte]): b
   ## signature hash of 32 or of 40 bytes. The verifier decides which it accepts.
   let tx = vmState.getTransaction()
   for msgLength in [32, 40]:
-    let claim = encodeClaim(key, vmState.signatureHash.toOpenArray(0, msgLength - 1))
+    let claim = encodeClaim(key, vmState.signatureHash.data.toOpenArray(0, msgLength - 1))
     if provesClaim(tx[], vmState.signatureHash, verifier.to(Bytes32), claim):
       return true
   false

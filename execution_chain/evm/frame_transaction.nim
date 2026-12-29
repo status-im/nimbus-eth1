@@ -32,7 +32,7 @@ type
     ocOwners*         : Table[AccountSlot, int]
 
   FrameContext* = object
-    signatureHash*   : array[40, byte]
+    signatureHash*   : SignatureHash40
     standardGasLimit*: GasInt
     maxCost*         : UInt256
     snapshot*        : FrameSnapshotRef

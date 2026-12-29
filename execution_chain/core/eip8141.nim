@@ -21,15 +21,16 @@ import
   ../constants,
   ../compile_info,
   ../transaction/call_types,
-  ./[eip8141_hash, tx_hash]
+  ./tx_hash
 
-export eip8141_hash, tx_hash
+export tx_hash
 
 from ./eip8037 import CREATE_ACCOUNT_STATE_GAS
 
 static:
   doAssert constants.PROOF_MODE == transactions_rlp.EIP8141_PROOF_MODE
   doAssert constants.MAX_FRAMES == transactions_rlp.EIP8141_MAX_FRAMES
+  doAssert constants.CLAIM_LENGTHS_SIZE == transactions_rlp.EIP8141_CLAIM_LENGTHS_SIZE
 
 func allZero(bytes: openArray[byte]): bool =
   for x in bytes:
@@ -103,7 +104,7 @@ func resolveClaim*(data: openArray[byte], signatureHash: SignatureHash40): seq[b
   assign(claim, data.toOpenArray(0, start + m - 1))
   if standsForSignatureHash(data):
     assign(claim.toOpenArray(start, start + m - 1),
-      signatureHash.toOpenArray(0, m - 1))
+      signatureHash.data.toOpenArray(0, m - 1))
   claim
 
 func resolvedClaimsEqual(a, b: openArray[byte], signatureHash: SignatureHash40): bool =
@@ -119,8 +120,8 @@ func resolvedClaimsEqual(a, b: openArray[byte], signatureHash: SignatureHash40):
     bResolves = standsForSignatureHash(b)
   for i in 0 ..< m:
     let
-      x = if aResolves: signatureHash[i] else: a[start + i]
-      y = if bResolves: signatureHash[i] else: b[start + i]
+      x = if aResolves: signatureHash.data[i] else: a[start + i]
+      y = if bResolves: signatureHash.data[i] else: b[start + i]
     if x != y:
       return false
   true

@@ -2172,7 +2172,7 @@ proc addTx(env: FcTxEnv, accIdx: int): Hash32 =
       amount   : 1.u256,
     ), acc, 0)
   doAssert env.xp.addTx(ptx).isOk
-  tx_hash.computeTxHash(ptx.tx)
+  computeTxHash(ptx.tx)
 
 suite "ForkedChain transactions shared between branches":
   # The same tx can sit in blocks on two competing branches. Pruning one branch
@@ -2214,16 +2214,16 @@ suite "ForkedChain transactions shared between branches":
     checkImportBlock(chain, B3)
     check chain.heads.len == 2
 
-    template checkTxIn(txHashVal: Hash32, blk: Block) =
+    template checkTxIn(txHash: Hash32, blk: Block) =
       ## Must point at `blk`, at an index that really holds `txHash`.
-      let res = chain.txDetailsByTxHash(txHashVal)
+      let res = chain.txDetailsByTxHash(txHash)
       check res.isOk
       if res.isOk:
         check res.value[0] == blk.blockHash
         let tx = chain.txByBlockHashAndIndex(res.value[0], res.value[1])
         check tx.isOk
         if tx.isOk:
-          check tx_hash.computeTxHash(tx.value) == txHashVal
+          check computeTxHash(tx.value) == txHash
       else:
         debugEcho "TX NOT FOUND: ", res.error
 

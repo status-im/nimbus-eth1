@@ -453,8 +453,8 @@ proc generateBlock(env: var TestEnv) =
 
   xp.removeNewBlockTxs(blk)
 
-  env.txHash = tx_hash.computeTxHash(tx1)
-  env.contractTxHash = tx_hash.computeTxHash(tx3)
+  env.txHash = computeTxHash(tx1)
+  env.contractTxHash = computeTxHash(tx3)
   env.blockHash = blk.header.computeBlockHash
   chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
 
@@ -775,7 +775,7 @@ proc rpcMain*() =
       let pending = await client.eth_getTransactionCount(signer, blockId("pending"))
       check pending == w3Qty(uint64(head) + 1)
 
-      env.txPool.removeTx(tx_hash.computeTxHash(tx))
+      env.txPool.removeTx(computeTxHash(tx))
 
     test "eth_getBlockTransactionCountByHash":
       let res = await client.eth_getBlockTransactionCountByHash(env.blockHash)
@@ -879,14 +879,14 @@ proc rpcMain*() =
       let signedTx = rlp.decode(signedTxBytes, Transaction)
       check signer == signedTx.recoverSender().expect("valid signature") # verified
 
-      let txHashVal = await client.eth_sendRawTransaction(signedTxBytes)
-      check txHashVal == keccak256(signedTxBytes)
+      let txHash = await client.eth_sendRawTransaction(signedTxBytes)
+      check txHash == keccak256(signedTxBytes)
 
       let
         blobTx = env.makeBlobTx(3) # the head nonce: blob txs may not leave a gap
         blobTxBytes = RlpBuf.encode(blobTx)
         blobTxHash = await client.eth_sendRawTransaction(blobTxBytes)
-        expected = tx_hash.computeTxHash(blobTx.tx) # use inner tx hash
+        expected = computeTxHash(blobTx.tx) # use inner tx hash
       check expected == blobTxHash # should return inner tx hash
 
     test "eth_signTransaction, eth_sendTransaction without from":
@@ -1416,7 +1416,7 @@ proc rpcMain*() =
       # Pending typed tx: gasPrice is the max fee, yParity is set.
       let pendingTx = env.makeBlobTx(3)
       discard env.txPool.addTx(pendingTx) # no-op when an earlier test added it
-      let pending = await client.eth_getTransactionByHash(tx_hash.computeTxHash(pendingTx.tx))
+      let pending = await client.eth_getTransactionByHash(computeTxHash(pendingTx.tx))
       check pending.isNil.not
       check pending.blockNumber.isNone
       check pending.gasPrice == (10 ^ 9).u256
@@ -1522,7 +1522,7 @@ proc rpcMain*() =
         checkError prunedClient.debug_getRawReceipts(id), 4444
         checkError prunedClient.debug_getRawBlock(id), 4444
 
-      let txHash = tx_hash.computeTxHash(getBlockBody4514995().transactions[0])
+      let txHash = computeTxHash(getBlockBody4514995().transactions[0])
       checkError prunedClient.eth_getTransactionReceipt(txHash), 4444
 
       # The body of the parent is stored, but its receipts are not
@@ -1541,7 +1541,7 @@ proc rpcMain*() =
         header = getBlockHeader4514995()
         number = blockId(header.number)
         hash = header.computeBlockHash
-        txHash = tx_hash.computeTxHash(getBlockBody4514995().transactions[0])
+        txHash = computeTxHash(getBlockBody4514995().transactions[0])
       checkError prunedClient.eth_getBlockByHash(hash, false), 4444
       checkError prunedClient.eth_getBlockByNumber(number, true), 4444
       checkError prunedClient.eth_getBlockByNumber("latest", false), 4444
@@ -2383,7 +2383,7 @@ proc rpcMain*() =
     test "transactions are looked up on the head chain":
       for blk in [block1, block2]:
         let
-          txHash = tx_hash.computeTxHash(blk.transactions[0])
+          txHash = computeTxHash(blk.transactions[0])
           blockHash = blk.header.computeBlockHash
           receipt = await client.eth_getTransactionReceipt(txHash)
           tx = await client.eth_getTransactionByHash(txHash)
@@ -2403,7 +2403,7 @@ proc rpcMain*() =
       let
         acc = env.am[].getAccount(signer).tryGet()
         tx = env.makeTx(acc.privateKey, Opt.some(zeroAddress), 1.u256, 30_000_000_000'u64)
-        txHash = tx_hash.computeTxHash(tx)
+        txHash = computeTxHash(tx)
       check env.txPool.addTx(tx).isOk
       env.txPool.timestamp = block2.header.timestamp + 1
       let
