@@ -2518,6 +2518,37 @@ proc rpcMain*() =
       let receipt = await client.eth_getTransactionReceipt(txHash)
       check not receipt.isNil and receipt.blockHash == blockHash
 
+    test "a transaction of the head chain that is still in the pool is not pending":
+      # Only a new payload removes its transactions from the pool. A block that
+      # the syncer imports does not.
+      let
+        acc = env.am[].getAccount(signer).tryGet()
+        tx = env.makeTx(acc.privateKey, Opt.some(zeroAddress), 1.u256, 30_000_000_000'u64)
+        txHash = tx.computeTxHash
+        parent = chain.headHeader
+      check env.txPool.addTx(tx).isOk
+      env.txPool.timestamp = parent.timestamp + 1
+      let
+        blk = env.txPool.assembleBlock(parent.computeBlockHash).expect("block").blk
+        blockHash = blk.header.computeBlockHash
+      check:
+        blk.transactions == @[tx]
+        (await chain.importBlock(blk)).isOk
+
+      # Before the fork choice update the block is not on the head chain
+      let pending = await client.eth_getTransactionByHash(txHash)
+      check not pending.isNil and pending.blockHash.isNone
+
+      check:
+        chain.forkChoice(blockHash, zeroHash32).isOk
+        env.txPool.contains(txHash)
+      let
+        mined = await client.eth_getTransactionByHash(txHash)
+        receipt = await client.eth_getTransactionReceipt(txHash)
+      check:
+        not mined.isNil and mined.blockHash == Opt.some(blockHash)
+        not receipt.isNil and receipt.blockHash == blockHash
+
     env.close()
 
   suite "Remote Procedure Calls - Amsterdam":
