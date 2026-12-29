@@ -365,6 +365,9 @@ proc rewardTraceObject(author: Address, value: UInt256,
 
 proc buildRewardTraces(com: CommonRef, header: Header, blk: Block,
                        blockHash: Hash32): seq[TraceObject] =
+  # Nobody mined the genesis block
+  if header.number == 0:
+    return
   let fork   = com.toEVMFork(header)
   let reward = blockRewardWei(fork)
   if reward == 0.u256:
