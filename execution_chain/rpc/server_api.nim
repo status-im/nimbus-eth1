@@ -850,22 +850,22 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getUncleByBlockHashAndIndex(
       data: Hash32, quantity: Quantity
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       ## Returns information about a uncle of a block by hash and uncle index position.
       ##
       ## data: hash of block.
       ## quantity: the uncle's index position.
       ## Returns BlockObject or nil when no block was found.
       let index = uint64(quantity)
-      let blk = api.chain.blockByHash(data).valueOr:
+      let blk = api.chain.completeBlockOrPruned(blockTag(data)).valueOr:
         return nil
 
       if index < 0 or index >= blk.uncles.len.uint64:
         return nil
 
       let
-        uncle = api.chain.blockByHash(blk.uncles[index].computeBlockHash).valueOr:
-          return nil
+        # A block stores only the headers of its uncles
+        uncle = Block(header: blk.uncles[index])
         uncleHash = uncle.header.computeBlockHash
 
       return populateBlockObject(
@@ -874,22 +874,22 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getUncleByBlockNumberAndIndex(
       quantityTag: BlockTag, quantity: Quantity
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       # Returns information about a uncle of a block by number and uncle index position.
       ##
       ## quantityTag: a block number, or the string "earliest", "latest" or "pending", as in the default block parameter.
       ## quantity: the uncle's index position.
       ## Returns BlockObject or nil when no block was found.
       let index = uint64(quantity)
-      let blk = api.blockFromTag(quantityTag).valueOr:
+      let blk = api.chain.completeBlockOrPruned(quantityTag).valueOr:
         return nil
 
       if index < 0 or index >= blk.uncles.len.uint64:
         return nil
 
       let
-        uncle = api.chain.blockByHash(blk.uncles[index].computeBlockHash).valueOr:
-          return nil
+        # A block stores only the headers of its uncles
+        uncle = Block(header: blk.uncles[index])
         uncleHash = uncle.header.computeBlockHash
 
       return populateBlockObject(
