@@ -674,13 +674,11 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns requested transaction information.
       let
         txHash = data
-        res = api.txPool.getItem(txHash)
-      if res.isOk:
-        return populateTransactionObject(res.get().tx)
-
-      let
         (blockHash, txId) = api.chain.txDetailsByTxHash(txHash).valueOr:
-          return nil
+          # Not in a block of the canonical chain
+          let item = api.txPool.getItem(txHash).valueOr:
+            return nil
+          return populateTransactionObject(item.tx)
         blk = api.chain.blockByHash(blockHash).valueOr:
           return nil
 
