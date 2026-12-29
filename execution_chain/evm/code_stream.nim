@@ -16,8 +16,8 @@ type CodeStream* = object
 func init*(T: type CodeStream, code: CodeBytesRef): T =
   T(code: code)
 
-func init*(T: type CodeStream, code: sink seq[byte]): T =
-  T(code: CodeBytesRef.init(move(code)))
+template init*(T: type CodeStream, bytes: seq[byte]): CodeStream =
+  CodeStream(code: CodeBytesRef.init(bytes))
 
 func init*(T: type CodeStream, code: openArray[byte]): T =
   T(code: CodeBytesRef.init(code))

@@ -41,8 +41,6 @@ type
     AccNotFound
     KvtNotFound
     ProofCreate
-    ProofVerify
-    StoNotFound
 
   # --------------------------------------------------
   # Production descriptors

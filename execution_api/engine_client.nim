@@ -339,38 +339,11 @@ func vHashes(x: Opt[seq[Hash32]]): seq[VersionedHash] =
   if x.isNone: return
   else: x.get
 
-func authList(x: Opt[seq[Authorization]]): seq[Authorization] =
-  if x.isNone: return
-  else: x.get
-
-proc toTransaction(tx: TransactionObject): Transaction =
-  Transaction(
-    txType          : tx.`type`.get(0.Web3Quantity).TxType,
-    chainId         : tx.chainId.get(0.u256),
-    nonce           : tx.nonce.AccountNonce,
-    gasPrice        : tx.gasPrice,
-    maxPriorityFeePerGas: tx.maxPriorityFeePerGas.get(0.u256),
-    maxFeePerGas    : tx.maxFeePerGas.get(tx.maxFee.get(0.u256)),
-    gasLimit        : tx.gas.GasInt,
-    to              : tx.to,
-    value           : tx.value,
-    payload         : tx.input,
-    accessList      : tx.accessList.get(@[]),
-    maxFeePerBlobGas: tx.maxFeePerBlobGas.get(0.u256),
-    versionedHashes : vHashes(tx.blobVersionedHashes),
-    V               : tx.v.uint64,
-    R               : tx.r,
-    S               : tx.s,
-    authorizationList: authList(tx.authorizationList),
-    sender          : tx.`from`,
-    frames          : ethFrames(tx.frames),
-    nonceKeys       : tx.nonceKeys.get(@[]),
-  )
-
-proc toTransactions*(txs: openArray[TxOrHash]): seq[Transaction] =
+proc toTransactions*(txs: openArray[TxOrHash]): seq[Transaction] {.raises: [ValueError].} =
   for x in txs:
-    doAssert x.kind == tohTx
-    result.add toTransaction(x.tx)
+    if x.kind != tohTx:
+      raise (ref ValueError)(msg: "Expected transaction, got hash")
+    result.add x.tx.to(Transaction)
 
 type
   RPCReceipt* = object
@@ -548,7 +521,7 @@ proc namedHeader*(client: RpcClient, name: string): Result[Header, string] =
 proc sendTransaction*(
     client: RpcClient, tx: PooledTransaction): Result[void, string] =
   wrapTry:
-    let encodedTx = rlp.encode(tx)
+    let encodedTx = RlpBuf.encode(tx)
     let getHash = waitFor client.eth_sendRawTransaction(encodedTx)
     let txHash = keccak256(encodedTx)
     if txHash != getHash:

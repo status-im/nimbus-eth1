@@ -8,7 +8,7 @@
 mode = ScriptMode.Verbose
 
 packageName   = "nimbus"
-version       = "0.4.5"
+version       = "26.12.0"
 author        = "Status Research & Development GmbH"
 description   = "An Ethereum client for Resource-Restricted Devices"
 license       = "Apache License 2.0"

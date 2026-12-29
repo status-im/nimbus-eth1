@@ -730,6 +730,8 @@ proc refresh*(fc: ForkedChainRef) =
 
   baseBlock.finalize()
 
+proc applyPendingForkChoice(c: ForkedChainRef)
+
 proc importBlock*(
     c: ForkedChainRef,
     blk: Block,
@@ -848,6 +850,9 @@ proc importBlock*(
   nec_dag_block_processing_duration_seconds.inc(validationDur.fseconds())
   debug "Block validated", validationDur
 
+  if blockHash == c.pendingForkChoice.head:
+    c.applyPendingForkChoice()
+
   if orphan.isSome():
     # Enqueue the orphan for import after its parent, but before any other blocks. We're
     # still holding the lock at this point and discarding the future that
@@ -864,6 +869,9 @@ proc forkChoice*(
     finalizedHash: Hash32,
     safeHash: Hash32 = zeroHash32,
 ): Result[void, string] =
+  # A newer fork choice update replaces a pending one.
+  c.pendingForkChoice.reset()
+
   if finalizedHash != zeroHash32:
     c.pendingFCU = finalizedHash
 
@@ -909,6 +917,20 @@ proc forkChoice*(
   c.queueUpdateBase(base)
 
   ok()
+
+proc setPendingForkChoice*(
+    c: ForkedChainRef, headHash, finalizedHash, safeHash: Hash32) =
+  ## Remembers a fork choice update whose head block is not imported yet. It
+  ## is applied when that block is imported.
+  c.pendingForkChoice = PendingForkChoice(
+    head: headHash, finalized: finalizedHash, safe: safeHash)
+
+proc applyPendingForkChoice(c: ForkedChainRef) =
+  let fcu = c.pendingForkChoice
+  c.forkChoice(fcu.head, fcu.finalized, fcu.safe).isOkOr:
+    # The head is set also when the finalized block is not found.
+    debug "Pending fork choice update not fully applied",
+      head = fcu.head.short, error
 
 proc setHead*(c: ForkedChainRef, headHash: Hash32): Result[void, string] =
   ## Forcibly reset the chain head to `headHash`, discarding every in-memory
@@ -1051,7 +1073,6 @@ proc latestBlock*(c: ForkedChainRef): Result[Block, string] =
 func headHeader*(c: ForkedChainRef): Header =
   c.hashToBlock.withValue(c.fcuHead.hash, loc):
     return loc[].header
-
   c.latest.header
 
 proc headBlock*(c: ForkedChainRef): Result[Block, string] =
@@ -1065,6 +1086,9 @@ proc headBlock*(c: ForkedChainRef): Result[Block, string] =
     head
   else:
     txFrame.getEthBlock(c.latest.hash)
+
+func headNumber*(c: ForkedChainRef): uint64 =
+  c.fcuHead.number
 
 proc getBadBlocks*(c: ForkedChainRef): seq[(Block, Opt[BlockAccessListRef])] =
   var blks: seq[(Block, Opt[BlockAccessListRef])]
@@ -1127,12 +1151,13 @@ proc headerByHash*(c: ForkedChainRef, blockHash: Hash32): Result[Header, string]
   c.persistedHeaderByHash(blockHash)
 
 proc txDetailsByTxHash*(c: ForkedChainRef, txHash: Hash32): Result[(Hash32, uint64), string] =
-  ## Locate `txHash` on the `latest` lineage: `(block hash, index)`.
+  ## Locate `txHash` on the fork choice head lineage: `(block hash, index)`.
   ##
   ## Branch-local by construction: blocks above base carry their own tx hashes,
   ## so a sibling holding the same tx can neither shadow this one, nor take it
   ## down when pruned. The lookup on disk covers base and below.
-  for it in ancestors(c.latest):
+  let head = c.hashToBlock.getOrDefault(c.fcuHead.hash)
+  for it in ancestors(head):
     let index = it.txHashes.find(txHash)
     if index >= 0:
       return ok((it.hash, uint64 index))

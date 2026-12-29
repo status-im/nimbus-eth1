@@ -163,7 +163,7 @@ proc removeNewBlockTxs*(xp: TxPoolRef, blk: Block, optHash = Opt.none(Hash32)) =
   # Remove only the latest block transactions
   if blk.header.parentHash == xp.rmHash:
     for tx in blk.transactions:
-      let txHash = computeTxHash(tx)
+      let txHash = tx_hash.computeTxHash(tx)
       xp.removeTx(txHash)
 
     xp.rmHash = fromHash
@@ -249,7 +249,7 @@ proc assembleBlock*(
   # Never truncate the body here — the header and the EIP-7928 block access
   # list already commit to the full packed tx set.
   if xp.vmState.fork >= FkOsaka and
-     rlp.getEncodedLength(blk) > MAX_RLP_BLOCK_SIZE:
+     RlpBuf.len(blk) > MAX_RLP_BLOCK_SIZE:
     return err("assembled block exceeds MAX_RLP_BLOCK_SIZE")
 
   if xp.vmState.fork < FkCancun and blobsBundle.commitments.len > 0:

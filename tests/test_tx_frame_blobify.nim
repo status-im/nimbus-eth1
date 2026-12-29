@@ -396,8 +396,8 @@ suite "TxFrame blobify round-trip":
     check db.getReceipts(canonical.header.receiptsRoot).get.len == 1
     check db.getTransactionByIndex(exclusive.header.txRoot, 0).isErr
     check not db.hasKey(transactionHashToBlockKey(
-      exclusive.transactions[0].computeTxHash).toOpenArray)
-    check chain.txDetailsByTxHash(canonical.transactions[0].computeTxHash).
+      tx_hash.computeTxHash(exclusive.transactions[0])).toOpenArray)
+    check chain.txDetailsByTxHash(tx_hash.computeTxHash(canonical.transactions[0])).
       get == (hash, 0'u64)
     check not db.hasKey(genericHashKey(shared.header.computeBlockHash).toOpenArray)
     check not db.hasKey(genericHashKey(exclusive.header.computeBlockHash).toOpenArray)
@@ -426,9 +426,12 @@ suite "TxFrame blobify round-trip":
     check (waitFor chain.importBlock(dead)).isOk
     check (chain.forkChoice(canonicalHash, canonicalHash)).isOk
 
-    let hash = survivor.transactions[0].computeTxHash
+    let hash = tx_hash.computeTxHash(survivor.transactions[0])
     # Above base, the tx lookup is in memory only
     check chain.baseTxFrame.getTransactionKey(hash).get.blockNumber == 0
+    # The survivor is above the head: found once the head moves to it
+    check chain.txDetailsByTxHash(hash).isErr
+    check (chain.forkChoice(survivor.header.computeBlockHash, canonicalHash)).isOk
     check chain.txDetailsByTxHash(hash).get ==
       (survivor.header.computeBlockHash, 0'u64)
     check chain.baseTxFrame.getEthBlock(survivor.header.computeBlockHash).

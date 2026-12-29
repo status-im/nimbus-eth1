@@ -131,7 +131,7 @@ proc prospectiveHeaderFixedSize(xp: TxPoolRef, extraData: ExtraData): uint64 =
     header.blockAccessListHash = Opt.some(default(Hash32))
     header.slotNumber = Opt.some(xp.slotNumber)
 
-  rlpListPayloadLen(rlp.getEncodedLength(header).uint64) -
+  rlpListPayloadLen(RlpBuf.len(header).uint64) -
     2 * rlpUintLen(0) # zero `gasUsed` and `blobGasUsed`
 
 func prospectiveBlockSize(pst: TxPacker, item: TxItemRef): uint64 =
@@ -178,7 +178,7 @@ proc vmExecInit(xp: TxPoolRef, extraData: Opt[ExtraData]): Result[TxPacker, stri
   # EIP-7934: the withdrawals are part of the encoded block and their exact
   # size is known before packing starts
   if xp.nextFork >= FkShanghai:
-    packer.withdrawalsRlpSize = rlp.getEncodedLength(xp.withdrawals).uint64
+    packer.withdrawalsRlpSize = RlpBuf.len(xp.withdrawals).uint64
   if xp.nextFork >= FkOsaka:
     packer.headerFixedSize = xp.prospectiveHeaderFixedSize(packer.extraData)
 

@@ -18,7 +18,7 @@ JEMALLOC_CONFIGURE_FLAGS := \
 	--disable-stats \
 	--with-lg-hugepage=21 \
 	--with-lg-vaddr=48 \
-	--with-malloc-conf=background_thread:true,dirty_decay_ms:30000,muzzy_decay_ms:30000
+	--with-malloc-conf=background_thread:true,dirty_decay_ms:10000,muzzy_decay_ms:0
 ifneq ($(JEMALLOC_ARCH),$(shell uname -m))
 JEMALLOC_CONFIGURE_FLAGS += --host=$(JEMALLOC_HOST)
 endif

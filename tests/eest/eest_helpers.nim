@@ -37,7 +37,7 @@ var
   sharedTaskpool: Taskpool
   sharedBalPrefetchPool: DetachedTaskpool
 
-proc getSharedTaskpool(): Taskpool =
+proc getSharedTaskpool*(): Taskpool =
   ## Lazily create the single taskpool shared by the full test suite
   if sharedTaskpool.isNil:
     try:
@@ -48,7 +48,7 @@ proc getSharedTaskpool(): Taskpool =
       quit(QuitFailure)
   sharedTaskpool
 
-proc getSharedBalPrefetchPool(): DetachedTaskpool =
+proc getSharedBalPrefetchPool*(): DetachedTaskpool =
   if sharedBalPrefetchPool.isNil:
     try:
       sharedBalPrefetchPool = DetachedTaskpool.new(2 * getSharedTaskpool().numThreads)

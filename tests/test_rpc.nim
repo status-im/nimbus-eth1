@@ -12,24 +12,26 @@ import
   web3/eth_api,
   stew/byteutils,
   json_rpc/[rpcserver, rpcclient],
-  eth/rlp,
+  eth/[eip1559, rlp],
   eth/common/[transaction_utils, addresses],
   ../execution_api/engine_client,
   ../execution_chain/[constants, transaction, conf, version_info],
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/db/[ledger, storage_types],
+  ../execution_chain/pruner/db_utils,
   ../execution_chain/sync/wire_protocol,
-  ../execution_chain/core/[tx_pool, chain, pow/difficulty],
+  ../execution_chain/core/[tx_pool, chain, block_import, pow/difficulty],
   ../execution_chain/core/pooled_txs_rlp,
   ../execution_chain/core/eip4844,
   ../execution_chain/utils/utils,
   ../execution_chain/[common, rpc],
-  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common, params],
+  ../execution_chain/rpc/[rpc_types, rpc_utils, common as rpc_common, params, oracle],
   ../execution_chain/beacon/web3_eth_conv,
   ../execution_chain/core/gaslimit,
   ../execution_chain/evm/[state, types],
   ../execution_chain/networking/p2p,
   ../execution_chain/nimbus_desc,
+  ./transaction/blobs as tblobs,
    ./shared_data/eip8282data,
    ./test_helpers,
    ./macro_assembler,
@@ -95,6 +97,28 @@ const
     Push1 "0x1C"
     Revert
   revertAddress = address"0x000000000000000000000000000000000000beef"
+  # Reads the balance of the address given as calldata
+  balanceOfCode = evmByteCode:
+    Push1 "0x00"
+    CallDataLoad
+    Balance
+    Stop
+  balanceOfAddress = address"0x00000000000000000000000000000000000000b4"
+  # Init code that returns the balance of the zero address as the created code
+  zeroBalanceCode = evmByteCode:
+    Push1 "0x00"
+    Balance
+    Push1 "0x00"
+    Mstore
+    Push1 "0x20"
+    Push1 "0x00"
+    Return
+  # Init code that loads the storage slot numbered by that balance
+  zeroBalanceSlotCode = evmByteCode:
+    Push1 "0x00"
+    Balance
+    Sload
+    Stop
   keyStore = "tests/keystore"
   signer = address"0x0e69cde81b1aa07a45c32c6cd85d67229d36bb1b"
   contractAddress = address"0xa3b2222afa5c987da6ef773fde8d01b9f23d481f"
@@ -136,7 +160,7 @@ const
 proc persistFixtureBlock(chainDB: CoreDbTxRef) =
   let header = getBlockHeader4514995()
   # Manually inserting header to avoid any parent checks
-  discard chainDB.put(genericHashKey(header.computeBlockHash).toOpenArray, rlp.encode(header))
+  discard chainDB.put(genericHashKey(header.computeBlockHash).toOpenArray, RlpBuf.encode(header).data())
   chainDB.addBlockNumberToHashLookup(header.number, header.computeBlockHash)
   chainDB.persistTransactions(header.number, header.txRoot, getBlockBody4514995().transactions)
   chainDB.persistReceipts(header.receiptsRoot, getReceipts4514995())
@@ -161,21 +185,54 @@ proc close(env: TestEnv) =
   waitFor env.client.close()
   waitFor env.server.closeWait()
 
-proc setupFixtureNode(): (RpcHttpServer, RpcHttpClient) =
+proc persistHeader(chainDB: CoreDbTxRef, header: Header) =
+  let blockHash = header.computeBlockHash
+  discard chainDB.put(genericHashKey(blockHash).toOpenArray, RlpBuf.encode(header).data())
+  chainDB.addBlockNumberToHashLookup(header.number, blockHash)
+
+proc persistLoglessParent(chainDB: CoreDbTxRef) =
+  ## The header before the fixture block. Its receipts are not stored, but its
+  ## empty bloom says that they hold no logs. It has the same transactions as
+  ## the fixture block, so its body is stored as long as that one is.
+  chainDB.persistHeader(Header(
+    number: getBlockHeader4514995().number - 1,
+    ommersHash: EMPTY_UNCLE_HASH,
+    transactionsRoot: getBlockHeader4514995().txRoot,
+    gasLimit: getBlockHeader4514995().gasLimit,
+    receiptsRoot: EMPTY_UNCLE_HASH)) # any root but the empty one
+
+proc persistBlockWithoutTxs(chainDB: CoreDbTxRef) =
+  ## The header two before the fixture block. It has no transactions, and its
+  ## withdrawals are not stored.
+  chainDB.persistHeader(Header(
+    number: getBlockHeader4514995().number - 2,
+    ommersHash: EMPTY_UNCLE_HASH,
+    transactionsRoot: EMPTY_ROOT_HASH,
+    receiptsRoot: EMPTY_ROOT_HASH,
+    baseFeePerGas: Opt.some(0.u256),
+    withdrawalsRoot: Opt.some(EMPTY_UNCLE_HASH))) # any root but the empty one
+
+proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
   ## A node whose base is the fixture block, as era import leaves it. The FC
-  ## serves blocks from disk only at or below base.
+  ## serves blocks from disk only at or below base. With `pruned`, the body and
+  ## receipts of that block are deleted as the background pruner does it.
   let
     com = setupCom(setupConfig().computeNetworkParams())
     txFrame = com.db.baseTxFrame().txFrameBegin()
+  txFrame.persistBlockWithoutTxs()
+  txFrame.persistLoglessParent()
   txFrame.persistFixtureBlock()
   txFrame.checkpoint(getBlockHeader4514995().number, skipSnapshot = true)
   com.db.persist(txFrame)
+  if pruned:
+    com.db.kvt.deleteBlockBodyAndReceiptsBe(getBlockHeader4514995())
 
   let server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
     echo "Failed to create rpc server: ", error
     quit(QuitFailure)
-  setupServerAPI(newServerAPI(TxPoolRef.new(ForkedChainRef.init(com))),
-    server, new AccountsManager)
+  let txPool = TxPoolRef.new(ForkedChainRef.init(com))
+  setupServerAPI(newServerAPI(txPool), server, new AccountsManager)
+  setupDebugRpc(txPool, server)
   server.start()
   (server, setupClient(server.localAddress[0].port))
 
@@ -242,7 +299,25 @@ proc makeBlobTx(env: var TestEnv, nonce: int): PooledTransaction =
       commitments: @[pooled_txs.KzgCommitment(commitment.bytes)],
       proofs: @[pooled_txs.KzgProof(proof.bytes)]))
 
-proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): TestEnv =
+func blobTxArgs(data: BlobTxWrapData): TransactionArgs =
+  TransactionArgs(
+    `from`: Opt.some(signer),
+    to: Opt.some(extraAddress),
+    gas: Opt.some(w3Qty(21000'u)),
+    maxFeePerGas: Opt.some(30_000_000_000.u256),
+    maxPriorityFeePerGas: Opt.some(1.u256),
+    maxFeePerBlobGas: Opt.some(1000.u256),
+    blobVersionedHashes: Opt.some(data.hashes),
+    blobs: Opt.some(data.blobs.mapIt(pooled_txs.KzgBlob(it.bytes))),
+    commitments: Opt.some(data.commitments.mapIt(pooled_txs.KzgCommitment(it.bytes))),
+    proofs: Opt.some(data.proofs.mapIt(pooled_txs.KzgProof(it.bytes))))
+
+proc setupEnv(
+    envFork: HardFork = MergeFork,
+    gasCap = DEFAULT_RPC_GAS_CAP,
+    baseDistance = 128'u64,
+    persistBatchSize = 4'u64,
+): TestEnv =
   doAssert(envFork >= MergeFork)
 
   let
@@ -253,6 +328,7 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
   params.genesis.alloc[blockNumberAddress] = GenesisAccount(code: blockNumberCode)
   params.genesis.alloc[baseFeeAddress] = GenesisAccount(code: baseFeeCode)
   params.genesis.alloc[gasLeftAddress] = GenesisAccount(code: gasLeftCode)
+  params.genesis.alloc[balanceOfAddress] = GenesisAccount(code: balanceOfCode)
   params.genesis.alloc[revertAddress] = GenesisAccount(code: revertCode)
   params.genesis.alloc[signer] = GenesisAccount(balance: oneETH)
   params.genesis.alloc[create2Deployer] =
@@ -302,7 +378,7 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
 
   let
     com   = setupCom(params)
-    chain = ForkedChainRef.init(com)
+    chain = ForkedChainRef.init(com, baseDistance, persistBatchSize)
     txPool = TxPoolRef.new(chain)
     server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
       echo "Failed to create rpc server: ", error
@@ -328,7 +404,7 @@ proc setupEnv(envFork: HardFork = MergeFork, gasCap = DEFAULT_RPC_GAS_CAP): Test
   setupServerAPI(serverApi, server, am)
   setupCommonRpc(node, conf, com, server)
   setupAdminRpc(nimbus, conf, server)
-  setupDebugRpc(com, txPool, server)
+  setupDebugRpc(txPool, server)
   server.start()
 
   TestEnv(
@@ -361,7 +437,7 @@ proc generateBlock(env: var TestEnv) =
   # generate block
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
-  xp.timestamp = EthTime.now()
+  xp.timestamp = max(EthTime.now(), chain.latestHeader.timestamp + 1)
 
   let bundle = xp.assembleBlock(xp.chain.latestHash).valueOr:
     debugEcho error
@@ -377,10 +453,34 @@ proc generateBlock(env: var TestEnv) =
 
   xp.removeNewBlockTxs(blk)
 
-  env.txHash = tx1.computeTxHash
-  env.contractTxHash = tx3.computeTxHash
+  env.txHash = tx_hash.computeTxHash(tx1)
+  env.contractTxHash = tx_hash.computeTxHash(tx3)
   env.blockHash = blk.header.computeBlockHash
   chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
+
+proc generateTwoTipsBlock(env: var TestEnv): Block =
+  ## A block with one transfer with a low tip and five with a high tip. The
+  ## first one creates an account, which costs state gas in Amsterdam.
+  let acc = env.am[].getAccount(signer).tryGet()
+  for i in 0 .. 5:
+    let tx = signTransaction(Transaction(
+      txType: TxLegacy,
+      chainId: env.chainId,
+      nonce: AccountNonce(env.nonce),
+      gasPrice: (if i == 0: 30_000_000_000 else: 40_000_000_000).u256,
+      gasLimit: 400_000.GasInt,
+      to: Opt.some(if i == 0: extraAddress else: contractAddress),
+      value: 1.u256), acc.privateKey, eip155 = true)
+    inc env.nonce
+    env.txPool.addTx(tx).expect("transaction added")
+
+  env.txPool.timestamp = EthTime.now()
+  let blk = env.txPool.assembleBlock(env.chain.latestHash).expect("block").blk
+  doAssert blk.transactions.len == 6
+  doAssert (waitFor env.chain.importBlock(blk)).isOk
+  env.chain.forkChoice(
+    blk.header.computeBlockHash, zeroHash32, zeroHash32).expect("ok")
+  blk
 
 func contractsInConfig(c: ConfigObject, contracts: openArray[addresses.Address]): bool =
   for z in contracts:
@@ -445,6 +545,7 @@ proc rpcMain*() =
       node = env.node
       com = env.com
       (fixtureServer, fixtureClient) = setupFixtureNode()
+      (prunedServer, prunedClient) = setupFixtureNode(pruned = true)
 
     test "web3_clientVersion":
       let res = await client.web3_clientVersion()
@@ -461,9 +562,61 @@ proc rpcMain*() =
       check res == $env.com.networkId
 
     test "net_listening":
-      let res = await client.net_listening()
-      let listening = node.numPeers < env.conf.maxPeers
-      check res == listening
+      # The listener of this node is not started
+      check not (await client.net_listening())
+
+    test "net_listening does not depend on free peer slots":
+      proc newNode(maxPeers: int): EthereumNode =
+        newEthereumNode(
+          KeyPair.random(newRng()[]),
+          Opt.some(parseIpAddress("127.0.0.1")),
+          Opt.none(Port), Opt.none(Port),
+          networkId = com.networkId,
+          maxPeers = maxPeers,
+          bindUdpPort = Port(0),
+          bindTcpPort = Port(0),
+          bindIp = parseIpAddress("127.0.0.1"),
+          enableDiscV5 = false)
+
+      let
+        conf = makeConfig(@["--network:" & genesisFile, "--max-peers:1"])
+        listener = newNode(conf.maxPeers)
+        dialer = newNode(1)
+        listenerWire = listener.addEthHandlerCapability(env.txPool)
+        dialerWire = dialer.addEthHandlerCapability(env.txPool)
+        server = newRpcHttpServerWithParams("127.0.0.1:0").expect("rpc server")
+        client = newRpcHttpClient()
+      setupCommonRpc(listener, conf, com, server)
+      server.start()
+      await client.connect("127.0.0.1", server.localAddress[0].port, false)
+
+      check not (await client.net_listening())
+
+      listener.startListening()
+      check await client.net_listening()
+
+      # Take the only peer slot
+      let port = listener.listeningServer.localAddress.port
+      await dialer.connectToNode(ENode(
+        pubkey: listener.keys.pubkey,
+        address: enode.Address(
+          ip: parseIpAddress("127.0.0.1"), tcpPort: port, udpPort: port)))
+      let deadline = Moment.now() + 5.seconds
+      while listener.numPeers == 0 and Moment.now() < deadline:
+        await sleepAsync(10.milliseconds)
+      check:
+        listener.numPeers == conf.maxPeers
+        await client.net_listening()
+
+      listener.stopListening()
+      check not (await client.net_listening())
+
+      await client.close()
+      await server.closeWait()
+      await dialer.closeWait()
+      await listener.closeWait()
+      await dialerWire.stop()
+      await listenerWire.stop()
 
     test "net_peerCount":
       let res = await client.net_peerCount()
@@ -584,6 +737,24 @@ proc rpcMain*() =
       except RpcResponseError as exc:
         check exc.code == -32602
 
+    test "eth_getStorageValues without storage keys is invalid params":
+      try:
+        discard await client.call("eth_getStorageValues",
+          %[%*{contractAccWithStorage.to0xHex: []}, %"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check exc.code == -32602
+
+    test "eth_getStorageValues answers an empty key list next to a non-empty one":
+      let r = await client.call("eth_getStorageValues",
+        %[%*{contractAccWithStorage.to0xHex: [0.u256.to(Bytes32).to0xHex],
+             contractAccNoStorage.to0xHex: []}, %"latest"], EthJson)
+      let res = EthJson.decode(r.string, StorageValuesResponse)
+      check res.list.len == 2
+      check res.list[0].data == @[Bytes32(1234.u256.toBytesBE)]
+      check res.list[1].address == contractAccNoStorage
+      check res.list[1].data.len == 0
+
     test "eth_getTransactionCount":
       let res = await client.eth_getTransactionCount(signer, blockId(1'u64))
       check res == w3Qty(3'u64)
@@ -604,15 +775,26 @@ proc rpcMain*() =
       let pending = await client.eth_getTransactionCount(signer, blockId("pending"))
       check pending == w3Qty(uint64(head) + 1)
 
-      env.txPool.removeTx(tx.computeTxHash)
+      env.txPool.removeTx(tx_hash.computeTxHash(tx))
 
     test "eth_getBlockTransactionCountByHash":
       let res = await client.eth_getBlockTransactionCountByHash(env.blockHash)
       check res == w3Qty(3'u64)
 
+    test "eth_getBlockTransactionCountByHash - Unknown block":
+      let res = await client.call("eth_getBlockTransactionCountByHash",
+        %[%"0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"],
+        EthJson)
+      check res.string == "null"
+
     test "eth_getBlockTransactionCountByNumber":
       let res = await client.eth_getBlockTransactionCountByNumber(blockId(1'u64))
       check res == w3Qty(3'u64)
+
+    test "eth_getBlockTransactionCountByNumber - Unknown block":
+      let res = await client.call("eth_getBlockTransactionCountByNumber",
+        %[%"0xabcdabcd"], EthJson)
+      check res.string == "null"
 
     test "eth_getUncleCountByBlockHash":
       let res = await client.eth_getUncleCountByBlockHash(env.blockHash)
@@ -697,14 +879,14 @@ proc rpcMain*() =
       let signedTx = rlp.decode(signedTxBytes, Transaction)
       check signer == signedTx.recoverSender().expect("valid signature") # verified
 
-      let txHash = await client.eth_sendRawTransaction(signedTxBytes)
-      check txHash == keccak256(signedTxBytes)
+      let txHashVal = await client.eth_sendRawTransaction(signedTxBytes)
+      check txHashVal == keccak256(signedTxBytes)
 
       let
         blobTx = env.makeBlobTx(3) # the head nonce: blob txs may not leave a gap
-        blobTxBytes = rlp.encode(blobTx)
+        blobTxBytes = RlpBuf.encode(blobTx)
         blobTxHash = await client.eth_sendRawTransaction(blobTxBytes)
-        expected = computeTxHash(blobTx.tx) # use inner tx hash
+        expected = tx_hash.computeTxHash(blobTx.tx) # use inner tx hash
       check expected == blobTxHash # should return inner tx hash
 
     test "eth_signTransaction, eth_sendTransaction without from":
@@ -724,6 +906,31 @@ proc rpcMain*() =
         pending = await client.eth_getTransactionCount(signer, blockId("pending"))
         signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
       check signedTx.nonce == AccountNonce(pending)
+
+    test "eth_signTransaction, eth_sendTransaction with a chainId":
+      var args = TransactionArgs(
+        `from`: Opt.some(signer),
+        to: Opt.some(contractAddress),
+        gas: Opt.some(w3Qty(100000'u)),
+        value: Opt.some(100.u256),
+        chainId: Opt.some(env.chainId))
+      let signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
+      check signedTx.chainId == env.chainId
+
+      for chainId in [0.u256, env.chainId + 1.u256, env.chainId + (1.u256 shl 64)]:
+        args.chainId = Opt.some(chainId)
+        let msg = "chainId does not match node's (have=" & $chainId &
+          ", want=" & $env.chainId & ")"
+        try:
+          discard await client.eth_signTransaction(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
+        try:
+          discard await client.eth_sendTransaction(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
 
     test "eth_call":
       let ec = TransactionArgs(
@@ -803,6 +1010,27 @@ proc rpcMain*() =
         check exc.msg == "execution reverted"
         check exc.data == JsonString("\"0xdeadbeef\"")
 
+    test "revert without data is error code 3 with empty data":
+      # PUSH1 0 PUSH1 0 REVERT
+      let ec = TransactionArgs(
+        `from`: Opt.some(signer),
+        gas: Opt.some(w3Qty(100000'u)),
+        input: Opt.some(hexToSeqByte("60006000fd")))
+      try:
+        discard await client.eth_call(ec, "latest")
+        check false
+      except RpcResponseError as exc:
+        check exc.code == 3
+        check exc.msg == "execution reverted"
+        check exc.data == JsonString("\"0x\"")
+      try:
+        discard await client.eth_estimateGas(ec)
+        check false
+      except RpcResponseError as exc:
+        check exc.code == 3
+        check exc.msg == "execution reverted"
+        check exc.data == JsonString("\"0x\"")
+
     test "eth_call out of gas is an error":
       let ec = TransactionArgs(
         to: Opt.some(contractAddress),
@@ -843,6 +1071,7 @@ proc rpcMain*() =
         discard await client.eth_estimateGas(ec)
         check false
       except RpcResponseError as exc:
+        check exc.code == -32000
         check exc.data == JsonString("")
 
     test "eth_estimateGas":
@@ -889,6 +1118,100 @@ proc rpcMain*() =
       check:
         call.string == latestCall.string
         accessList.string == latestAccessList.string
+
+    test "eth_createAccessList returns the access list of a failed call":
+      # PUSH1 5 SLOAD, PUSH20 extraAddress BALANCE, PUSH1 0 PUSH1 0, then
+      # RETURN or REVERT: both access the same state and use the same gas.
+      let
+        code = "600554" & "73" & extraAddress.toHex & "31" & "60006000"
+        returns = TransactionArgs(
+          `from`: Opt.some(signer),
+          gas: Opt.some(w3Qty(100000'u)),
+          input: Opt.some(hexToSeqByte(code & "f3")))
+        reverts = TransactionArgs(
+          `from`: Opt.some(signer),
+          gas: Opt.some(w3Qty(100000'u)),
+          input: Opt.some(hexToSeqByte(code & "fd")))
+        expected = await client.eth_createAccessList(returns, "latest")
+        res = await client.eth_createAccessList(reverts, "latest")
+      check:
+        expected.error.isNone
+        expected.accessList.len == 2
+        res.accessList == expected.accessList
+        res.gasUsed == expected.gasUsed
+        res.error == Opt.some("execution reverted")
+
+    test "eth_createAccessList runs in the context of the requested block":
+      # NUMBER SLOAD: the storage key is the block number
+      let
+        args = TransactionArgs(input: Opt.some(hexToSeqByte("4354")))
+        head = await client.eth_blockNumber()
+        latest = await client.eth_createAccessList(args, "latest")
+        genesis = await client.eth_createAccessList(args, "earliest")
+      check:
+        uint64(head) > 0
+        latest.accessList[0].storageKeys == @[uint64(head).u256.to(Bytes32)]
+        genesis.accessList[0].storageKeys == @[0.u256.to(Bytes32)]
+
+    test "eth_createAccessList base fee depends on the call fees":
+      # BASEFEE SLOAD: the storage key is the base fee
+      let
+        latestBlock = await client.eth_getBlockByNumber("latest", false)
+        baseFee = latestBlock.baseFeePerGas.get(0.u256)
+      check baseFee > 0.u256
+
+      var args = TransactionArgs(input: Opt.some(hexToSeqByte("4854")))
+      let free = await client.eth_createAccessList(args, "latest")
+      check free.accessList[0].storageKeys == @[0.u256.to(Bytes32)]
+
+      args.`from` = Opt.some(signer)
+      args.gas = Opt.some(w3Qty(100000'u))
+      args.maxFeePerGas = Opt.some(baseFee)
+      let paid = await client.eth_createAccessList(args, "latest")
+      check paid.accessList[0].storageKeys == @[baseFee.to(Bytes32)]
+
+    test "eth_createAccessList leaves out the valid EIP-7702 authorities":
+      let
+        key = PrivateKey.fromHex(
+          "0x0101010101010101010101010101010101010101010101010101010101010101").expect("key")
+        authority = key.toPublicKey.to(addresses.Address)
+
+      proc signAuth(chainId: ChainId, nonce: AccountNonce): Authorization =
+        result = Authorization(
+          chainId: chainId, address: extraAddress, nonce: nonce)
+        let sig = key.sign(result.rlpHashForSigning.data.SkMessage).toRaw
+        result.r = UInt256.fromBytesBE(sig.toOpenArray(0, 31))
+        result.s = UInt256.fromBytesBE(sig.toOpenArray(32, 63))
+        result.yParity = sig[64]
+
+      # The call reads the balance of the authority
+      proc accessList(auth: Authorization): Future[AccessListResult] {.async.} =
+        var calldata: array[32, byte]
+        calldata[12..31] = authority.data
+        await client.eth_createAccessList(TransactionArgs(
+          to: Opt.some(balanceOfAddress),
+          input: Opt.some(@calldata),
+          authorizationList: Opt.some(@[auth])), "latest")
+
+      # The nonce 5 does not match the state, but the authority is still warm
+      for auth in [
+          signAuth(env.chainId, 0), signAuth(0.u256, 0), signAuth(env.chainId, 5)]:
+        let res = await accessList(auth)
+        check:
+          res.error.isNone
+          res.accessList.len == 0
+
+      # An authorization that is not valid does not warm its authority
+      var badSignature = signAuth(env.chainId, 0)
+      badSignature.yParity = 2
+      for auth in [
+          signAuth(env.chainId + 1.u256, 0),
+          signAuth(env.chainId, high(AccountNonce)),
+          badSignature]:
+        let res = await accessList(auth)
+        check:
+          res.accessList.len == 1
+          res.accessList[0].address == authority
 
     test "blob fee without blob hashes and empty blob hashes are rejected":
       const
@@ -1068,7 +1391,7 @@ proc rpcMain*() =
       check res.isNil.not
       check res.hash == env.blockHash
       let blk = env.chain.blockByHash(env.blockHash).expect("block exists")
-      check res.size == w3Qty(uint64(rlp.encode(blk).len))
+      check res.size == w3Qty(uint64(RlpBuf.encode(blk).len))
 
       expect RpcResponseError:
         discard await client.eth_getBlockByNumber($1, true)
@@ -1093,12 +1416,47 @@ proc rpcMain*() =
       # Pending typed tx: gasPrice is the max fee, yParity is set.
       let pendingTx = env.makeBlobTx(3)
       discard env.txPool.addTx(pendingTx) # no-op when an earlier test added it
-      let pending = await client.eth_getTransactionByHash(computeTxHash(pendingTx.tx))
+      let pending = await client.eth_getTransactionByHash(tx_hash.computeTxHash(pendingTx.tx))
       check pending.isNil.not
       check pending.blockNumber.isNone
       check pending.gasPrice == (10 ^ 9).u256
       check pending.yParity == Opt.some(w3Qty(uint64(pendingTx.tx.V)))
       check pending.yParity.get.uint64 <= 1
+
+    test "legacy transactions have a chainId only with EIP-155 signatures":
+      # The fixture is a mainnet block with both kinds of legacy transactions.
+      let
+        number = getBlockHeader4514995().number
+        blk = await fixtureClient.eth_getBlockByNumber(blockId(number), true)
+      check blk.transactions.len == getBlockBody4514995().transactions.len
+
+      var eip155, unprotected = 0
+      for i, item in blk.transactions:
+        let
+          index = w3Qty(uint64(i))
+          expected =
+            if item.tx.v.uint64 in [27'u64, 28]:
+              inc unprotected
+              Opt.none(UInt256)
+            else:
+              inc eip155
+              Opt.some(1.u256)
+          byHash = await fixtureClient.eth_getTransactionByHash(item.tx.hash)
+          byBlockHash = await fixtureClient.eth_getTransactionByBlockHashAndIndex(blk.hash, index)
+          byBlockNumber = await fixtureClient.eth_getTransactionByBlockNumberAndIndex(blockId(number), index)
+        check item.tx.chainId == expected
+        check byHash.chainId == expected
+        check byBlockHash.chainId == expected
+        check byBlockNumber.chainId == expected
+      check eip155 > 0
+      check unprotected > 0
+
+      # The signature decides, also when the chainId field is set without EIP-155.
+      for tx in [
+        Transaction(txType: TxLegacy, chainId: 1.u256, V: 27),
+        Transaction(txType: TxLegacy, V: 35), # EIP-155 with chain id 0
+      ]:
+        check populateTransactionObject(tx).chainId.isNone
 
     test "eth_getTransactionByBlockHashAndIndex":
       let res = await client.eth_getTransactionByBlockHashAndIndex(env.blockHash, w3Qty(0'u64))
@@ -1140,21 +1498,163 @@ proc rpcMain*() =
       for receipt in rawReceipts:
         check seq[byte](receipt).len > 0
 
-    test "debug_getRawBlockAccessList":
+    test "debug_getRawBlock":
+      let
+        raw = await client.debug_getRawBlock(blockId(1'u64))
+        blk = rlp.decode(seq[byte](raw), EthBlock)
+      check:
+        blk.header.computeBlockHash == env.blockHash
+        blk.transactions.len == 3
+
+    template checkError(call: untyped, expected: int) =
+      try:
+        discard await call
+        check false
+      except RpcResponseError as exc:
+        check exc.code == expected
+
+    test "receipts and raw blocks that are not stored are pruned history":
+      let header = getBlockHeader4514995()
+      for id in [
+          blockId(header.number),
+          BlockTag(kind: bidHash, hash: header.computeBlockHash)]:
+        checkError prunedClient.eth_getBlockReceipts(id), 4444
+        checkError prunedClient.debug_getRawReceipts(id), 4444
+        checkError prunedClient.debug_getRawBlock(id), 4444
+
+      let txHash = tx_hash.computeTxHash(getBlockBody4514995().transactions[0])
+      checkError prunedClient.eth_getTransactionReceipt(txHash), 4444
+
+      # The body of the parent is stored, but its receipts are not
+      let parent = blockId(header.number - 1)
+      checkError fixtureClient.eth_getBlockReceipts(parent), 4444
+      checkError fixtureClient.debug_getRawReceipts(parent), 4444
+      let raw = await fixtureClient.debug_getRawBlock(parent)
+      check rlp.decode(seq[byte](raw), EthBlock).transactions.len ==
+        getBlockBody4514995().transactions.len
+
+      # Only the withdrawals of the block without transactions are missing
+      checkError fixtureClient.debug_getRawBlock(blockId(header.number - 2)), 4444
+
+    test "blocks and transactions that are not stored are pruned history":
+      let
+        header = getBlockHeader4514995()
+        number = blockId(header.number)
+        hash = header.computeBlockHash
+        txHash = tx_hash.computeTxHash(getBlockBody4514995().transactions[0])
+      checkError prunedClient.eth_getBlockByHash(hash, false), 4444
+      checkError prunedClient.eth_getBlockByNumber(number, true), 4444
+      checkError prunedClient.eth_getBlockByNumber("latest", false), 4444
+      checkError prunedClient.eth_getBlockTransactionCountByHash(hash), 4444
+      checkError prunedClient.eth_getBlockTransactionCountByNumber(number), 4444
+      checkError prunedClient.eth_getTransactionByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
+      checkError prunedClient.eth_getTransactionByBlockNumberAndIndex(number, w3Qty(0'u64)), 4444
+      checkError prunedClient.debug_getRawTransaction(txHash), 4444
+
+      let raw = await fixtureClient.debug_getRawTransaction(txHash)
+      check seq[byte](raw).len > 0
+
+    test "a block without transactions whose withdrawals are not stored":
+      # Its transactions are known to be none, but the block is not complete
+      let number = blockId(getBlockHeader4514995().number - 2)
+      checkError fixtureClient.eth_getBlockByNumber(number, false), 4444
+      check:
+        (await fixtureClient.eth_getBlockTransactionCountByNumber(number)) == w3Qty(0'u64)
+        (await fixtureClient.eth_getTransactionByBlockNumberAndIndex(number, w3Qty(0'u64))).isNil
+
+    test "unknown blocks and transactions are not pruned history":
+      # Below the base and above the head
+      for number in [1'u64, getBlockHeader4514995().number + 1]:
+        let id = blockId(number)
+        check:
+          (await prunedClient.eth_getBlockByNumber(id, false)).isNil
+          (await prunedClient.call("eth_getBlockTransactionCountByNumber",
+            %[%("0x" & number.u256.toHex)], EthJson)).string == "null"
+          (await prunedClient.eth_getTransactionByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
+
+      let unknown = env.txHash
+      check:
+        (await prunedClient.eth_getBlockByHash(unknown, false)).isNil
+        (await prunedClient.call("eth_getBlockTransactionCountByHash",
+          %[%unknown.to0xHex], EthJson)).string == "null"
+        (await prunedClient.eth_getTransactionByBlockHashAndIndex(unknown, w3Qty(0'u64))).isNil
+      checkError prunedClient.debug_getRawTransaction(unknown), -32000
+
+      # The methods by number do not take a hash, even of a pruned block
+      let byHash = BlockTag(
+        kind: bidHash, hash: getBlockHeader4514995().computeBlockHash)
+      check (await prunedClient.eth_getBlockByNumber(byHash, false)).isNil
+
+    test "blocks without transactions have no receipts to prune":
+      for (c, number) in [
+          (client, 0'u64), (prunedClient, getBlockHeader4514995().number - 2)]:
+        let receipts = await c.eth_getBlockReceipts(blockId(number))
+        check:
+          receipts.isSome
+          receipts.get(@[]).len == 0
+          (await c.debug_getRawReceipts(blockId(number))).len == 0
+
+      let genesis = await client.debug_getRawBlock(blockId(0'u64))
+      check rlp.decode(seq[byte](genesis), EthBlock).header.number == 0
+
+    test "receipts and raw blocks of unknown blocks are not pruned history":
+      # Below the base, above the head, and an unknown hash
+      for id in [
+          blockId(1'u64),
+          blockId(getBlockHeader4514995().number + 1),
+          BlockTag(kind: bidHash, hash: env.txHash)]:
+        check (await prunedClient.eth_getBlockReceipts(id)).isNone
+        checkError prunedClient.debug_getRawReceipts(id), -32602
+        checkError prunedClient.debug_getRawBlock(id), -32602
+
+      check (await prunedClient.eth_getTransactionReceipt(env.txHash)).isNil
+
+    test "eth_feeHistory rewards of a pruned block are pruned history":
+      let
+        header = getBlockHeader4514995()
+        one = w3Qty(1'u64)
+        median = Opt.some(@[50.0])
+      # The body and the receipts are not stored
+      checkError prunedClient.eth_feeHistory(one, blockId(header.number), median), 4444
+      # The body of the parent is stored, but its receipts are not
+      checkError fixtureClient.eth_feeHistory(one, blockId(header.number - 1), median), 4444
+      # One such block in the range is enough
+      checkError fixtureClient.eth_feeHistory(w3Qty(2'u64), "latest", median), 4444
+
+      let stored = await fixtureClient.eth_feeHistory(one, "latest", median)
+      check stored.reward.get(@[]).mapIt(it.len) == @[1]
+
+      # The fees and the gas used come from the header
+      let withoutRewards = await prunedClient.eth_feeHistory(
+        one, "latest", Opt.none(seq[float64]))
+      check:
+        withoutRewards.reward.isNone
+        withoutRewards.gasUsedRatio == stored.gasUsedRatio
+
+      # The genesis block has no transactions, so nothing is missing
+      let genesis = await client.eth_feeHistory(one, "earliest", median)
+      check genesis.reward.get(@[]) == @[@[0.u256]]
+
+    test "eth_feeHistory of zero blocks is empty":
+      for percentiles in [%*[], %*[50.0]]:
+        let res = await client.call("eth_feeHistory",
+          %[%"0x0", %"latest", percentiles], EthJson)
+        check parseJson(res.string) == %*{
+          "oldestBlock": "0x0",
+          "baseFeePerGas": [],
+          "baseFeePerBlobGas": [],
+          "gasUsedRatio": [],
+          "blobGasUsedRatio": []}
+
+    test "debug_getRawBlockAccessList - Block before Amsterdam":
       try:
         discard await client.call("debug_getRawBlockAccessList",
           %[%"latest"], EthJson)
         check false
       except RpcResponseError as exc:
         check:
-          exc.code == -32000
-          exc.msg == "`debug_getRawBlockAccessList` raised an exception"
-          exc.data == JsonString("\"Resource not found\"")
-
-      # Unknown block tag must raise an error.
-      expect RpcResponseError:
-        discard await client.call("debug_getRawBlockAccessList",
-          %[%"0xabcdabcd"], EthJson)
+          exc.code == -32001
+          exc.msg == "Resource not found"
 
     test "eth_getBlockAccessList - Block before Amsterdam":
       try:
@@ -1308,6 +1808,60 @@ proc rpcMain*() =
 
       check:
         len(logs) == 2
+
+    test "eth_getLogs over a missing block is pruned history":
+      # The fixture node has no blocks between genesis and the fixture block.
+      try:
+        discard await fixtureClient.eth_getLogs(FilterOptions(
+          fromBlock: Opt.some(blockId("earliest")),
+          toBlock: Opt.some(blockId("latest"))))
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == 4444
+          exc.msg == "Pruned history unavailable"
+
+    test "eth_getLogs without the receipts is pruned history":
+      let testHeader = getBlockHeader4514995()
+      for filterOptions in [
+          FilterOptions(blockHash: Opt.some(testHeader.computeBlockHash)),
+          FilterOptions(
+            fromBlock: Opt.some(blockId(testHeader.number)),
+            toBlock: Opt.some(blockId(testHeader.number)))]:
+        try:
+          discard await prunedClient.eth_getLogs(filterOptions)
+          check false
+        except RpcResponseError as exc:
+          check:
+            exc.code == 4444
+            exc.msg == "Pruned history unavailable"
+
+    test "eth_getLogs does not need the receipts of blocks without a match":
+      let testHeader = getBlockHeader4514995()
+
+      # The bloom of the pruned block rules this address out
+      let noMatch = await prunedClient.eth_getLogs(FilterOptions(
+        blockHash: Opt.some(testHeader.computeBlockHash),
+        address: AddressOrList(kind: slkSingle, single: extraAddress)))
+      check noMatch.len == 0
+
+      # The parent has receipts that are not stored, but no logs
+      let logs = await fixtureClient.eth_getLogs(FilterOptions(
+        fromBlock: Opt.some(blockId(testHeader.number - 1)),
+        toBlock: Opt.some(blockId(testHeader.number))))
+      check logs.len == 54
+
+      # Neither genesis nor block 1 has logs, and genesis has no receipts
+      let none = await client.eth_getLogs(FilterOptions(
+        fromBlock: Opt.some(blockId("earliest")),
+        toBlock: Opt.some(blockId("latest"))))
+      check none.len == 0
+
+    test "getLogsForRange stops at the head":
+      let
+        head = env.chain.latestNumber
+        logs = env.chain.getLogsForRange(head, head + 5, FilterOptions())
+      check logs == Opt.some(newSeq[FilterLog]())
 
     test "eth_getProof - Non existent account and storage slots":
       let blockData = await client.eth_getBlockByNumber("latest", true)
@@ -1529,6 +2083,8 @@ proc rpcMain*() =
     env.close()
     waitFor fixtureClient.close()
     waitFor fixtureServer.closeWait()
+    waitFor prunedClient.close()
+    waitFor prunedServer.closeWait()
 
   suite "Remote Procedure Calls - RPC gas cap":
     const gasCap = 100_000_000.GasInt
@@ -1562,6 +2118,72 @@ proc rpcMain*() =
 
     env.close()
 
+  suite "Remote Procedure Calls - blocks below the base":
+    # Every generated block adds 3 wei to the zero address, so its balance shows
+    # which state a call ran on: 3 at block 1, 6 at the base, 12 at the head.
+    var env = setupEnv(Prague, baseDistance = 0, persistBatchSize = 1)
+    let
+      client = env.client
+      chain = env.chain
+      callArgs = %*{"data": zeroBalanceCode.to0xHex}
+      accessListArgs = %*{"data": zeroBalanceSlotCode.to0xHex}
+    var hashes: seq[Hash32]
+    for _ in 1 .. 3:
+      env.generateBlock()
+      hashes.add env.blockHash
+
+    # An empty sibling of block 4, left on a fork: the balance there is 9
+    env.txPool.timestamp = chain.latestHeader.timestamp + 1
+    let forkBlock = env.txPool.assembleBlock(chain.latestHash).expect("fork block").blk
+    env.generateBlock()
+    doAssert (waitFor chain.importBlock(forkBlock)).isOk
+    let forkHash = forkBlock.header.computeBlockHash
+
+    chain.forkChoice(env.blockHash, hashes[1], hashes[1]).expect("finalize block 2")
+    waitFor chain.flushBaseLoop()
+    doAssert chain.baseNumber == 2
+
+    proc callBalance(blk: JsonNode): Future[UInt256] {.async.} =
+      let res = await client.call("eth_call", %[callArgs, blk], EthJson)
+      UInt256.fromBytesBE(hexToSeqByte(parseJson(res.string).getStr))
+
+    proc accessListBalance(blk: JsonNode): Future[UInt256] {.async.} =
+      let
+        res = await client.call("eth_createAccessList", %[accessListArgs, blk], EthJson)
+        slot = parseJson(res.string)["accessList"][0]["storageKeys"][0]
+      UInt256.fromBytesBE(hexToSeqByte(slot.getStr))
+
+    test "eth_call below the base does not run on the base state":
+      for blk in [%"0x1", %(hashes[0].to0xHex)]:
+        try:
+          check (await callBalance(blk)) == 3.u256
+        except RpcResponseError as exc:
+          check exc.msg == "Historical data not available"
+
+    test "eth_createAccessList below the base does not run on the base state":
+      for blk in [%"0x1", %(hashes[0].to0xHex)]:
+        try:
+          check (await accessListBalance(blk)) == 3.u256
+        except RpcResponseError as exc:
+          check exc.msg == "Historical data not available"
+
+    test "eth_call and eth_createAccessList from the base up":
+      for (blk, balance) in [
+          (%"0x2", 6.u256),
+          (%"finalized", 6.u256),
+          (%"safe", 6.u256),
+          (%(hashes[1].to0xHex), 6.u256),
+          (%"0x3", 9.u256),
+          (%(forkHash.to0xHex), 9.u256),
+          (%"0x4", 12.u256),
+          (%"latest", 12.u256),
+          (%"pending", 12.u256)]:
+        check:
+          (await callBalance(blk)) == balance
+          (await accessListBalance(blk)) == balance
+
+    env.close()
+
   suite "Remote Procedure Calls - Cancun":
     var env = setupEnv(Cancun)
     env.generateBlock()
@@ -1582,7 +2204,103 @@ proc rpcMain*() =
       check config.blobSchedule.target.uint64 == 0
       check config.blobSchedule.baseFeeUpdateFraction.uint64 == 0
 
+    test "eth_sendTransaction with one proof per blob":
+      let
+        txHash = await client.eth_sendTransaction(blobTxArgs(blobDataGenerator(1.BlobID, 2)))
+        item = env.txPool.getItem(txHash).expect("transaction in the pool")
+      check item.pooledTx.blobsBundle.wrapperVersion == WrapperVersionEIP4844
+
     env.close()
+
+  suite "Remote Procedure Calls - fee history after a reorg":
+    var env = setupEnv(Prague)
+    let
+      client = env.client
+      chain = env.chain
+
+    # Two blocks at number 1: an empty one and one with three transactions
+    env.txPool.timestamp = EthTime.now()
+    let
+      emptyBlock = env.txPool.assembleBlock(chain.latestHash).expect("empty block").blk
+      emptyHash = emptyBlock.header.computeBlockHash
+    env.generateBlock()
+    doAssert (waitFor chain.importBlock(emptyBlock)).isOk
+
+    proc feeHistory(): Future[FeeHistoryResult] {.async.} =
+      await client.eth_feeHistory(w3Qty(1'u64), blockId(1), Opt.some(@[50.0]))
+
+    test "eth_feeHistory follows the head":
+      let full = await feeHistory()
+      check:
+        full.gasUsedRatio[0] > 0.0
+        full.reward.get[0][0] > 0.u256
+
+      check chain.forkChoice(emptyHash, zeroHash32).isOk
+      let empty = await feeHistory()
+      check:
+        empty.gasUsedRatio == @[0.0]
+        empty.reward.get[0][0] == 0.u256
+
+      check chain.forkChoice(env.blockHash, zeroHash32).isOk
+      check (await feeHistory()) == full
+
+    env.close()
+
+  suite "Remote Procedure Calls - fee history gas":
+    # From Amsterdam on, the gas used in the header is not the sum of the gas
+    # used by the transactions.
+    var
+      pragueEnv = setupEnv(Prague)
+      amsterdamEnv = setupEnv(Amsterdam)
+    let
+      pragueBlock = pragueEnv.generateTwoTipsBlock()
+      amsterdamBlock = amsterdamEnv.generateTwoTipsBlock()
+
+      londonParams = makeConfig(
+        @["--network:tests/trace_compat/genesis.json"]).computeNetworkParams()
+      london = londonParams.config.londonBlock.expect("London block")
+      londonChain = ForkedChainRef.init(setupCom(londonParams))
+    doAssert (waitFor importRlpBlocks(
+      "tests/trace_compat/chain.rlp", londonChain, finalize = true)).isOk
+
+    proc checkRewards(env: TestEnv, blk: Block, sameGas: bool) {.async.} =
+      let
+        receipts = env.chain.receiptsByBlockHash(
+          blk.header.computeBlockHash).expect("receipts")
+        receiptGas = receipts[^1].cumulativeGasUsed
+        baseFee = blk.header.baseFeePerGas
+        low = blk.transactions[0].effectiveGasTip(baseFee)
+        high = blk.transactions[1].effectiveGasTip(baseFee)
+        fees = await env.client.eth_feeHistory(
+          w3Qty(1'u64), "latest", Opt.some(@[10.0, 75.0, 100.0]))
+      check:
+        (blk.header.gasUsed == receiptGas) == sameGas
+        # The first transaction used less than three quarters of the gas
+        receipts[0].cumulativeGasUsed * 4 < receiptGas * 3
+        fees.reward.get(@[]) == @[@[low, high, high]]
+        # The ratio is the one of the header
+        abs(fees.gasUsedRatio[0] -
+          blk.header.gasUsed.float64 / blk.header.gasLimit.float64) < 1e-9
+
+    test "eth_feeHistory reward percentiles before Amsterdam":
+      await checkRewards(pragueEnv, pragueBlock, sameGas = true)
+
+    test "eth_feeHistory reward percentiles in Amsterdam use the receipt gas":
+      await checkRewards(amsterdamEnv, amsterdamBlock, sameGas = false)
+
+    test "eth_feeHistory next base fee before London":
+      let
+        header = londonChain.headerByNumber(london).expect("London header")
+        oracle = Oracle.new(londonChain)
+      check:
+        header.baseFeePerGas == Opt.some(EIP1559_INITIAL_BASE_FEE)
+        oracle.feeHistory(1, blockId(london - 1), []).expect("fees").
+          baseFeePerGas == @[0.u256, EIP1559_INITIAL_BASE_FEE]
+        oracle.feeHistory(1, blockId(london - 2), []).expect("fees").
+          baseFeePerGas == @[0.u256, 0.u256]
+
+    pragueEnv.close()
+    amsterdamEnv.close()
 
   suite "Remote Procedure Calls - Osaka":
     var env = setupEnv(Osaka)
@@ -1624,6 +2342,94 @@ proc rpcMain*() =
         value: Opt.some(100.u256))
       check (await client.eth_estimateGas(ec)) == w3Qty(21000'u64)
 
+    test "eth_sendTransaction with cell proofs":
+      let
+        cellProofs = blobTxArgs(blobDataGenerator7594(1.BlobID, 2))
+        blobProofs = blobTxArgs(blobDataGenerator(1.BlobID, 2))
+      var missingProof = cellProofs
+      missingProof.proofs.get.setLen(2 * CELLS_PER_EXT_BLOB - 1)
+
+      for (args, msg) in [(blobProofs, $txErrorInvalidBlob),
+                          (missingProof, "Incorrect number of proofs")]:
+        try:
+          discard await client.eth_sendTransaction(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
+
+      let
+        txHash = await client.eth_sendTransaction(cellProofs)
+        item = env.txPool.getItem(txHash).expect("transaction in the pool")
+      check item.pooledTx.blobsBundle.wrapperVersion == WrapperVersionEIP7594
+
+    env.close()
+
+  suite "Remote Procedure Calls - fork choice head":
+    var env = setupEnv(Prague)
+    let
+      client = env.client
+      chain = env.chain
+    env.generateBlock()
+    let block1 = chain.headBlock.expect("block 1")
+    env.generateBlock()
+    let block2 = chain.headBlock.expect("block 2")
+
+    # A sibling of block 1 with the same transactions, imported last
+    var sibling = block1
+    sibling.header.extraData = toExtraData([1'u8])
+    doAssert (waitFor chain.importBlock(sibling)).isOk
+    doAssert chain.latestHash == sibling.header.computeBlockHash
+
+    test "transactions are looked up on the head chain":
+      for blk in [block1, block2]:
+        let
+          txHash = tx_hash.computeTxHash(blk.transactions[0])
+          blockHash = blk.header.computeBlockHash
+          receipt = await client.eth_getTransactionReceipt(txHash)
+          tx = await client.eth_getTransactionByHash(txHash)
+        check:
+          not receipt.isNil and receipt.blockHash == blockHash
+          not tx.isNil and tx.blockHash == Opt.some(blockHash)
+
+    test "block ranges reach the head":
+      let logs = await client.eth_getLogs(FilterOptions(
+        fromBlock: Opt.some(blockId(2)), toBlock: Opt.some(blockId(2))))
+      check logs.len == 0
+
+      let fees = await client.eth_feeHistory(w3Qty(1'u64), blockId(2), Opt.none(seq[float64]))
+      check fees.oldestBlock == w3Qty(2'u64)
+
+    test "an imported block is not used before the fork choice update":
+      let
+        acc = env.am[].getAccount(signer).tryGet()
+        tx = env.makeTx(acc.privateKey, Opt.some(zeroAddress), 1.u256, 30_000_000_000'u64)
+        txHash = tx_hash.computeTxHash(tx)
+      check env.txPool.addTx(tx).isOk
+      env.txPool.timestamp = block2.header.timestamp + 1
+      let
+        block3 = env.txPool.assembleBlock(block2.header.computeBlockHash).
+          expect("block 3").blk
+        blockHash = block3.header.computeBlockHash
+      check:
+        block3.transactions.len == 1
+        (await chain.importBlock(block3)).isOk
+      env.txPool.removeNewBlockTxs(block3)
+
+      check:
+        chain.latestNumber == 3
+        (await client.eth_getTransactionReceipt(txHash)).isNil
+        (await client.eth_getTransactionByHash(txHash)).isNil
+      try:
+        discard await client.eth_getLogs(
+          FilterOptions(toBlock: Opt.some(blockId(3))))
+        check false
+      except RpcResponseError as exc:
+        check exc.code == -32602
+
+      check chain.forkChoice(blockHash, zeroHash32).isOk
+      let receipt = await client.eth_getTransactionReceipt(txHash)
+      check not receipt.isNil and receipt.blockHash == blockHash
+
     env.close()
 
   suite "Remote Procedure Calls - Amsterdam":
@@ -1640,7 +2446,20 @@ proc rpcMain*() =
       check raw.len > 0
 
       let bal = ethBlockAccessList(raw)
-      check rlp.encode(bal[]) == raw
+      check RlpBuf.encode(bal[]) == raw
+
+    test "debug_getRawBlockAccessList - Unknown block":
+      for unknown in [
+          "0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+          "0xabcdabcd"]:
+        try:
+          discard await client.call("debug_getRawBlockAccessList",
+            %[%unknown], EthJson)
+          check false
+        except RpcResponseError as exc:
+          check:
+            exc.code == -32001
+            exc.msg == "Resource not found"
 
     test "eth_getBlockAccessList":
       let r = await client.call("eth_getBlockAccessList", %[%"latest"], EthJson)
@@ -1667,6 +2486,32 @@ proc rpcMain*() =
       check res.current.activationTime.uint64 == 0'u64
 
       check res.current.contractsInConfig(amsterdamSystemContracts)
+
+    # Deletes the access list of the head block, so keep this test last.
+    test "debug_getRawBlockAccessList - Missing access list":
+      env.chain.txFrame(env.blockHash).del(
+        blockHashToBlockAccessListKey(env.blockHash).toOpenArray).expect("ok")
+
+      try:
+        discard await client.call("debug_getRawBlockAccessList",
+          %[%"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == -32001
+          exc.msg == "Resource not found"
+
+      # Once the block is finalized a missing access list means it was pruned.
+      env.chain.latestFinalized.number = 1
+
+      try:
+        discard await client.call("debug_getRawBlockAccessList",
+          %[%"latest"], EthJson)
+        check false
+      except RpcResponseError as exc:
+        check:
+          exc.code == 4444
+          exc.msg == "Pruned history unavailable"
 
     env.close()
 

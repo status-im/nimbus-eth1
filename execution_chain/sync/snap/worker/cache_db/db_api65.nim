@@ -127,6 +127,15 @@ template put65*(
     data: openArray[byte];
       ): untyped =
   db.adb.rPut(col.key65(path, key), data)
+template put65*(
+    db: CacheDbRef;
+    col: MptAsmCol;
+    path: Hash32;
+    key: Hash32;
+    value: ArrayBuf;
+      ): untyped =
+  let v = value
+  db.adb.rPut(col.key65(path, key), v.data)
 
 template del65*(
     db: CacheDbRef;

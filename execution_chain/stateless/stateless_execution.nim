@@ -327,7 +327,7 @@ proc executeNewPayload(input: StatelessInput): Result[void, string] =
     )
 
   # https://github.com/ethereum/execution-specs/blob/3ebcb5d02126918eb2aad599b3cf286200d4f458/src/ethereum/forks/amsterdam/execution_engine/new_payload.py#L27
-  if blk.header.computeRlpHash !=
+  if blk.header.computeBlockHash() !=
       Hash32(input.new_payload_request.executionPayload.block_hash.data):
     return err("Invalid block hash")
 

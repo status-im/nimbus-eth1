@@ -79,7 +79,7 @@ proc initEnv(): PrefetchEnv =
     header = Header(
       number: 1'u64,
       stateRoot: EMPTY_ROOT_HASH,
-      parentHash: computeRlpHash(parent),
+      parentHash: parent.computeBlockHash(),
       timestamp: EthTime(0x1234),
       gasLimit: 30_000_000,
       baseFeePerGas: Opt.some(1.u256),

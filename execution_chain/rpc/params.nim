@@ -14,31 +14,18 @@ import
   chronicles,
   eth/common/[addresses, headers],
   web3/eth_api_types,
+  web3/transactions_conv,
   ../transaction,
   ../transaction/call_common,
   ../common/evmforks,
   ../evm/types,
-  ../constants,
-  ../beacon/web3_eth_conv
+  ../constants
 
 const
   ZeroAddr = ZERO_ADDRESS
 
 func sender*(args: TransactionArgs): Address =
   args.source.get(ZeroAddr)
-
-func txType(n: TransactionArgs): TxType =
-  if n.frames.isSome:
-    return TxEip8141
-  if n.authorizationList.isSome:
-    return TxEip7702
-  if n.blobVersionedHashes.isSome:
-    return TxEip4844
-  if n.maxFeePerGas.isSome or n.maxPriorityFeePerGas.isSome:
-    return TxEip1559
-  if n.accessList.isSome:
-    return TxEip2930
-  TxLegacy
 
 proc toTransaction*(vmState: BaseVMState,
                     args: TransactionArgs,
@@ -104,39 +91,14 @@ proc toTransaction*(vmState: BaseVMState,
   if not feeCap.isZero and gasLimit.u256 > high(UInt256) div feeCap:
     return err("insufficient funds for gas * price: required balance exceeds 256 bits")
 
-  var frames: seq[TransactionFrame]
   for frame in args.frames.get(@[]):
     # TODO: drop this check once nim-web3 decodes mode and flags as uint8.
     if frame.mode.uint64 > high(uint8) or frame.flags.uint64 > high(uint8):
       return err("frame mode or flags out of range")
-    frames.add frame.ethFrame
 
-  template versionedHashes(args: TransactionArgs): seq[VersionedHash] =
-    if args.blobVersionedHashes.isSome:
-      args.blobVersionedHashes.get
-    else:
-      @[]
+  var tx = to(args, Transaction)
+  tx.gasLimit = gasLimit
 
-  ok(Transaction(
-    txType:               txType(args),
-    chainId:              args.chainId.get(0.u256),
-    nonce:                args.nonce.get(0.Quantity).AccountNonce,
-    gasPrice:             args.gasPrice.get(0.u256),
-    maxPriorityFeePerGas: args.maxPriorityFeePerGas.get(0.u256),
-    maxFeePerGas:
-      if isFrameTx: args.maxFee.get(0.u256)
-      else: args.maxFeePerGas.get(0.u256),
-    gasLimit:             gasLimit,
-    to:                   args.to,
-    value:                args.value.get(0.u256),
-    payload:              args.payload(),
-    accessList:           args.accessList.get(@[]),
-    maxFeePerBlobGas:     args.maxFeePerBlobGas.get(0.u256),
-    versionedHashes:      args.versionedHashes,
-    authorizationList:    args.authorizationList.get(@[]),
-    sender:               args.sender,
-    frames:               frames,
-    nonceKeys:            args.nonceKeys.get(@[]),
-  ))
+  ok(tx)
 
 {.pop.}

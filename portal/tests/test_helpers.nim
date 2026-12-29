@@ -32,7 +32,9 @@ proc initDiscoveryNode*(
   enrFields.add(localEnrFields)
   # Always inject the portal wire version field into the ENR
   # When no field, it would mean v0 only support
-  enrFields.add((portalEnrKey, rlp.encode(getPortalEnrField(PortalNetwork.mainnet))))
+  enrFields.add(
+    (portalEnrKey, RlpBuf.encode(getPortalEnrField(PortalNetwork.mainnet), seq[byte]))
+  )
 
   result = newProtocol(
     privKey,

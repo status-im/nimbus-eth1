@@ -130,7 +130,7 @@ proc runTest(
       return err("Expect forkchoiceUpdated status VALID, but got " & $y.payloadStatus.status)
 
   let header = env.chain.latestHeader()
-  if unit.lastblockhash != header.computeRlpHash:
+  if unit.lastblockhash != header.computeBlockHash():
     return err("last block hash mismatch")
 
   if unit.postStateHash.isSome:
@@ -163,7 +163,7 @@ proc processFile*(
         skip()
       else:
         let header = testUnit.genesisBlockHeader.to(Header)
-        check testUnit.genesisBlockHeader.hash == header.computeRlpHash
+        check testUnit.genesisBlockHeader.hash == header.computeBlockHash()
         let env = prepareRpcEnv(testUnit, header, statelessEnabled, parallelEnabled)
 
         let testResult = env.runTest(testUnit, timings)

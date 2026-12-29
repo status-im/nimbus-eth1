@@ -1,14 +1,13 @@
 # Nimbus
 # Copyright (c) 2018-2026 Status Research & Development GmbH
-# Licensed under either of
-#  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
-#    http://www.apache.org/licenses/LICENSE-2.0)
-#  * MIT license ([LICENSE-MIT](LICENSE-MIT) or
-#    http://opensource.org/licenses/MIT)
-# at your option. This file may not be copied, modified, or distributed except
-# according to those terms.
+# Licensed and distributed under either of
+#   * MIT license (license terms in the root directory or at https://opensource.org/licenses/MIT).
+#   * Apache v2 license (license terms in the root directory or at https://www.apache.org/licenses/LICENSE-2.0).
+# at your option. This file may not be copied, modified, or distributed except according to those terms.
 
-import strutils
+import std/strutils
+
+switch("noNimblePath")
 
 const currentDir = currentSourcePath()[0 .. ^(len("config.nims") + 1)]
 
@@ -62,6 +61,35 @@ if defined(release) and not defined(disableLTO) and not defined(windows):
 # solves this via a linker script which is messy
 switch("passC", "-fvisibility=hidden")
 
+# show C compiler warnings
+if defined(cwarnings):
+  let common_gcc_options = "-Wno-discarded-qualifiers -Wno-incompatible-pointer-types"
+  if defined(windows):
+    put("gcc.options.always", "-mno-ms-bitfields " & common_gcc_options)
+    put("clang.options.always", "-mno-ms-bitfields " & common_gcc_options)
+  else:
+    put("gcc.options.always", common_gcc_options)
+    put("clang.options.always", common_gcc_options)
+
+if defined(limitStackUsage):
+  # This limits stack usage of each individual function to 1MB - the option is
+  # available on some GCC versions but not all - run with `-d:limitStackUsage`
+  # and look for .su files in "./build/", "./nimcache/" or $TMPDIR that list the
+  # stack size of each function.
+  switch("passC", "-fstack-usage -Werror=stack-usage=720896")
+  switch("passL", "-fstack-usage -Werror=stack-usage=720896")
+
+  # QUIC does variable stack allocations
+  put("lsquic_enc_sess_ietf.always", "-fno-lto -Wno-stack-usage")
+  put("lsquic_handshake.always", "-fno-lto -Wno-stack-usage")
+  put("lsquic_hkdf.always", "-fno-lto -Wno-stack-usage")
+
+block:
+  const e = (2, 4, 4)
+  doAssert (NimMajor, NimMinor, NimPatch) >= e, "requires Nim " & $e
+
+switch("reportLargeStackObjects", "720896")
+
 if defined(windows):
   # disable timestamps in Windows PE headers - https://wiki.debian.org/ReproducibleBuilds/TimestampsInPEBinaries
   switch("passL", "-Wl,--no-insert-timestamp")
@@ -69,11 +97,7 @@ if defined(windows):
   if not defined(windowsNoSetStack):
     switch("passL", "-Wl,--stack,8388608")
   # https://github.com/nim-lang/Nim/issues/4057
-  --tlsEmulation:off
-
-  # Colors are disabled for Windows, see issue:
-  # https://github.com/status-im/nim-chronicles/issues/130
-  switch("define", "chronicles_colors=off")
+  switch("tlsEmulation", "off")
 
   # Avoid some rare stack corruption while using exceptions with a SEH-enabled
   # toolchain: https://github.com/status-im/nimbus-eth2/issues/3121
@@ -125,16 +149,29 @@ if not defined(emscripten):
 switch("passC", "-fno-omit-frame-pointer")
 switch("passL", "-fno-omit-frame-pointer")
 
---threads:on
---opt:speed
---mm:refc
---excessiveStackTrace:on
+switch("threads", "on")
+switch("opt", "speed")
+# Use refc unless the command line selects a memory manager
+var useRefc = true
+for i in 1 .. system.paramCount():
+  let param = system.paramStr(i)
+  if param.startsWith("--mm:") or param.startsWith("--mm="):
+    useRefc = false
+if useRefc:
+  switch("mm", "refc")
+
+switch("excessiveStackTrace", "on")
 # enable metric collection
---define:metrics
+switch("define", "metrics")
 # for heap-usage-by-instance-type metrics and object base-type strings
---define:nimTypeNames
---styleCheck:usages
---styleCheck:error
+switch("define", "nimTypeNames")
+
+# https://github.com/status-im/nim-libp2p#use-identify-metrics
+switch("define", "libp2p_agents_metrics")
+switch("define", "KnownLibP2PAgents=nimbus,lighthouse,lodestar,prysm,teku,grandine")
+
+switch("styleCheck", "usages")
+switch("styleCheck", "error")
 
 # Disable ABI warning:
 # 'the ABI for passing parameters with 64-byte alignment has changed in GCC 4.6'
@@ -144,10 +181,9 @@ switch("passC", "-Wno-psabi")
 switch("passL", "-Wno-psabi")
 
 switch("define", "nim_compiler_path=" & currentDir & "env.sh nim")
-switch("define", "withoutPCRE")
 
 when not defined(disable_libbacktrace):
-  --define:nimStackTraceOverride
+  switch("define", "nimStackTraceOverride")
   switch("stacktrace", "off")
   switch("import", "libbacktrace")
 else:
@@ -174,11 +210,7 @@ if defined(macosx):
 
 if canEnableDebuggingSymbols:
   # add debugging symbols and original files and line numbers
-  --debugger:native
-
-block:
-  const e = (2, 4, 4)
-  doAssert (NimMajor, NimMinor, NimPatch) >= e, "requires Nim " & $e
+  switch("debugger", "native")
 
 switch("warningAsError", "BareExcept:on")
 switch("warningAsError", "CaseTransition:on")
@@ -245,6 +277,7 @@ put("sysrng.always", "-fno-lto")
 # sqlite3.c: In function ‘sqlite3SelectNew’:
 # vendor/nim-sqlite3-abi/sqlite3.c:124500: warning: function may return address of local variable [-Wreturn-local-addr]
 put("sqlite3.always", "-fno-lto") # -Wno-return-local-addr
+
 # ############################################################
 #
 #                QUIC does variable stack allocations

@@ -691,6 +691,49 @@ proc olderMethodsRejectLaterForkTest(env: TestEnv): Result[void, string] =
 
   ok()
 
+template failsWithInvalidParams(call: untyped): bool =
+  try:
+    discard waitFor call
+    false
+  except RpcResponseError as exc:
+    exc.code == engineApiInvalidParams
+  except CatchableError:
+    false
+
+proc newPayloadV2WithdrawalsTest(env: TestEnv): Result[void, string] =
+  # newPayloadV2 takes an ExecutionPayloadV1 before Shanghai, and an
+  # ExecutionPayloadV2 from Shanghai on.
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    timestamp = getTime().toUnix + 1
+    isShanghai = env.com.isShanghaiOrLater(EthTime(timestamp))
+    noWithdrawals = Opt.some(newSeq[WithdrawalV1]())
+    attr = PayloadAttributes(
+      timestamp:   w3Qty(timestamp),
+      withdrawals: if isShanghai: noWithdrawals
+                   else: Opt.none(seq[WithdrawalV1]),
+    )
+    fcuRes = ? client.forkchoiceUpdated(Version.V2,
+      ForkchoiceState(headBlockHash: header.computeBlockHash), Opt.some(attr))
+    payload = (? client.getPayload(
+      Version.V2, fcuRes.payloadId.get)).executionPayload
+
+  if payload.withdrawals.isSome != isShanghai:
+    return err("Only a Shanghai payload should have withdrawals")
+
+  var wrongVersion = payload
+  wrongVersion.withdrawals =
+    if isShanghai: Opt.none(seq[WithdrawalV1]) else: noWithdrawals
+  if not failsWithInvalidParams(client.engine_newPayloadV2(wrongVersion)):
+    return err("The wrong payload version should fail with invalid params")
+
+  let res = ? client.newPayloadV2(payload)
+  if res.status != PayloadExecutionStatus.valid:
+    return err("newPayloadV2 should return valid, got: " & $res.status)
+
+  ok()
+
 proc genesisShouldCanonicalTest(env: TestEnv): Result[void, string] =
   const
     paramsFile = "tests/engine_api/genesis_base_canonical.json"
@@ -1019,7 +1062,7 @@ proc getPayloadBodiesByRangeV1ServesFromFcuHead(env: TestEnv): Result[void, stri
 
   update.headBlockHash = branch
   attr.withdrawals = Opt.some(newSeq[WithdrawalV1]())
-  for i in 6..8:
+  for i in 6..10:
     let
       fcuRes = ? client.forkchoiceUpdated(Version.V3, update, Opt.some(attr))
       bundle = ? client.getPayload(Version.V5, fcuRes.payloadId.get)
@@ -1042,10 +1085,11 @@ proc getPayloadBodiesByRangeV1ServesFromFcuHead(env: TestEnv): Result[void, stri
     return err("unexpected base number")
 
   try:
-    # start from 4, count 5 blocks
-    let res = waitFor client.engine_getPayloadBodiesByRangeV1(4.Quantity, 5.Quantity)
-    if res.len != 5:
-      return err("unexpected result length")
+    # start from 4, count 7 blocks
+    let res = waitFor client.engine_getPayloadBodiesByRangeV1(4.Quantity, 7.Quantity)
+    if res.len != 6:
+      # should clamp to headNumber rather than latestNumber
+      return err("unexpected result length " & $res.len)
     for i, x in res:
       if x.isNone:
         return err("all blocks must exists")
@@ -1114,7 +1158,7 @@ proc getPayloadBodiesByRangeV2ServesFromFcuHead(env: TestEnv): Result[void, stri
 
   update.headBlockHash = branch
   attr.withdrawals = Opt.some(newSeq[WithdrawalV1]())
-  for i in 6..8:
+  for i in 6..10:
     let
       fcuRes = ? client.forkchoiceUpdated(Version.V4, update, Opt.some(attr))
       bundle = ? client.getPayload(Version.V6, fcuRes.payloadId.get)
@@ -1137,10 +1181,11 @@ proc getPayloadBodiesByRangeV2ServesFromFcuHead(env: TestEnv): Result[void, stri
     return err("unexpected base number")
 
   try:
-    # start from 4, count 5 blocks
-    let res = waitFor client.engine_getPayloadBodiesByRangeV2(4.Quantity, 5.Quantity)
-    if res.len != 5:
-      return err("unexpected result length")
+    # start from 4, count 7 blocks
+    let res = waitFor client.engine_getPayloadBodiesByRangeV2(4.Quantity, 7.Quantity)
+    if res.len != 6:
+      # should clamp to headNumber rather than latestNumber
+      return err("unexpected result length " & $res.len)
     for i, x in res:
       if x.isNone:
         return err("all blocks must exists")
@@ -1218,6 +1263,16 @@ const testList = [
     name: "Older methods reject payloads of a later fork",
     fork: Prague,
     testProc: olderMethodsRejectLaterForkTest
+  ),
+  TestSpec(
+    name: "newPayloadV2 before Shanghai",
+    fork: MergeFork,
+    testProc: newPayloadV2WithdrawalsTest
+  ),
+  TestSpec(
+    name: "newPayloadV2 in Shanghai",
+    fork: Shanghai,
+    testProc: newPayloadV2WithdrawalsTest
   ),
   TestSpec(
     name: "Genesis block hash should canonical",

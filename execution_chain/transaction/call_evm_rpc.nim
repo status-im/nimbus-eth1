@@ -24,17 +24,19 @@ import
 
 export call_common
 
-proc callVMState(
+proc callVMState*(
     args: TransactionArgs,
     header: Header,
     com: CommonRef,
     txFrame: CoreDbTxRef,
+    tracer: TracerRef = nil,
 ): BaseVMState =
   ## State after `header` with the block environment of `header`. Only the
   ## parent block number is consumed, so no parent header lookup is needed.
   # At genesis the parent number wraps to high(BlockNumber), so the block
   # number (parent number + 1) is 0, as for any other block.
-  let vmState = BaseVMState.new(Header(number: header.number - 1), header, com, txFrame)
+  let vmState = BaseVMState.new(
+    Header(number: header.number - 1), header, com, txFrame, tracer)
 
   # A call without fees runs with a zero base fee, like geth with NoBaseFee.
   if args.gasPrice.get(0.u256).isZero and
@@ -171,7 +173,7 @@ proc rpcEstimateGas*(
     let res = runComputation(params, CallResult)
     vmState.ledger.rollback(savePoint)
     if res.error.len > 0:
-      err(OutputResult(error: res.error, output: res.output))
+      err(OutputResult(error: res.error, status: res.status, output: res.output))
     else:
       ok(res)
 

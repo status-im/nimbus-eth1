@@ -29,6 +29,7 @@ export
   CoreDbErrorCode,
   CoreDbError,
   CoreDbPersistentTypes,
+  CoreDbRc,
   CoreDbRef,
   CoreDbTxRef,
   CoreDbType,

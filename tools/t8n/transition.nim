@@ -120,7 +120,7 @@ proc toTxReceipt(receipt: StoredReceipt,
     cumulativeGasUsed: rec.cumulativeGasUsed,
     logsBloom: rec.logsBloom,
     logs: rec.logs,
-    transactionHash: computeTxHash(tx),
+    transactionHash: tx_hash.computeTxHash(tx),
     contractAddress: contractAddress,
     gasUsed: gasUsed,
     blockHash: default(Hash32),
@@ -133,7 +133,7 @@ proc calcLogsHash(receipts: openArray[StoredReceipt]): Hash32 =
   var logs: seq[Log]
   for rec in receipts:
     logs.add rec.logs
-  computeRlpHash(logs)
+  RlpBuf.computeHash(logs)
 
 proc defaultTraceStreamFilename(conf: T8NConf,
                                 txIndex: int,
@@ -288,7 +288,7 @@ proc exec(ctx: TransContext,
 
     var closeStream = true
     if conf.traceEnabled.isSome:
-      closeStream = ? setupTrace(conf, txIndex, computeTxHash(tx), vmState)
+      closeStream = ? setupTrace(conf, txIndex, tx_hash.computeTxHash(tx), vmState)
 
     if vmState.balTrackerEnabled:
       vmState.balTracker.setBlockAccessIndex(includedTx.len + 1)
@@ -503,7 +503,7 @@ proc dispatchOutput*(ctx: TransContext, conf: T8NConf, res: ExecOutput): Result[
     ? dis.dispatch(conf.outputBaseDir, conf.outputResult, "result", @@(res.result))
 
     let txList = ctx.filterGoodTransactions()
-    let body = @@(rlp.encode(txList))
+    let body = @@(RlpBuf.encode(txList))
     ? dis.dispatch(conf.outputBaseDir, conf.outputBody, "body", body)
 
     if dis.stdout.len > 0:

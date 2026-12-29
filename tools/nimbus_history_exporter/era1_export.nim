@@ -22,8 +22,6 @@ import
   ../../execution_chain/db/opts,
   ./nimbus_history_exporter_conf
 
-from eth/common/eth_types_rlp import computeRlpHash
-
 proc exportEra1File(
     era: Era1,
     db: CoreDbTxRef,
@@ -58,7 +56,7 @@ proc exportEra1File(
         body = ?db.getBlockBody(header)
         storedReceipts = ?db.getReceipts(header.receiptsRoot)
         receipts = storedReceipts.to(seq[Receipt])
-        blockHash = header.computeRlpHash()
+        blockHash = header.computeBlockHash()
         td = db.getScore(blockHash).valueOr:
           return err("No total difficulty for block " & $blockNumber)
 

@@ -39,20 +39,17 @@ func hexPrefix(nibbles: openArray[int], isLeaf: bool): seq[byte] =
   res
 
 func shortNode(nibbles: openArray[int], isLeaf: bool, payload: seq[byte]): seq[byte] =
-  var w = initRlpList(2)
-  w.append(hexPrefix(nibbles, isLeaf))
-  w.append(payload)
-  w.finish()
+  RlpBuf.encode((hexPrefix(nibbles, isLeaf), payload))
 
 func branchNode(children: openArray[(int, Hash32)]): seq[byte] =
   var slots: array[16, seq[byte]]
   for (i, h) in children:
     slots[i] = @(h.data)
-  var w = initRlpList(17)
+  var items: seq[seq[byte]] = @[]
   for s in slots:
-    w.append(s)
-  w.append(newSeq[byte]())
-  w.finish()
+    items.add(s)
+  items.add(newSeq[byte]())
+  RlpBuf.encode(items)
 
 func pathOf(nibbles: openArray[int]): Hash32 =
   ## Pads `nibbles` with zeros to a 64-nibble path.
@@ -395,8 +392,8 @@ suite "Aristo subtries json tests":
 
   test "Branch shared by a branch parent and an extension parent":
     let
-      one = rlp.encode(1.u256)
-      two = rlp.encode(2.u256)
+      one = RlpBuf.encode(1.u256, seq[byte])
+      two = RlpBuf.encode(2.u256, seq[byte])
       leaf0 = shortNode(zeros(58), true, one)
       leaf1 = shortNode(zeros(58), true, two)
       shared = branchNode([(0, keccak256(leaf0)), (1, keccak256(leaf1))])
@@ -412,10 +409,10 @@ suite "Aristo subtries json tests":
       root2 = branchNode([(0, keccak256(ext2)), (1, keccak256(leaf2))])
 
       # Account 1 sorts first, so its storage trie is converted first.
-      acc1 = shortNode(zeros(63), true, rlp.encode(Account(
-        balance: 1.u256, storageRoot: keccak256(root1), codeHash: EMPTY_CODE_HASH)))
-      acc2 = shortNode(zeros(63), true, rlp.encode(Account(
-        balance: 2.u256, storageRoot: keccak256(root2), codeHash: EMPTY_CODE_HASH)))
+      acc1 = shortNode(zeros(63), true, RlpBuf.encode(Account(
+        balance: 1.u256, storageRoot: keccak256(root1), codeHash: EMPTY_CODE_HASH), seq[byte]))
+      acc2 = shortNode(zeros(63), true, RlpBuf.encode(Account(
+        balance: 2.u256, storageRoot: keccak256(root2), codeHash: EMPTY_CODE_HASH), seq[byte]))
       stateRoot = branchNode([(1, keccak256(acc1)), (2, keccak256(acc2))])
 
       nodes = toNodesTable([

@@ -40,13 +40,13 @@ suite "Stateless: Witness Verification":
     let
       stateRoot = ledger.getStateRoot()
       header1 = Header(number: 1)
-      header2 = Header(number: 2, parentHash: header1.computeRlpHash())
-      header3 = Header(number: 3, parentHash: header2.computeRlpHash(), stateRoot: stateRoot)
-      header4 = Header(number: 4, parentHash: header3.computeRlpHash())
+      header2 = Header(number: 2, parentHash: header1.computeBlockHash())
+      header3 = Header(number: 3, parentHash: header2.computeBlockHash(), stateRoot: stateRoot)
+      header4 = Header(number: 4, parentHash: header3.computeBlockHash())
 
-    ledger.txFrame.persistHeader(header1.computeRlpHash(), header1).expect("success")
-    ledger.txFrame.persistHeader(header2.computeRlpHash(), header2).expect("success")
-    ledger.txFrame.persistHeader(header3.computeRlpHash(), header3).expect("success")
+    ledger.txFrame.persistHeader(header1.computeBlockHash(), header1).expect("success")
+    ledger.txFrame.persistHeader(header2.computeBlockHash(), header2).expect("success")
+    ledger.txFrame.persistHeader(header3.computeBlockHash(), header3).expect("success")
 
 
   test "Build and verify execution witness":
@@ -64,9 +64,9 @@ suite "Stateless: Witness Verification":
     check witnessKeys.len() == 8
 
     var witness = Witness.build(witnessKeys, @[], ledger)
-    witness.addHeaderHash(header1.computeRlpHash())
-    witness.addHeaderHash(header2.computeRlpHash())
-    witness.addHeaderHash(header3.computeRlpHash())
+    witness.addHeaderHash(header1.computeBlockHash())
+    witness.addHeaderHash(header2.computeBlockHash())
+    witness.addHeaderHash(header3.computeBlockHash())
     check witness.validateKeys(witnessKeys).isOk()
 
     let
@@ -80,6 +80,6 @@ suite "Stateless: Witness Verification":
       headersRes[].headers[1] == header2
       headersRes[].headers[2] == header3
       headersRes[].hashes == @[
-        header1.computeRlpHash(), header2.computeRlpHash(), header3.computeRlpHash()
+        header1.computeBlockHash(), header2.computeBlockHash(), header3.computeBlockHash()
       ]
     check executionWitness.verifyState(stateRoot).isOk()
