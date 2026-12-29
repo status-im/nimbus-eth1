@@ -54,7 +54,7 @@ docker build --tag nimbus-portal-dev --file ./portal/docker/Dockerfile.debug .
 3) Modify the `FROM` tag in the portal-hive `Dockerfile` of Nimbus Portal client at
 `./hive/clients/nimbus-portal/Dockerfile` to use the image that was build in step 2.
 
-4) Run the tests as [usual](nimbus-portal-with-portal-hive.md/#run-the-hive-tests-locally).
+4) Run the tests as [usual](#run-the-hive-tests-locally).
 
 !!! warning
     The `./vendors` dir is dockerignored and cached. If you have to make local

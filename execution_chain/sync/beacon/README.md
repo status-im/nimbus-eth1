@@ -287,7 +287,7 @@ be available if *nimbus* is compiled with the additional make flags
 
 ### Graphana example
 
-There is an [example configuration](#Grafana-example.json) for the syncer on
+There is an [example configuration](Grafana-example.json) for the syncer on
 **mainnet** for the Grafana metrics display server. For this example, Grafana
 is configured on top of prometheus which in turn is configured roughly as
 

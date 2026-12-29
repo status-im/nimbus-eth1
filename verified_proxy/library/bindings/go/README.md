@@ -1,6 +1,6 @@
 # nimbus-verified-proxy Go bindings
 
-Go bindings for [Nimbus Verified Proxy](https://nimbus.guide/verified-proxy.html) — a light-client-backed Ethereum JSON-RPC proxy that cryptographically verifies responses before returning them.
+Go bindings for [Nimbus Verified Proxy](../../../README.md) — a light-client-backed Ethereum JSON-RPC proxy that cryptographically verifies responses before returning them.
 
 ## Requirements
 

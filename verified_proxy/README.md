@@ -16,7 +16,7 @@ and proxies the API calls to a configured, untrusted, web3 data provider.
 Responses from the web3 data provider are verified by requesting Merkle proofs
 and checking them against the state hash.
 
-The [consensus p2p light client](https://github.com/ethereum/consensus-specs/tree/dev/specs/altair/light-client)
+The [consensus p2p light client](https://github.com/ethereum/consensus-specs/tree/master/specs/altair/light-client)
 is used to efficiently follow the tip of the consensus chain and
 have access to the latest state hash.
 
@@ -64,7 +64,7 @@ make nimbus_verified_proxy
 
 Three options need to be explicitly configured by the user:
 
-* `--trusted-block-root`: The consensus light client starts syncing from a trusted block. This trusted block should be somewhat recent ([~1-2 weeks](https://github.com/ethereum/consensus-specs/blob/dev/specs/phase0/weak-subjectivity.md)) and needs to be configured each time when starting the Nimbus Verified Proxy, unless `--data-dir` is set.
+* `--trusted-block-root`: The consensus light client starts syncing from a trusted block. This trusted block should be somewhat recent ([~1-2 weeks](https://github.com/ethereum/consensus-specs/blob/master/specs/phase0/weak-subjectivity.md)) and needs to be configured each time when starting the Nimbus Verified Proxy, unless `--data-dir` is set.
 * `--data-dir`: Persists the latest finalized light client checkpoint in a SQLite database in this directory. On restart the proxy resumes from it and `--trusted-block-root` can be omitted, as long as the checkpoint is not older than the weak subjectivity period (~5 months on mainnet). A configured `--trusted-block-root` is only used when no usable checkpoint is stored.
 
 * `--execution-api-url` - As the proxy only stores light client checkpoints and no chain state, it needs access to an Ethereum JSON RPC endpoint to provide the requested data. This can be a regular full node, or an external web3 data provider like
