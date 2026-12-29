@@ -46,7 +46,7 @@ proc getEncodedLengthAndTxHashes*(tx: Transaction): (int, TxHashes) =
   ## The encoded length of `tx`, its transaction hash and its wire hash.
   (RlpBuf.len(tx),
     TxHashes(txHash: computeTxHash(tx), wireHash: computeWireHash(tx)))
-  
+
 proc computeTxHash*(encodedTx: openArray[byte]): Result[Hash32, string] =
   ## The transaction hash of an EIP-2718 encoded transaction.
   if encodedTx.len > 0 and encodedTx[0] == byte(TxEip8141):
