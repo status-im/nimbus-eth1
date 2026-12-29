@@ -120,7 +120,7 @@ proc toTxReceipt(receipt: StoredReceipt,
     cumulativeGasUsed: rec.cumulativeGasUsed,
     logsBloom: rec.logsBloom,
     logs: rec.logs,
-    transactionHash: tx_hash.computeTxHash(tx),
+    transactionHash: computeTxHash(tx),
     contractAddress: contractAddress,
     gasUsed: gasUsed,
     blockHash: default(Hash32),
@@ -288,7 +288,7 @@ proc exec(ctx: TransContext,
 
     var closeStream = true
     if conf.traceEnabled.isSome:
-      closeStream = ? setupTrace(conf, txIndex, tx_hash.computeTxHash(tx), vmState)
+      closeStream = ? setupTrace(conf, txIndex, computeTxHash(tx), vmState)
 
     if vmState.balTrackerEnabled:
       vmState.balTracker.setBlockAccessIndex(includedTx.len + 1)

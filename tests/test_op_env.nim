@@ -551,7 +551,7 @@ proc opEnvMain*() =
       defer: vmState.dispose()
       vmState.txCtx.tx = tx.addr
       vmState.enableFrame()
-      vmState.frameCtx.signatureHash = sigHash
+      vmState.frameCtx.signatureHash = SignatureHash40(sigHash)
       vmState.frameCtx.snapshot.currentFrameIndex = 2
 
       proc hasClaim(verifier: Address, slice: seq[byte],

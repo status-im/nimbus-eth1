@@ -136,13 +136,13 @@ suite "EIP-8141 protocol verifiers":
     var tx = mixedTx
     vmState.txCtx.tx = addr tx
     vmState.enableFrame()
-    vmState.frameCtx.signatureHash = mixedSigHash
+    vmState.frameCtx.signatureHash = SignatureHash40(mixedSigHash)
 
     for i, gas in [3_100.GasInt, 23_600.GasInt]:
       checkpoint "frame " & $i
       var frame = tx.frames[i]
       check:
-        resolveClaim(frame.data, mixedSigHash) ==
+        resolveClaim(frame.data, SignatureHash40(mixedSigHash)) ==
           hexToSeqByte(mixed["resolvedClaims"][i].getStr)
         frame.gasLimit == gas
         vmState.verifyClaim(frame)

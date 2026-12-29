@@ -153,7 +153,7 @@ proc populateTransactionObject*(tx: Transaction,
       tx.maxFeePerGas
     else:
       tx.effectiveGasPrice(baseFee.truncate(GasInt))
-  result.hash = tx_hash.computeTxHash(tx)
+  result.hash = computeTxHash(tx)
   result.input = tx.payload
   result.nonce = Quantity(tx.nonce)
   result.to = tx.to
@@ -234,7 +234,7 @@ proc populateBlockObject*(blockHash: Hash32,
       result.transactions.add txOrHash(txObj)
   else:
     for i, tx in blk.transactions:
-      let txHash = tx_hash.computeTxHash(tx)
+      let txHash = computeTxHash(tx)
       result.transactions.add txOrHash(txHash)
 
   result.withdrawalsRoot = header.withdrawalsRoot
@@ -309,7 +309,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
   ## `firstLogIndex` is the number of logs in the receipts before `rec`
   let sender = tx.recoverSenderCached()
   var res = ReceiptObject()
-  res.transactionHash = tx_hash.computeTxHash(tx)
+  res.transactionHash = computeTxHash(tx)
   res.transactionIndex = Quantity(txIndex)
   res.blockHash = header.computeBlockHash
   res.blockNumber = Quantity(header.number)

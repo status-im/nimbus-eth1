@@ -51,10 +51,6 @@ func setWithdrawals(xp: TxPoolRef, wds: Opt[seq[Withdrawal]]) =
   else:
     xp.withdrawals = @[]
 
-func toString(x: openArray[byte]): string =
-  for c in x:
-    result.add char(c)
-
 proc toTxItems(list: openArray[Transaction]): Result[seq[TxItemRef], string] =
   var res: seq[TxItemRef]
   for tx in list:
