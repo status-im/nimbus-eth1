@@ -1427,6 +1427,16 @@ proc rpcMain*() =
       expect RpcResponseError:
         discard await client.eth_getBlockByNumber($1, true)
 
+    test "eth_getHeaderByNumber":
+      for tag in ["latest", "0x1"]:
+        let res = await client.call("eth_getHeaderByNumber", %[%tag], EthJson)
+        check parseJson(res.string){"hash"}.getStr == env.blockHash.to0xHex
+
+      # No pending block, and the case of the tag does not matter
+      for tag in ["pending", "Pending"]:
+        let res = await client.call("eth_getHeaderByNumber", %[%tag], EthJson)
+        check res.string == "null"
+
     test "eth_getTransactionByHash":
       let res = await client.eth_getTransactionByHash(env.txHash)
       check res.isNil.not
