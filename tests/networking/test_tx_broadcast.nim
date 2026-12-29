@@ -704,7 +704,7 @@ suite "Tx propagation":
         await env1.wire.handleTxHashesBroadcast(
           NewPooledTransactionHashesPacket(
             txTypes: @[tx.txType.byte],
-            txSizes: @[uint64(getEncodedLength(tx))],
+            txSizes: @[uint64(RlpBuf.len(tx))],
             txHashes: @[hash]), peer)
         check await env1.wire.fetchDone(peer.id)
 
@@ -768,7 +768,7 @@ suite "Tx propagation":
       env1.wire.seenTransactions.del(variantHash)
       await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
         txTypes: @[variant.txType.byte],
-        txSizes: @[uint64(getEncodedLength(variant))],
+        txSizes: @[uint64(RlpBuf.len(variant))],
         txHashes: @[variantHash]), peer)
       check peer.id notin env1.wire.peerFetches
 
