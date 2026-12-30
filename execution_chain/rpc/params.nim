@@ -36,6 +36,18 @@ func checkChainId*(args: TransactionArgs, chainId: ChainId): Result[void, string
       ", want=" & $chainId & ")")
   ok()
 
+func checkRecipient*(args: TransactionArgs): Result[void, string] =
+  ## Blob and set code transactions can't create a contract (EIP-4844, EIP-7702).
+  if args.to.isNone:
+    case args.txType
+    of TxEip4844:
+      return err("blob transaction without a to address")
+    of TxEip7702:
+      return err("set code transaction without a to address")
+    else:
+      discard
+  ok()
+
 proc toTransaction*(vmState: BaseVMState,
                     args: TransactionArgs,
                     globalGasCap: GasInt): Result[Transaction, string] =
@@ -64,6 +76,8 @@ proc toTransaction*(vmState: BaseVMState,
     return err("maxFeePerBlobGas specified without blobVersionedHashes")
   if args.blobVersionedHashes.isSome and args.blobVersionedHashes.get.len == 0:
     return err("blob transaction missing blob hashes")
+
+  ? args.checkRecipient()
 
   # A frame transaction's max fee is a total budget, not a per gas cap
   let

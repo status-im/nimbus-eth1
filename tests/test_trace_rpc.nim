@@ -243,6 +243,34 @@ suite "trace_* below the base":
       response{"error", "code"}.getInt == 4444
       response{"error", "message"}.getStr == "Pruned history unavailable"
 
+  test "trace_call of a blob or set code transaction without to":
+    # PUSH0 PUSH0 RETURN
+    let create = %*{"input": "0x5f5ff3", "gas": "0x493e0"}
+    check call("trace_call", %*[create, ["trace"]]
+      ){"result", "trace"}[0]{"type"}.getStr == "create"
+
+    var blobTx, codeTx, noAuthTx = create.copy()
+    noAuthTx["authorizationList"] = newJArray()
+    blobTx["blobVersionedHashes"] = %["0x01" & "00".repeat(31)]
+    codeTx["authorizationList"] = %*[{
+      "chainId": "0x0", "address": target.to0xHex, "nonce": "0x0",
+      "yParity": "0x0", "r": "0x1", "s": "0x2"}]
+    for (args, msg) in [
+        (blobTx, "blob transaction without a to address"),
+        (codeTx, "set code transaction without a to address"),
+        (noAuthTx, "set code transaction without a to address")]:
+      let
+        response = call("trace_call", %*[args, ["trace"]])
+        # Invalid calls have an empty record here
+        record = call("trace_callMany", %*[[[args, ["trace"]]]]){"result"}[0]
+      checkpoint $response & " " & $record
+      check:
+        response{"error", "code"}.getInt == -32602
+        response{"error", "message"}.getStr == msg
+        record{"output"}.getStr == "0x"
+        record{"trace"}.kind == JArray
+        record{"trace"}.len == 0
+
   test "trace_call, trace_callMany":
     for blk in [%"0x0", %"earliest", %"0x1", %blockHashes[0].to0xHex]:
       checkPruned("trace_call", %*[callArgs, ["trace"], blk])
