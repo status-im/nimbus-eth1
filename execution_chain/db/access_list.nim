@@ -99,6 +99,11 @@ func rollback*(al: var LedgerAccessList, snapshot: AccessListSnapshot, noSelfDes
   al.selfDestruct.rollbackTo(snapshot.selfDestruct)
 
 func clear*(al: var LedgerAccessList) =
+  al.addresses.truncate(0)
+  al.slots.truncate(0)
+  al.selfDestruct.truncate(0)
+
+func dispose*(al: var LedgerAccessList) =
   al.addresses.dispose()
   al.slots.dispose()
   al.selfDestruct.dispose()

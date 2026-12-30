@@ -68,7 +68,7 @@ method captureOpStart*(act: AccessListTracer, c: Computation,
   # no need to return op index
 
 template dispose*(alt: AccessListTracer) =
-  alt.list.clear()
+  alt.list.dispose()
 
 func equal*(alt: AccessListTracer, other: AccessListTracer): bool =
   alt.list.equal(other.list)

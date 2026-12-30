@@ -713,7 +713,7 @@ proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   ledger.cache.reset()
   ledger.cache2.reset()
   ledger.journal.reset()
-  ledger.accessList.clear()
+  ledger.accessList.dispose()
 
 proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef, storeSlotHash: bool, collectWitness = false, stateless = false): LedgerRef =
   new result
@@ -1330,6 +1330,7 @@ proc persist*(
     # TODO https://github.com/nim-lang/Nim/issues/23759
     swap(ledger.cache, ledger.cache2)
     ledger.cache.reset()
+    ledger.accessList.dispose()
 
   ledger.dirty.reset()
   # The top-level save point is never rolled back, so its journal entries are
@@ -1400,7 +1401,7 @@ template accessList*(ledger: LedgerRef, address: Address, slot: UInt256) =
   ledger.accessList.add(address, slot)
 
 template disposeAccessList*(ledger: LedgerRef) =
-  ledger.accessList.clear()
+  ledger.accessList.dispose()
 
 template inAccessList*(ledger: LedgerRef, address: Address): bool =
   ledger.accessList.contains(address)
