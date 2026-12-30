@@ -1584,6 +1584,8 @@ proc rpcMain*() =
       checkError prunedClient.eth_getBlockByNumber("latest", false), 4444
       checkError prunedClient.eth_getBlockTransactionCountByHash(hash), 4444
       checkError prunedClient.eth_getBlockTransactionCountByNumber(number), 4444
+      checkError prunedClient.eth_getUncleCountByBlockHash(hash), 4444
+      checkError prunedClient.eth_getUncleCountByBlockNumber(number), 4444
       checkError prunedClient.eth_getUncleByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
       checkError prunedClient.eth_getUncleByBlockNumberAndIndex(number, w3Qty(0'u64)), 4444
       checkError prunedClient.eth_getTransactionByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
@@ -1597,6 +1599,7 @@ proc rpcMain*() =
       # Its transactions are known to be none, but the block is not complete
       let number = blockId(getBlockHeader4514995().number - 2)
       checkError fixtureClient.eth_getBlockByNumber(number, false), 4444
+      checkError fixtureClient.eth_getUncleCountByBlockNumber(number), 4444
       check:
         (await fixtureClient.eth_getBlockTransactionCountByNumber(number)) == w3Qty(0'u64)
         (await fixtureClient.eth_getTransactionByBlockNumberAndIndex(number, w3Qty(0'u64))).isNil
@@ -1609,6 +1612,8 @@ proc rpcMain*() =
           (await prunedClient.eth_getBlockByNumber(id, false)).isNil
           (await prunedClient.call("eth_getBlockTransactionCountByNumber",
             %[%("0x" & number.u256.toHex)], EthJson)).string == "null"
+          (await prunedClient.call("eth_getUncleCountByBlockNumber",
+            %[%("0x" & number.u256.toHex)], EthJson)).string == "null"
           (await prunedClient.eth_getUncleByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
           (await prunedClient.eth_getTransactionByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
 
@@ -1617,13 +1622,18 @@ proc rpcMain*() =
         (await prunedClient.eth_getBlockByHash(unknown, false)).isNil
         (await prunedClient.call("eth_getBlockTransactionCountByHash",
           %[%unknown.to0xHex], EthJson)).string == "null"
+        (await prunedClient.call("eth_getUncleCountByBlockHash",
+          %[%unknown.to0xHex], EthJson)).string == "null"
         (await prunedClient.eth_getTransactionByBlockHashAndIndex(unknown, w3Qty(0'u64))).isNil
       checkError prunedClient.debug_getRawTransaction(unknown), -32000
 
       # The methods by number do not take a hash, even of a pruned block
       let byHash = BlockTag(
         kind: bidHash, hash: getBlockHeader4514995().computeBlockHash)
-      check (await prunedClient.eth_getBlockByNumber(byHash, false)).isNil
+      check:
+        (await prunedClient.eth_getBlockByNumber(byHash, false)).isNil
+        (await prunedClient.call("eth_getUncleCountByBlockNumber",
+          %[%byHash.hash.to0xHex], EthJson)).string == "null"
 
     test "blocks without transactions have no receipts to prune":
       for (c, number) in [
@@ -2384,6 +2394,8 @@ proc rpcMain*() =
           res.uncles.len == 0
 
       check:
+        (await client.eth_getUncleCountByBlockHash(blockHash)) == w3Qty(1'u64)
+        (await client.eth_getUncleCountByBlockNumber(blockId(3))) == w3Qty(1'u64)
         (await client.eth_getUncleByBlockHashAndIndex(blockHash, w3Qty(1'u64))).isNil
         (await client.eth_getUncleByBlockNumberAndIndex(blockId(3), w3Qty(1'u64))).isNil
 
@@ -2391,6 +2403,8 @@ proc rpcMain*() =
         # Missing uncles read back as an empty list
         doAssert chain.baseTxFrame.del(
           genericHashKey(blk.header.ommersHash).toOpenArray).isOk
+        checkError client.eth_getUncleCountByBlockHash(blockHash), 4444
+        checkError client.eth_getUncleCountByBlockNumber(blockId(3)), 4444
         checkError client.eth_getUncleByBlockHashAndIndex(blockHash, w3Qty(0'u64)), 4444
         checkError client.eth_getUncleByBlockNumberAndIndex(blockId(3), w3Qty(0'u64)), 4444
 
