@@ -1198,6 +1198,54 @@ proc getPayloadBodiesByRangeV2ServesFromFcuHead(env: TestEnv): Result[void, stri
 
   ok()
 
+proc newPayloadV5BALWithTrailingBytes(env: TestEnv): Result[void, string] =
+  let
+    client = env.client
+    header = ? client.latestHeader()
+    wd = WithdrawalV1(
+      index: w3Qty(0'u64),
+      validatorIndex: w3Qty(0'u64),
+      address: wdAddress,
+      amount: w3Qty(1'u64),
+    )
+    update = ForkchoiceState(
+      headBlockHash: header.computeBlockHash
+    )
+    time = getTime().toUnix
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(time + 1),
+      prevRandao:            default(Bytes32),
+      suggestedFeeRecipient: default(Address),
+      withdrawals:           Opt.some(@[wd]),
+      parentBeaconBlockRoot: Opt.some(default(Hash32)),
+      slotNumber:            Opt.some(w3Qty(9'u64)),
+      targetGasLimit:        Opt.some(w3Qty(60_000_000'u64)),
+    )
+    fcuRes = ? client.forkchoiceUpdated(Version.V4, update, Opt.some(attr))
+
+  var
+    bundle = ? client.getPayload(Version.V6, fcuRes.payloadId.get)
+    bytes = bundle.executionPayload.blockAccessList.get()
+
+  bundle.executionPayload.blockAccessList = Opt.some(bytes & @[1.byte, 0, 0])
+
+  let
+    npRes = ? client.newPayloadV5(bundle.executionPayload,
+                  Opt.some(default(seq[Hash32])),
+                  attr.parentBeaconBlockRoot,
+                  bundle.executionRequests)
+
+  if npRes.status != PayloadExecutionStatus.invalid:
+    return err("unexpected status")
+
+  if npRes.validationError.isNone or "has trailing bytes" notin npRes.validationError.get():
+    return err("unexpected validationError")
+
+  if npRes.latestValidHash.isSome:
+    return err("unexpedted latestValidHash")
+
+  ok()
+
 const testList = [
   TestSpec(
     name: "Basic cycle",
@@ -1323,6 +1371,11 @@ const testList = [
     baseDistance: Opt.some(3'u64),
     persistBatchSize: Opt.some(1'u64),
     testProc: getPayloadBodiesByRangeV2ServesFromFcuHead
+  ),
+  TestSpec(
+    name: "newPayloadV5 BAL with trailing bytes",
+    fork: Amsterdam,
+    testProc: newPayloadV5BALWithTrailingBytes
   ),
   ]
 

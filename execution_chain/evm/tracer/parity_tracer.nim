@@ -130,7 +130,7 @@ func opName(op: Op): string =
 
 func pushCount(op: Op): int =
   case op
-  of Stop, Jump, JumpDest, Pop, Mstore, Mstore8, Sstore, Tstore,
+  of Stop, Jump, JumpDest, Pop, Mstore, Mstore8, Sstore, Tstore, Vouch,
      CallDataCopy, CodeCopy, ExtCodeCopy, ReturnDataCopy, Mcopy,
      Log0, Log1, Log2, Log3, Log4,
      Return, Revert, SelfDestruct, Invalid:

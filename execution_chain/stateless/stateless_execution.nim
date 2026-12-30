@@ -134,7 +134,7 @@ proc statelessProcessBlock*(
   # https://github.com/ethereum/execution-specs/blob/3ebcb5d02126918eb2aad599b3cf286200d4f458/src/ethereum/forks/amsterdam/fork.py#L859
   if memoryVmState.balTrackerEnabled:
     ?memoryVmState.balTracker.getBlockAccessList().get().checkBalSize(
-      blk.header.gasLimit)
+      blk.header.gasLimit, memoryVmState.fork)
 
   ok()
 

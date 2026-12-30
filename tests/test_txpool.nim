@@ -18,6 +18,7 @@ import
   chronos,
   ./transaction/tx_sender,
   ./transaction/blobs,
+  ./transaction/frame_proofs,
   ../execution_chain/db/core_db/memory_only,
   ../execution_chain/db/ledger,
   ../execution_chain/db/storage_types,
@@ -340,7 +341,11 @@ suite "TxPool test suite":
     let ptx = mx.makeNextTx(tc)
     xp.checkAddTx(ptx)
     xp.checkAddTx(ptx, txErrorAlreadyKnown)
+    # Peers identify it by its transaction hash
+    check ptx.tx.computeWireHash == computeTxHash(ptx.tx)
+    check xp.containsWireHash(computeTxHash(ptx.tx))
     xp.checkImportBlock(1, 0)
+    check not xp.containsWireHash(computeTxHash(ptx.tx))
 
   test "nonce too small":
     let tc = BaseTx(
@@ -1142,7 +1147,7 @@ suite "TxPool test suite":
         filler.nonce = n.AccountNonce
         let tx = signTransaction(filler, key)
         check xp.addTx(tx).isOk
-        last = tx.computeTxHash
+        last = computeTxHash(tx)
     check xp.len == MAX_POOL_SIZE
 
     # Added longer ago than its lifetime
@@ -1996,6 +2001,29 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(payer),
         gasLimit: senderGas)
 
+  test "a frame transaction's intrinsic cost starts at 12000":
+    # FRAME_TX_INTRINSIC_COST and FRAME_TX_PER_FRAME_COST for one frame
+    # without data or value
+    let tx = frameTx(50_000)
+    check tx.intrinsicGas(Bogota, tx.sender).execution == GasInt(12_000 + 475)
+
+  test "a protocol verifier's proof costs 48 gas per byte in the floor":
+    proc floorWithProof(verifier: Address): GasInt =
+      # A secp256k1 claim and its 65-byte proof
+      var tx = frameTx(50_000)
+      tx.frames.insert(TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(verifier),
+        gasLimit: 3_000,
+        data: @[32'u8, 32] & newSeqWith(32, 1'u8) & newSeq[byte](32 + 65)), 0)
+      tx.intrinsicGas(Bogota, tx.sender).floorDataGas
+
+    let
+      protocolVerifier = address"0x00000000000000000000000000000000000081a1"
+      contractVerifier = address"0x0000000000000000000000000000000000001234"
+    check floorWithProof(contractVerifier) - floorWithProof(protocolVerifier) ==
+      GasInt(65 * (64 - 48))
+
   test "a proof frame shorter than its claim is rejected before its intrinsic gas is computed":
     let shortProof = TransactionFrame(
       mode: PROOF_MODE,
@@ -2008,6 +2036,26 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     check validateTxBasic(env.com, tx, tx.sender, Bogota).isErr
     xp.checkAddTx(tx, txErrorBasicValidation)
     check xp.vmState.processTransaction(tx, tx.sender).isErr
+
+  test "claim fields are 32 to 64 bytes long and the key is not zero":
+    proc validClaim(data: seq[byte]): bool =
+      var tx = frameTx(50_000)
+      tx.frames.insert(TransactionFrame(
+        mode: PROOF_MODE,
+        target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
+        gasLimit: 3_000,
+        data: data), 0)
+      validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+
+    let key = newSeqWith(65, 1'u8)
+    check validClaim(@[64'u8, 64] & key[0 ..< 64] & newSeq[byte](64))
+    for data in [
+        @[31'u8, 32] & key[0 ..< 31] & newSeq[byte](32),
+        @[65'u8, 32] & key & newSeq[byte](32),
+        @[32'u8, 65] & key[0 ..< 32] & newSeq[byte](65),
+        @[32'u8, 32] & newSeq[byte](64),
+        @[32'u8, 32] & key[0 ..< 32] & newSeq[byte](31)]:
+      check not validClaim(data)
 
   test "validation prefix at MAX_VERIFY_GAS is admitted, one gas over is rejected":
     let
@@ -2037,6 +2085,67 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     # With the intrinsic gas added, the sum wraps uint64 to a small number
     let tx = frameTx(20_000, senderGas = GasInt.high - 20_000)
     xp.checkAddTx(tx, txErrorBasicValidation)
+
+  test "the total gas limit may not exceed TX_MAX_TOTAL_GAS_LIMIT":
+    var tx = frameTx(20_000)
+    let maxExecutionGas = tx.intrinsicGas(Bogota, tx.sender).execution + 20_000
+    tx.frames[0].stateGasLimit = TX_MAX_TOTAL_GAS_LIMIT.GasInt - maxExecutionGas
+    check validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+    # One gas more, and then sums that wrap uint64
+    for excess in [1.GasInt, GasInt.high - tx.frames[0].stateGasLimit]:
+      var invalid = tx
+      invalid.frames[0].stateGasLimit += excess
+      check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+
+  test "both fee fields fit 128 bits":
+    const limit = 1.u256 shl 128
+    var tx = frameTx(20_000)
+    tx.maxFeePerGas = limit - 1
+    tx.maxPriorityFeePerGas = limit - 1
+    check validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+    var invalid = tx
+    invalid.maxFeePerGas = limit
+    check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+    invalid = tx
+    invalid.maxPriorityFeePerGas = limit
+    check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+
+  test "the pool admits only the frame shapes of the public mempool":
+    const sponsor = address"0x0000000000000000000000000000000000001234"
+    let
+      proof = TransactionFrame(mode: PROOF_MODE,
+        target: Opt.some(address"0x00000000000000000000000000000000000081a3"))
+      contractProof = TransactionFrame(mode: PROOF_MODE, target: Opt.some(sponsor))
+      expiry = TransactionFrame(mode: VERIFY_MODE,
+        target: Opt.some(EXPIRY_VERIFIER_ADDRESS), data: newSeq[byte](8))
+      verify = TransactionFrame(mode: VERIFY_MODE, flags: APPROVE_SCOPE_MASK)
+      senderOnly = TransactionFrame(mode: VERIFY_MODE, flags: APPROVE_EXECUTION_FLAG)
+      sponsored = TransactionFrame(mode: VERIFY_MODE, flags: APPROVE_PAYMENT_FLAG,
+        target: Opt.some(sponsor))
+      body = TransactionFrame(mode: SENDER_MODE, target: Opt.some(sponsor))
+      entry = TransactionFrame(mode: DEFAULT_MODE, target: Opt.some(sponsor))
+
+    proc admitted(frames: varargs[TransactionFrame]): bool =
+      var tx = frameTx(20_000)
+      tx.frames = @frames
+      tx.hasPublicMempoolShape()
+
+    check:
+      admitted(verify)
+      admitted(proof, proof, expiry, verify, body, entry)
+      not admitted()
+      not admitted(proof)
+      not admitted(contractProof, verify)
+      not admitted(expiry, expiry, verify)
+      not admitted(expiry, proof, verify)
+      not admitted(entry, verify) # such as a deployment
+      not admitted(senderOnly, sponsored, body) # a paymaster
+      not admitted(verify, body, expiry) # a later `VERIFY` frame
+
+    var tx = frameTx(20_000)
+    tx.frames[0].flags = APPROVE_EXECUTION_FLAG
+    tx.frames.add sponsored
+    xp.checkAddTx(tx, txErrorFramesNotAdmitted)
 
   test "frames after the payment approval do not count":
     check not frameTx(100_000, senderGas = 1_000_000).exceedsVerifyGas()
@@ -2114,15 +2223,80 @@ suite "TxPool EIP-8141 nonce":
     xp.checkAddTx(PooledTransaction(tx: frameTx(1), blobsBundle: sidecar),
       txErrorInvalidBlob)
     xp.checkAddTx(PooledTransaction(tx: tx, blobsBundle: sidecar))
-    xp.removeTx(tx.computeTxHash)
+    xp.removeTx(computeTxHash(tx))
+
+  test "peers identify a frame transaction by its payload hash":
+    let
+      key = sender.getAccount(1).key
+      tx = frameTx(1).withSecp256k1Proofs([key], variant = 1)
+      variant = frameTx(1).withSecp256k1Proofs([key], variant = 2)
+      txHash = computeTxHash(tx)
+      payloadHash = tx.computeWireHash
+    # The variant differs only in a proof of the same length.
+    check:
+      computeTxHash(variant) == txHash
+      variant.computeWireHash != payloadHash
+      payloadHash != txHash
+
+    xp.checkAddTx(tx)
+    check:
+      txHash in xp
+      xp.containsWireHash(payloadHash)
+      xp.getItemByWireHash(payloadHash).expect("pooled").id == txHash
+      xp.getItem(txHash).expect("pooled").wireId == payloadHash
+      # The transaction hash does not tell the variants apart.
+      not xp.containsWireHash(txHash)
+      not xp.containsWireHash(variant.computeWireHash)
+
+    # The pool holds a transaction with the same transaction hash.
+    xp.checkAddTx(variant, txErrorAlreadyKnown)
+    check not xp.containsWireHash(variant.computeWireHash)
+
+    xp.removeTx(txHash)
+    check:
+      txHash notin xp
+      not xp.containsWireHash(payloadHash)
+
+    # Once the first one is gone, the variant is admitted.
+    xp.checkAddTx(variant)
+    check xp.containsWireHash(variant.computeWireHash)
+    xp.removeTx(txHash)
+    check not xp.containsWireHash(variant.computeWireHash)
+
+  test "a frame transaction with a proof that fails does not get into the pool":
+    let
+      tx = frameTx(1).withSecp256k1Proofs([sender.getAccount(1).key])
+      txHash = computeTxHash(tx)
+    var forged = tx
+    forged.frames[0].data[^1] = forged.frames[0].data[^1] xor 1
+    check computeTxHash(forged) == txHash
+    xp.checkAddTx(forged, txErrorInvalidProof)
+
+    # So it does not keep out the valid one.
+    xp.checkAddTx(tx)
+    xp.removeTx(txHash)
+
+  test "a proof frame's gas must cover the verifier":
+    let key = sender.getAccount(1).key
+    xp.checkAddTx(
+      frameTx(1).withSecp256k1Proofs([key], gasLimit = secp256k1ProofGas - 1),
+      txErrorInvalidProof)
+
+  test "the sender's balance must cover the fee budget":
+    var tx = frameTx(1)
+    tx.maxFeePerGas = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
+    xp.checkAddTx(tx)
+    xp.removeTx(computeTxHash(tx))
+    tx.maxFeePerGas += 1.u256
+    xp.checkAddTx(tx, txErrorTxInvalid)
 
   test "the pool rejects a frame transaction whose nonce is already used":
     xp.checkAddTx(frameTx(0), txErrorNonceTooSmall)
 
-  test "a priority fee whose total exceeds 2^256 is capped by the fee budget":
+  test "the priority fee is capped by the fee budget":
     var tx = frameTx(1)
     tx.maxFeePerGas = 1_000_000.gwei.u256
-    tx.maxPriorityFeePerGas = 1.u256 shl 255
+    tx.maxPriorityFeePerGas = high(UInt128).stuint(256)
     let balance = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
 
     xp.checkAddTx(tx)

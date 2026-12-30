@@ -46,29 +46,29 @@ func toBytes(s: static string): array[s.len, byte] =
   bytes
 
 const
-  N* = 18 # bytes of a hash value: P, a tree node, a chain value
+  N* = 20 # bytes of a hash value: P, a tree node, a chain value
   AdrsLen* = 22 # bytes of an address: FIPS 205's compressed ADRSc
 
   # WOTS+C, the one-time signature
   W* = 16 # positions on a chain, 0 .. W-1: a 4-bit digit
-  V* = 36 # chains: the digits of a signed value
-  TargetSum* = 340 # T: the digits of every signed value sum to this
+  V* = 40 # chains: the digits of a signed value
+  TargetSum* = 375 # T: the digits of every signed value sum to this
   CounterLen* = 4 # bytes of a WOTS+C counter
 
   # The hypertree
   Layers* = 3
-  LayerHeights* = [5, 5, 18] # tree height of each layer, bottom first
-  H* = 28 # bits of an index: a bottom leaf and its FORS instance
+  LayerHeights* = [5, 5, 20] # tree height of each layer, bottom first
+  H* = 30 # bits of an index: a bottom leaf and its FORS instance
   TopHeight* = LayerHeights[Layers - 1]
 
   # FORS, the few-time signature
-  ForsTrees* = 16 # k
+  ForsTrees* = 17 # k
   ForsHeight* = 10 # a
   ForsLeaves* = 1 shl ForsHeight
   ForsOpeningSize* = N + ForsHeight * N # a tree's opening: secret | path
 
   # The digest's fields (FIPS 205 Algorithm 19)
-  MdBytes* = ForsTrees * ForsHeight div 8 # the FORS leaves
+  MdBytes* = (ForsTrees * ForsHeight + 7) div 8 # the FORS leaves, in whole bytes
   TreeIndexBytes* = (H - LayerHeights[0] + 7) div 8
   LeafIndexBytes* = (LayerHeights[0] + 7) div 8
 
@@ -79,8 +79,8 @@ const
   Tag* = toBytes("leanSPHINCS") # in P's place in the key derivation
   Frame* = block:
     # FIPS 205's framing of a message: 0x00 | len(ctx) | ctx.
-    # The context is the parameter set.
-    const context = toBytes("leanSPHINCS:n18:h5.5.18:k16a10w16v36T340")
+    # The context names the parameter set.
+    const context = toBytes("leanSPHINCS:160-v1")
     var frame: array[2 + context.len, byte]
     frame[1] = byte(context.len)
     for i in 0 ..< context.len:
@@ -91,7 +91,7 @@ const
   # Sizes
   LeanSphincsSecretKeySize* = 32
   LeanSphincsPublicKeySize* = 2 * N
-  LeanSphincsMessageSize* = 36
+  LeanSphincsMessageSize* = 40
 
   # Where the FORS openings are in a signature: see `helpers` for the rest
   ForsStart* = N # after R
@@ -104,8 +104,8 @@ static:
   doAssert TargetSum < V * (W - 1)
   doAssert H == LayerHeights[0] + LayerHeights[1] + LayerHeights[2]
   doAssert MdBytes + TreeIndexBytes + LeafIndexBytes <= 32
-  doAssert Frame.len == 42
-  doAssert LeanSphincsSignatureSize == 5646
+  doAssert Frame.len == 20
+  doAssert LeanSphincsSignatureSize == 6772
 
 # Types
 # ------------------------------------------------------------
@@ -117,11 +117,11 @@ type
     ## - The signer grinds the randomizer until it lands in them.
     ## b goes into the key derivation: a seed has a key per profile.
     standard
-      ## b = 10: 340 000 signatures.
-      ## Keys: ~565 000 permutations. Signing: ~77 000.
+      ## b = 10: 130 687 signing requests, repeated ones included.
+      ## Keys: ~629 000 permutations. Signing: ~85 000.
     automated
-      ## b = 18: 32 610 000 signatures.
-      ## Keys: ~145 million permutations, and a 9 MiB signing key.
+      ## b = 20: 33 981 680 signing requests.
+      ## Keys: ~644 million permutations, and a 40 MiB signing key.
 
   LeanSphincsSecretKey* = object
     ## S, the seed: the only secret. P and SK.prf derive from it.
@@ -165,7 +165,7 @@ type
 
   ExpandedKey* = object
     ## S with what derives from it: P | SK.prf is
-    ## SHAKE256("leanSPHINCS" | 0^6 | b | ADRS_keys | S), read to 50 bytes
+    ## SHAKE256("leanSPHINCS" | 0^8 | b | ADRS_keys | S), read to 52 bytes
     skSeed*: Seed
     skPrf*: array[32, byte]
     pkSeed*: Digest # P
@@ -250,7 +250,7 @@ const
   ShakePad = 0x1F'u8 # SHAKE256's
 
 static:
-  doAssert DigestLen == 132 and RandomizerLen == 128 # a block each
+  doAssert DigestLen == 120 and RandomizerLen == 112 # a block each
 
 template bytes(s: State): ptr UncheckedArray[byte] =
   cast[ptr UncheckedArray[byte]](s[0].addr)
@@ -334,10 +334,10 @@ func hashGroup*(
   finishGroup[Digest](states, count, len)
 
 func shakeGroup*[T](
-    states: var array[Width, State], count: int, outputs: var array[Width, T]
+    states: var array[Width, State], count: int, outputs: var openArray[T]
 ) =
   ## SHAKE256 of `states[0 ..< count]`, each holding `SecretsLen` bytes,
-  ## read to `sizeof(T)` bytes: output i is state i's.
+  ## read to `sizeof(T)` bytes: output i is state i's, for `count` outputs.
   ## - Its blocks come one after the other; the states, side by side.
   ## - A longer read starts with the shorter one: it is one stream.
   const Len = sizeof(T)
@@ -416,7 +416,7 @@ func hashTGroup*[L: static int](
 
 func expand*(key: var ExpandedKey, sk: LeanSphincsSecretKey) =
   ## The key derivation: P and SK.prf, from one SHAKE256 read.
-  ## - The tag, six zeros and b stand in P's place: 18 bytes.
+  ## - The tag, eight zeros and b stand in P's place: 20 bytes.
   ## - Writes `key` in place: no other copy of S or SK.prf is left on the stack.
   var
     keysAdrs: Adrs # A(0, 0, KEYS)
@@ -451,7 +451,7 @@ func randomizerBase*(skPrf: array[32, byte], pkSeed: Digest, message: Message): 
 
 func digestInput*(pkSeed, pkRoot: Digest, message: openArray[byte]): State =
   ## H_msg's input R | P | root | M', but R: its n bytes are zero.
-  ## `message`: 36 bytes, checked by the caller.
+  ## `message`: 40 bytes, checked by the caller.
   var s: State
   s.put(N, pkSeed)
   s.put(2 * N, pkRoot)

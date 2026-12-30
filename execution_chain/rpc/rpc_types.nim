@@ -37,6 +37,11 @@ type
     storageHash*: Hash32
     storageProof*: seq[RpcStorageProof]
 
+  # The result of eth_signTransaction
+  RpcSignTransactionResult* = object
+    raw*: seq[byte]
+    tx*: TransactionObject
+
 
 proc writeValue*(
     w: var JsonWriter[EthJson], val: BlockAccessIndex
@@ -58,3 +63,4 @@ CodeChange.useDefaultSerializationIn EthJson
 
 RpcStorageProof.useDefaultSerializationIn EthJson
 RpcProofResponse.useDefaultSerializationIn EthJson
+RpcSignTransactionResult.useDefaultSerializationIn EthJson

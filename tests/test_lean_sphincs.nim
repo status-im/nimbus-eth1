@@ -9,7 +9,7 @@
 # according to those terms.
 
 import
-  std/[importutils, os, random, strutils, tables],
+  std/[cpuinfo, importutils, os, random, strutils, tables],
   stew/[byteutils, objects],
   stint,
   unittest2,
@@ -26,9 +26,9 @@ privateAccess(LeanSphincsSigningKey)
 # Known answers
 # ------------------------------------------------------------
 #
-# From the specification, https://github.com/ethereum/lean-sphincs at 28e21de:
-# - formal/Tests/Derivations.lean: every hash, on P = 00 01 .. 11, S = 80 81 .. 9f
-# - formal/Tests/Spec.lean: the key of seed 80 81 .. 9f, the message a0 a1 .. c3
+# From the specification, https://github.com/ethereum/lean-sphincs at 27c690a:
+# - formal/Tests/Derivations.lean: every hash, on P = 00 01 .. 13, S = 80 81 .. 9f
+# - formal/Tests/Spec.lean: the key of seed 80 81 .. 9f, the message a0 a1 .. c7
 # - the vectors file: whole keys and signatures, with their origin
 
 const VectorsFile =
@@ -45,7 +45,7 @@ func digest(hex: string): Digest =
   toArray(N, hexToSeqByte(hex))
 
 func constants(count: int): seq[Digest] =
-  ## Hash values i, of 18 bytes equal to i
+  ## Hash values i, of 20 bytes equal to i
   var values = newSeq[Digest](count)
   for i in 0 ..< count:
     for b in values[i].mitems:
@@ -161,39 +161,37 @@ suite "leanSPHINCS hashes, against the specification's known answers":
       chains: array[Width, ChainValues]
     states[0] = seeded(P, Key.adrs(WotsPrf), S)
     check states[0].inputOf(SecretsLen) ==
-      "000102030405060708090a0b0c0d0e0f1011" & "01" & AdrsHex & "05" & "00000005" &
+      "000102030405060708090a0b0c0d0e0f10111213" & "01" & AdrsHex & "05" & "00000005" &
       "00000000" & "00000000" & S.toHex()
     states.shakeGroup(1, chains)
     check:
-      chains[0][0].toHex() & chains[0][1].toHex() & chains[0][2][0 ..< 4].toHex() ==
-        "801eb8ebd5ba20f916ef0e3970955260d46bb5f042a78aed7d73b11b771d1fee95e88d7966443ee7"
-      chains[0][3].toHex() == "72a628094ceab9587fbe9a902fbce5ee7cbf"
-      chains[0][35].toHex() == "39764ca1caca8f0bf59ecf6e6962f46fdc78"
+      chains[0][0].toHex() & chains[0][1].toHex() ==
+        "d3f5fcb8c8a7fa209f3c78b2c8724168c3185c101eee0de36574138b599ea230f58125499fb20692"
+      chains[0][3].toHex() == "8b1b326281f498b0b353dafdbaa297a38d6a3dbe"
+      chains[0][39].toHex() == "01f19c5c6f51321adf293bb986ed434c0adad457"
 
     # Tree 3 of FORS instance Idx: the address of its first leaf
     var forsSecrets: array[Width, ForsSecrets]
     states[0] = seeded(P, forsNodeAdrs(forsAdrs(Idx, ForsPrf), 3, 0, 0), S)
     check states[0].inputOf(SecretsLen) ==
-      "000102030405060708090a0b0c0d0e0f1011" & "00" & AdrsHex & "06" & "00000005" &
+      "000102030405060708090a0b0c0d0e0f10111213" & "00" & AdrsHex & "06" & "00000005" &
       "00000000" & "00000c00" & S.toHex()
     states.shakeGroup(1, forsSecrets)
     check:
-      forsSecrets[0][0].toHex() & forsSecrets[0][1].toHex() &
-        forsSecrets[0][2][0 ..< 4].toHex() ==
-        "f080c9fb60a88a72468fa18a91dcfc3a388c43d5660bf7d2d35c9e5213d38b79235030279abc8b2d"
-      forsSecrets[0][1023].toHex() == "d88aa5f0a6de4c3a3b6db20b78657092cb49"
+      forsSecrets[0][0].toHex() & forsSecrets[0][1].toHex() ==
+        "7e15d865173028f23d8c546160c41aaf54d80e3c2778298cdc242bdeed4eee7b0140eabb9edba09b"
+      forsSecrets[0][1023].toHex() == "bd35b81600e453917e6f72ee7b7310a5fc99becd"
 
-    var surrogates: array[Width, array[8, Digest]]
+    var surrogates: array[Width, array[10, Digest]]
     states[0] = seeded(P, initAdrs(2, 0).withType(Surrogate), S)
     check states[0].inputOf(SecretsLen) ==
-      "000102030405060708090a0b0c0d0e0f1011" & "02" & "0000000000000000" & "08" &
+      "000102030405060708090a0b0c0d0e0f10111213" & "02" & "0000000000000000" & "08" &
       "00000000" & "00000000" & "00000000" & S.toHex()
     states.shakeGroup(1, surrogates)
     check:
-      surrogates[0][0].toHex() & surrogates[0][1].toHex() &
-        surrogates[0][2][0 ..< 4].toHex() ==
-        "e08b2a124115c3dac0f85c65bcb5f6e116a1a534de8e965d068954075b54054de19fac735196abf0"
-      surrogates[0][7].toHex() == "098a44bb6f08ed8e06bd9ccbe53e74403b65"
+      surrogates[0][0].toHex() & surrogates[0][1].toHex() ==
+        "d5a90f605e7c3705dc273a499ec49a3600d0520ac1aa70cfad1c5194ffe779ac3ef48259a69b8200"
+      surrogates[0][9].toHex() == "1bb4ef610c4d01110824f636e041500c34b0ffc9"
 
   test "The key derivation: P and SK.prf, a key per profile":
     let
@@ -201,10 +199,10 @@ suite "leanSPHINCS hashes, against the specification's known answers":
       automatedKey = specSecretKey(automated).expanded()
     check:
       standardKey.pkSeed.toHex() & standardKey.skPrf.toHex() ==
-        "44912ee3d24337b15f6a4a72f5a7660a524989f1985296e949e2cd2783c6ead777b8769ece6e0eb048610f24ea5ec9563a55"
-      # From evm/sphincs.py: shake256(TAG | 0^6 | 18 | A(0, 0, KEYS) | S, 50)
+        "4b63438300850703518aa350eae47e8f786ec3f688f06ece5d103c156af8b2c5ad6c676de958f253ac020d1a4927b9d1ee5a51d8"
+      # From Python's hashlib: shake256(TAG | 0^8 | 20 | A(0, 0, KEYS) | S, 52)
       automatedKey.pkSeed.toHex() & automatedKey.skPrf.toHex() ==
-        "9c99d534eebe14f9440fb164ff8dd2d28bca80125228dfb38b87e731124ec96c6d939241b934a3bb9cb36ef4278083197547"
+        "b20d6e71ba51b0689e34ba5f912d0d3400bc0fb62ccf98178acecd4dcd7f2e3a941f131c7e4d72fa4ddb768974e25f3b8c009662"
       standardKey.skSeed == S
 
   test "Tweakable hashes: a chain step, a one-time key, tree and FORS nodes, the FORS key":
@@ -212,60 +210,58 @@ suite "leanSPHINCS hashes, against the specification's known answers":
     var s = seeded(P, Key.adrs(Chain).withChain(3).withHash(7), Value)
     check:
       s.inputOf(FLen) ==
-        "000102030405060708090a0b0c0d0e0f1011" & "01" & AdrsHex & "00" & "00000005" &
+        "000102030405060708090a0b0c0d0e0f10111213" & "01" & AdrsHex & "00" & "00000005" &
         "00000003" & "00000007" & Value.toHex()
-      s.hashOne(FLen).toHex() == "f6481e231ce955fcef8bd1a82f90eb9f2174"
+      s.hashOne(FLen).toHex() == "de3af0239c3f5258107102a35fb2ab5042e4213d"
 
-    # T_v over chain ends 0 .. 35, and T_k over roots 0 .. 15
+    # T_v over chain ends 0 .. 39, and T_k over roots 0 .. 16
     check:
       hashT(P, Key.adrs(WotsPk), constants(V)).toHex() ==
-        "85950c2ca5fd340063e15254b9ed3198cc38"
+        "85cbe803c27e3ffdb8b6fc3e51bbf20ac93031cc"
       hashT(P, forsAdrs(Idx, ForsRoots), constants(ForsTrees)).toHex() ==
-        "cbcb5de7d3c337a212c25a8e1d1f6e53c464"
+        "605510f37474a346a7c5cb728a3542baa5cd8873"
 
     # Node 5 at height 3 of a hypertree tree
     s =
       hInput(P, treeAdrs(1, 0x123456).withTreeHeight(3).withTreeIndex(5), Value, Right)
     check:
       s.inputOf(HLen) ==
-        "000102030405060708090a0b0c0d0e0f1011" & "01" & AdrsHex & "02" & "00000000" &
+        "000102030405060708090a0b0c0d0e0f10111213" & "01" & AdrsHex & "02" & "00000000" &
         "00000003" & "00000005" & Value.toHex() & Right.toHex()
-      s.hashOne(HLen).toHex() == "7c3f144df7c87c0c60793ec79c4330f1b3d4"
+      s.hashOne(HLen).toHex() == "967449cd71ec500c6e61b6031bb9e9c0b7641d49"
 
     # Leaf 7 of FORS tree 3, then node 1 at height 2
     let forsBase = forsAdrs(Idx, ForsTree)
     s = seeded(P, forsNodeAdrs(forsBase, 3, 0, 7), Value)
     check:
       s.inputOf(FLen) ==
-        "000102030405060708090a0b0c0d0e0f1011" & "00" & AdrsHex & "03" & "00000005" &
+        "000102030405060708090a0b0c0d0e0f10111213" & "00" & AdrsHex & "03" & "00000005" &
         "00000000" & "00000c07" & Value.toHex()
-      s.hashOne(FLen).toHex() == "d9228a7f5ac2f1a058f6a32a7185db2c8bc2"
+      s.hashOne(FLen).toHex() == "711a4195a41748f6ea55077770c48a2faed4ea0c"
     s = hInput(P, forsNodeAdrs(forsBase, 3, 2, 1), Value, Right)
     check:
       s.inputOf(HLen) ==
-        "000102030405060708090a0b0c0d0e0f1011" & "00" & AdrsHex & "03" & "00000005" &
+        "000102030405060708090a0b0c0d0e0f10111213" & "00" & AdrsHex & "03" & "00000005" &
         "00000002" & "00000301" & Value.toHex() & Right.toHex()
-      s.hashOne(HLen).toHex() == "3cbd5037e6d92e7a2ba7bcf0a48a4eca7537"
+      s.hashOne(HLen).toHex() == "d5ebefc044db67613202edc49f1e6d22466e60de"
 
-  test "WOTS+C digits: the first 36 hexadecimal digits of the digest":
+  test "WOTS+C digits: the first 40 hexadecimal digits of the digest":
     let enc = encoder(P, Key, Value)
     check enc.withCounter(0x01020304).inputOf(EncLen) ==
-      "000102030405060708090a0b0c0d0e0f1011" & "01" & AdrsHex & "07" & "00000005" &
+      "000102030405060708090a0b0c0d0e0f10111213" & "01" & AdrsHex & "07" & "00000005" &
       "00000000" & "00000000" & Value.toHex() & "01020304"
 
     let value = encode(enc, 0x01020304)
     check:
-      value.toHex() == "18d72b7a6bcc7797deb9e424fb62aacba5d1" # its first 18 bytes
+      value.toHex() == "fa797b35a6651d047c366649ecbb9bc1bf06eb2d" # its first 20 bytes
       value.digits() == [
-        1, 8, 13, 7, 2, 11, 7, 10, 6, 11, 12, 12, 7, 7, 9, 7, 13, 14, 11, 9, 14, 4, 2,
-        4, 15, 11, 6, 2, 10, 10, 12, 11, 10, 5, 13, 1,
+        15, 10, 7, 9, 7, 11, 3, 5, 10, 6, 6, 5, 1, 13, 0, 4, 7, 12, 3, 6, 6, 6, 4, 9,
+        14, 12, 11, 11, 9, 11, 12, 1, 11, 15, 0, 6, 14, 11, 2, 13,
       ]
-      value.digitSum() == 307 # not T: this counter does not encode
+      value.digitSum() == 318 # not T: this counter does not encode
 
   test "The digest, its fields, and the randomizer's base":
-    check Frame.toHex() ==
-      "0028" &
-      "6c65616e535048494e43533a6e31383a68352e352e31383a6b313661313077313676333654333430"
+    check Frame.toHex() == "0012" & "6c65616e535048494e43533a3136302d7631"
 
     var input = digestInput(P, Value, SpecMessage).withRandomizer(Right)
     check input.inputOf(DigestLen) ==
@@ -273,12 +269,14 @@ suite "leanSPHINCS hashes, against the specification's known answers":
 
     let d = input.digestOf()
     check:
-      d.toHex() == "3c51ab136583d65c044c3ab071c168cfc5f168bacfba91b1878a0e5aa673633d"
-      d.digestLeaves() ==
-        [241, 282, 708, 869, 527, 357, 769, 76, 234, 775, 112, 360, 831, 95, 90, 186]
-      d.digestIndex() == 0x4fba91'u64 * 32 + 17
+      d.toHex() == "904acdeaf1d1f90929ffac9683c71399ab9d4f18dd9c19cad18669fb527bee2d"
+      d.digestLeaves() == [
+        577, 172, 890, 753, 839, 912, 586, 511, 690, 360, 241, 787, 614, 697, 851, 792,
+        886,
+      ]
+      d.digestIndex() == 0x1cad186'u64 * 32 + 9
       randomizerBase(Prf, P, SpecMessage).toHex() ==
-        "006e259043afba025668e7f573b83f6848e3" # the first 18 bytes
+        "afbddefcf2ad06f8abd15fc870fd60f5ba8d09c4" # the first 20 bytes
 
 suite "leanSPHINCS layout, against plain definitions":
   test "An address: every field in its place":
@@ -294,19 +292,19 @@ suite "leanSPHINCS layout, against plain definitions":
         "02" & "0102030405060708" & "00" & "00000000" & "00000000" & "00000000"
 
   test "The signature layout: where each part starts":
-    # R (18 bytes), 16 FORS openings of 11 values (3168),
-    # then each layer: counter (4), 36 chain values (648), path (5, 5, 18 values)
+    # R (20 bytes), 17 FORS openings of 11 values (3740),
+    # then each layer: counter (4), 40 chain values (800), path (5, 5, 20 values)
     check:
-      ForsStart == 18
-      ForsEnd == 3186
-      layerOffset(0) == 3186
-      chainsOffset(0) == 3190
-      pathOffset(0) == 3838
-      layerOffset(1) == 3928
-      layerOffset(2) == 4670
-      pathOffset(2) == 5322
-      layerOffset(3) == 5646
-      LeanSphincsSignatureSize == 5646
+      ForsStart == 20
+      ForsEnd == 3760
+      layerOffset(0) == 3760
+      chainsOffset(0) == 3764
+      pathOffset(0) == 4564
+      layerOffset(1) == 4664
+      layerOffset(2) == 5568
+      pathOffset(2) == 6372
+      layerOffset(3) == 6772
+      LeanSphincsSignatureSize == 6772
 
   test "Digest fields and tree positions: 1000 random digests, all zeros, all ones":
     var
@@ -333,19 +331,20 @@ suite "leanSPHINCS layout, against plain definitions":
       for c in 0 ..< ForsTrees:
         check leaves[c] == ((x shr (256 - 10 * (c + 1))) and 1023.u256).truncate(int)
 
-      # The index: BE(d[20 .. 22]) mod 2^23, then d[23] mod 2^5
+      # The index: BE(d[22 .. 25]) mod 2^25, then d[26] mod 2^5.
+      # The last 6 bits of d[21] are unused.
       let
-        high = (x shr (256 - 184)).truncate(uint64) and 0xFFFFFF'u64
-        low = (x shr (256 - 192)).truncate(uint64) and 0xFF'u64
+        high = (x shr (256 - 208)).truncate(uint64) and 0xFFFFFFFF'u64
+        low = (x shr (256 - 216)).truncate(uint64) and 0xFF'u64
       check:
-        idx == (high mod (1'u64 shl 23)) * 32 + low mod 32
+        idx == (high mod (1'u64 shl 25)) * 32 + low mod 32
         idx < 1'u64 shl H
 
-      # Each layer's tree and leaf: index bits 0 ..< 5, 5 ..< 10, 10 ..< 28
+      # Each layer's tree and leaf: index bits 0 ..< 5, 5 ..< 10, 10 ..< 30
       let positions = [
         (tree: idx div 32, leaf: idx mod 32),
         (tree: idx div 1024, leaf: (idx div 32) mod 32),
-        (tree: 0'u64, leaf: (idx div 1024) mod (1'u64 shl 18)), # one top tree
+        (tree: 0'u64, leaf: (idx div 1024) mod (1'u64 shl 20)), # one top tree
       ]
       for layer in 0 ..< Layers:
         let key = otsKey(layer, idx)
@@ -359,22 +358,24 @@ suite "leanSPHINCS keys and signatures":
     var signingKey: LeanSphincsSigningKey
     signingKey.init(specSecretKey())
     check:
-      signingKey.sk.pkSeed.toHex() == "44912ee3d24337b15f6a4a72f5a7660a5249"
-      signingKey.root.toHex() == "8f47d487be44cb276ae40de787f98b48a2d3"
-      signingKey.kept.root(10).toHex() == "a10a3b0e279796ea5eb9f4977d8c250abfe8"
+      signingKey.sk.pkSeed.toHex() == "4b63438300850703518aa350eae47e8f786ec3f6"
+      signingKey.root.toHex() == "759fa3bee2fadfab29a18c6a067d5ec9a48c4e48"
+      signingKey.kept.root(10).toHex() == "aea3fe3d3aececff65f87a86da1a609501d5e5f7"
       # The one-time public keys of top leaves 0 and 1023
-      signingKey.kept[0].toHex() == "e000a8268afc25e89d2dfd971bfd840fa1b5"
-      signingKey.kept[1023].toHex() == "8828d49ff38233509258f446181093684bee"
-    check signingKey.surrogates[0 ..< 8] ==
+      signingKey.kept[0].toHex() == "d3f9c678163b8cb3e67c18d34dc2675ab061167b"
+      signingKey.kept[1023].toHex() == "718687abdfddc26207c8aa2024251dcead1c3e8d"
+    check signingKey.surrogates[0 ..< 10] ==
       @[
-        digest "b03aee7d7bc132c8d30ea75bae35091633f8",
-        digest "2b89531db8ff40d6af607349f12a9c50fd6f",
-        digest "0ec50823c5d1b0130446e06a3782236f4b73",
-        digest "ad0beff6d59174d718b0369c00554dd3992f",
-        digest "94fc507bb5f8b43d0371660a0867772faf45",
-        digest "c5016e52d79a8274f2eff4c67c5ef13c616b",
-        digest "5c933ac5274ba099b6cd76ba4303c100abac",
-        digest "594599ea0daddd3a29dd2680c977823dc0b0",
+        digest "35801e2c887e3facd276911c51500793bc9d72be",
+        digest "5873cb7bdadbe2c9b29c7828c8e6efc90c0ed071",
+        digest "f229af6c892cf1f42514b3c1df93465013598b45",
+        digest "fea941df7366cd1905e38be6dd88ef52260905eb",
+        digest "e51c75a309ef0a9b97fff7f7a1081bb75a72f130",
+        digest "62fd59a29cfd806e0b71b85c897b70f156874d29",
+        digest "7f082f7fa58f1f329c916b679c867d1c5375cde0",
+        digest "cdf6fcc1b17cd02279dd4ce85a7711a1b09a9ff1",
+        digest "925bb78bc9b539804c617aceef136456152f7647",
+        digest "efee214ca03d88594f2f9ca3c54a411f958fada7",
       ]
 
     # The first chain start of top leaf 0
@@ -387,27 +388,50 @@ suite "leanSPHINCS keys and signatures":
       signingKey.sk.skSeed,
     )
     states.shakeGroup(1, chains)
-    check chains[0][0].toHex() == "17b9a5ceeeac399574f3d02b7108b19d3eb2"
+    check chains[0][0].toHex() == "642408f4f01a12555fa5dfed98b6d5eed4a2dbc1"
 
-    # The randomizer: the first from R0 on that lands in the kept leaves, at R0 + 52
+    # The randomizer: the first from R0 on that lands in the kept leaves, at R0 + 876
     let
       sk = signingKey.sk
       r0 = randomizerBase(sk.skPrf, sk.pkSeed, SpecMessage)
       found =
         findRandomizer(digestInput(sk.pkSeed, signingKey.root, SpecMessage), r0, 10)
     check:
-      r0.toHex() == "7ae0291285c9a798a61f90bf65f48c9ad05b"
+      r0.toHex() == "c469a3c866d8b9174ff3d1bebc9a4e63aaff435d"
       found.isSome()
-      found.get().r.toHex() == "7ae0291285c9a798a61f90bf65f48c9ad08f"
-      found.get().r == r0.plus(52)
+      found.get().r.toHex() == "c469a3c866d8b9174ff3d1bebc9a4e63aaff46c9"
+      found.get().r == r0.plus(876)
     signingKey.clear()
 
-    # R counts big-endian, modulo 2^144
+    # R counts big-endian, modulo 2^160
     check:
-      digest("0000000000000000000000000000000000ff").plus(1) ==
-        digest("000000000000000000000000000000000100")
-      digest("ffffffffffffffffffffffffffffffffffff").plus(2) ==
-        digest("000000000000000000000000000000000001")
+      digest("00000000000000000000000000000000000000ff").plus(1) ==
+        digest("0000000000000000000000000000000000000100")
+      digest("ffffffffffffffffffffffffffffffffffffffff").plus(2) ==
+        digest("0000000000000000000000000000000000000001")
+
+  test "The last group of FORS trees is one tree: nothing is written past it":
+    # 17 trees in groups of up to 4. Checks are off: a whole group there would
+    # overwrite what follows the caller's buffer.
+    const Last = ForsTrees - 1
+    let sk = specSecretKey().expanded()
+    var group, last: array[Width, ForsSecrets]
+    for tree in last.mitems:
+      for secret in tree.mitems:
+        for b in secret.mitems:
+          b = 0xFF
+    let untouched = last[1]
+
+    group.forsSecrets(sk, Idx, Last - Width + 1) # a whole group, the same tree last
+    last.toOpenArray(0, 0).forsSecrets(sk, Idx, Last)
+    let
+      sameSecrets = last[0] == group[Width - 1]
+      restUntouched =
+        last[1] == untouched and last[2] == untouched and last[3] == untouched
+    check:
+      ForsTrees mod Width == 1
+      sameSecrets
+      restUntouched
 
   test "Known answers: key_gen":
     for c in cases("key_gen"):
@@ -787,10 +811,10 @@ suite "leanSPHINCS on a taskpool":
     tp.shutdown()
 
   test "The automated profile: its known answer, its signatures, and the standard one":
-    # Its key is ~145 million permutations: a few seconds on 4 threads
+    # Its key is ~644 million permutations, ~45 s of one M4 core: on every core
     let kat = known("automated", "nimbus_automated")
     var
-      tp = Taskpool.new(numThreads = 4)
+      tp = Taskpool.new(numThreads = max(4, countProcessors()))
       signingKey, standardKey: LeanSphincsSigningKey
       pk, standardPk: LeanSphincsPublicKey
       signature: LeanSphincsSignature

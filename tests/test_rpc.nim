@@ -453,8 +453,8 @@ proc generateBlock(env: var TestEnv) =
 
   xp.removeNewBlockTxs(blk)
 
-  env.txHash = tx1.computeTxHash
-  env.contractTxHash = tx3.computeTxHash
+  env.txHash = computeTxHash(tx1)
+  env.contractTxHash = computeTxHash(tx3)
   env.blockHash = blk.header.computeBlockHash
   chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
 
@@ -514,6 +514,17 @@ const
     BUILDER_DEPOSIT_CONTRACT_ADDRESS,
     BUILDER_EXIT_CONTRACT_ADDRESS,
   ]
+  bogotaSystemContracts = [
+    BEACON_ROOTS_ADDRESS,
+    DEPOSIT_CONTRACT_ADDRESS,
+    CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS,
+    HISTORY_STORAGE_ADDRESS,
+    WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
+    BUILDER_DEPOSIT_CONTRACT_ADDRESS,
+    BUILDER_EXIT_CONTRACT_ADDRESS,
+    BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+    VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+  ]
 
 createRpcSigsFromNim(RpcClient, EthJson):
   proc web3_clientVersion(): string
@@ -524,6 +535,10 @@ createRpcSigsFromNim(RpcClient, EthJson):
   proc admin_nodeInfo(): NodeInfo
   proc admin_peers(): seq[PeerInfo]
   proc eth_maxPriorityFeePerGas(): Quantity
+
+# nim-web3 still has the old result of this method, the bare bytes.
+createSingleRpcSig(RpcClient, "eth_signTransactionObject", EthJson):
+  proc eth_signTransaction(args: TransactionArgs): RpcSignTransactionResult
 
 proc rpcMain*() =
   template checkError(call: untyped, expected: int) =
@@ -771,7 +786,7 @@ proc rpcMain*() =
       let pending = await client.eth_getTransactionCount(signer, blockId("pending"))
       check pending == w3Qty(uint64(head) + 1)
 
-      env.txPool.removeTx(tx.computeTxHash)
+      env.txPool.removeTx(computeTxHash(tx))
 
     test "eth_getBlockTransactionCountByHash":
       let res = await client.eth_getBlockTransactionCountByHash(env.blockHash)
@@ -827,22 +842,25 @@ proc rpcMain*() =
           FixedBytes[32](2345.u256.toBytesBE)
 
     test "eth_sign":
-      let msg = "hello world"
-      let msgBytes = @(msg.toOpenArrayByte(0, msg.len-1))
-
       expect RpcResponseError:
-        discard await client.eth_sign(contractAddress, msgBytes)
+        discard await client.eth_sign(contractAddress, "hello world".toBytes)
 
-      let res = await client.eth_sign(signer, msgBytes)
-      let sig = Signature.fromRaw(res).tryGet()
-
-      # now let us try to verify signature
-      let msgData  = "\x19Ethereum Signed Message:\n" & $msg.len & msg
-      let msgDataBytes = @(msgData.toOpenArrayByte(0, msgData.len-1))
-      let msgHash = await client.web3_sha3(msgDataBytes)
-      let pubkey = recover(sig, SkMessage(msgHash.data)).tryGet()
-      let recoveredAddr = pubkey.toCanonicalAddress()
-      check recoveredAddr == signer # verified
+      # Verify the signatures with the ecrecover precompile, as a contract would.
+      const ecRecoverAddress = address"0x0000000000000000000000000000000000000001"
+      var vValues: set[byte]
+      for msg in ["", "hello world", "gr\u00fc\u00dfe", "a", "b", "c", "d"]:
+        let
+          res = await client.eth_sign(signer, msg.toBytes)
+          msgHash = await client.web3_sha3(
+            ("\x19Ethereum Signed Message:\n" & $msg.len & msg).toBytes)
+        check res.len == 65
+        vValues.incl res[64]
+        let
+          input = @(msgHash.data) & res[64].u256.toBytesBE.toSeq & res[0 ..< 64]
+          output = await client.eth_call(TransactionArgs(
+            to: Opt.some(ecRecoverAddress), input: Opt.some(input)), "latest")
+        check output == newSeq[byte](12) & @(signer.data)
+      check vValues == {27'u8, 28'u8}
 
     test "eth_signTransaction, eth_sendTransaction":
       let unsignedTx = TransactionArgs(
@@ -854,12 +872,55 @@ proc rpcMain*() =
         nonce: Opt.some(4.Quantity)
         )
 
-      let signedTxBytes = await client.eth_signTransaction(unsignedTx)
+      let signedTxBytes = (await client.eth_signTransactionObject(unsignedTx)).raw
       let signedTx = rlp.decode(signedTxBytes, Transaction)
       check signer == signedTx.recoverSender().expect("valid signature") # verified
 
       let txHash = await client.eth_sendTransaction(unsignedTx)
       check txHash == keccak256(signedTxBytes)
+
+    test "eth_signTransaction returns the raw transaction and its fields":
+      let
+        base = TransactionArgs(
+          `from`: Opt.some(signer),
+          to: Opt.some(contractAddress),
+          gas: Opt.some(w3Qty(100000'u)),
+          value: Opt.some(100.u256),
+          nonce: Opt.some(7.Quantity),
+          input: Opt.some(@[1'u8, 2, 3]))
+        accessList = @[AccessPair(
+          address: contractAddress, storageKeys: @[1.u256.to(Bytes32)])]
+      var
+        create = base
+        accessListTx = base
+        feeTx = base
+        blobTx = base
+        codeTx = base
+      create.to = Opt.none(addresses.Address)
+      accessListTx.accessList = Opt.some(accessList)
+      feeTx.maxFeePerGas = Opt.some(30_000_000_000'u64.u256)
+      feeTx.maxPriorityFeePerGas = Opt.some(2.u256)
+      blobTx.maxFeePerGas = feeTx.maxFeePerGas
+      blobTx.maxFeePerBlobGas = Opt.some(5.u256)
+      blobTx.blobVersionedHashes = Opt.some(@[hash32"0x0100000000000000000000000000000000000000000000000000000000000001"])
+      codeTx.maxFeePerGas = feeTx.maxFeePerGas
+      codeTx.authorizationList = Opt.some(@[Authorization(
+        chainId: env.chainId, address: contractAddress,
+        r: 1.u256, s: 2.u256)])
+
+      for (args, txType) in [(base, TxLegacy), (create, TxLegacy),
+          (accessListTx, TxEip2930), (feeTx, TxEip1559),
+          (blobTx, TxEip4844), (codeTx, TxEip7702)]:
+        let
+          signed = await client.eth_signTransactionObject(args)
+          signedTx = rlp.decode(signed.raw, Transaction)
+        check:
+          signedTx.txType == txType
+          signedTx.recoverSender().expect("valid signature") == signer
+          signed.tx.`from` == signer
+          signed.tx.hash == keccak256(signed.raw)
+          # The fields are the ones of the raw transaction
+          RlpBuf.encode(to(signed.tx, Transaction)) == signed.raw
 
     test "eth_sendRawTransaction":
       let unsignedTx = TransactionArgs(
@@ -871,7 +932,7 @@ proc rpcMain*() =
         nonce: Opt.some(5.Quantity)
         )
 
-      let signedTxBytes = await client.eth_signTransaction(unsignedTx)
+      let signedTxBytes = (await client.eth_signTransactionObject(unsignedTx)).raw
       let signedTx = rlp.decode(signedTxBytes, Transaction)
       check signer == signedTx.recoverSender().expect("valid signature") # verified
 
@@ -888,7 +949,7 @@ proc rpcMain*() =
     test "eth_signTransaction, eth_sendTransaction without from":
       let args = TransactionArgs(to: Opt.some(contractAddress))
       expect RpcResponseError:
-        discard await client.eth_signTransaction(args)
+        discard await client.eth_signTransactionObject(args)
       expect RpcResponseError:
         discard await client.eth_sendTransaction(args)
 
@@ -900,8 +961,8 @@ proc rpcMain*() =
           gas: Opt.some(w3Qty(100000'u)),
           value: Opt.some(100.u256))
         pending = await client.eth_getTransactionCount(signer, blockId("pending"))
-        signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
-      check signedTx.nonce == AccountNonce(pending)
+        signed = await client.eth_signTransactionObject(args)
+      check signed.tx.nonce == pending
 
     test "eth_signTransaction, eth_sendTransaction with a chainId":
       var args = TransactionArgs(
@@ -910,15 +971,15 @@ proc rpcMain*() =
         gas: Opt.some(w3Qty(100000'u)),
         value: Opt.some(100.u256),
         chainId: Opt.some(env.chainId))
-      let signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
-      check signedTx.chainId == env.chainId
+      let signed = await client.eth_signTransactionObject(args)
+      check signed.tx.chainId == Opt.some(env.chainId)
 
       for chainId in [0.u256, env.chainId + 1.u256, env.chainId + (1.u256 shl 64)]:
         args.chainId = Opt.some(chainId)
         let msg = "chainId does not match node's (have=" & $chainId &
           ", want=" & $env.chainId & ")"
         try:
-          discard await client.eth_signTransaction(args)
+          discard await client.eth_signTransactionObject(args)
           check false
         except RpcResponseError as exc:
           check msg in $exc.data
@@ -1427,6 +1488,16 @@ proc rpcMain*() =
       expect RpcResponseError:
         discard await client.eth_getBlockByNumber($1, true)
 
+    test "eth_getHeaderByNumber":
+      for tag in ["latest", "0x1"]:
+        let res = await client.call("eth_getHeaderByNumber", %[%tag], EthJson)
+        check parseJson(res.string){"hash"}.getStr == env.blockHash.to0xHex
+
+      # No pending block, and the case of the tag does not matter
+      for tag in ["pending", "Pending"]:
+        let res = await client.call("eth_getHeaderByNumber", %[%tag], EthJson)
+        check res.string == "null"
+
     test "eth_getTransactionByHash":
       let res = await client.eth_getTransactionByHash(env.txHash)
       check res.isNil.not
@@ -1546,7 +1617,7 @@ proc rpcMain*() =
         checkError prunedClient.debug_getRawReceipts(id), 4444
         checkError prunedClient.debug_getRawBlock(id), 4444
 
-      let txHash = getBlockBody4514995().transactions[0].computeTxHash
+      let txHash = computeTxHash(getBlockBody4514995().transactions[0])
       checkError prunedClient.eth_getTransactionReceipt(txHash), 4444
 
       # The body of the parent is stored, but its receipts are not
@@ -1565,12 +1636,14 @@ proc rpcMain*() =
         header = getBlockHeader4514995()
         number = blockId(header.number)
         hash = header.computeBlockHash
-        txHash = getBlockBody4514995().transactions[0].computeTxHash
+        txHash = computeTxHash(getBlockBody4514995().transactions[0])
       checkError prunedClient.eth_getBlockByHash(hash, false), 4444
       checkError prunedClient.eth_getBlockByNumber(number, true), 4444
       checkError prunedClient.eth_getBlockByNumber("latest", false), 4444
       checkError prunedClient.eth_getBlockTransactionCountByHash(hash), 4444
       checkError prunedClient.eth_getBlockTransactionCountByNumber(number), 4444
+      checkError prunedClient.eth_getUncleCountByBlockHash(hash), 4444
+      checkError prunedClient.eth_getUncleCountByBlockNumber(number), 4444
       checkError prunedClient.eth_getUncleByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
       checkError prunedClient.eth_getUncleByBlockNumberAndIndex(number, w3Qty(0'u64)), 4444
       checkError prunedClient.eth_getTransactionByBlockHashAndIndex(hash, w3Qty(0'u64)), 4444
@@ -1584,6 +1657,7 @@ proc rpcMain*() =
       # Its transactions are known to be none, but the block is not complete
       let number = blockId(getBlockHeader4514995().number - 2)
       checkError fixtureClient.eth_getBlockByNumber(number, false), 4444
+      checkError fixtureClient.eth_getUncleCountByBlockNumber(number), 4444
       check:
         (await fixtureClient.eth_getBlockTransactionCountByNumber(number)) == w3Qty(0'u64)
         (await fixtureClient.eth_getTransactionByBlockNumberAndIndex(number, w3Qty(0'u64))).isNil
@@ -1596,6 +1670,8 @@ proc rpcMain*() =
           (await prunedClient.eth_getBlockByNumber(id, false)).isNil
           (await prunedClient.call("eth_getBlockTransactionCountByNumber",
             %[%("0x" & number.u256.toHex)], EthJson)).string == "null"
+          (await prunedClient.call("eth_getUncleCountByBlockNumber",
+            %[%("0x" & number.u256.toHex)], EthJson)).string == "null"
           (await prunedClient.eth_getUncleByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
           (await prunedClient.eth_getTransactionByBlockNumberAndIndex(id, w3Qty(0'u64))).isNil
 
@@ -1604,13 +1680,18 @@ proc rpcMain*() =
         (await prunedClient.eth_getBlockByHash(unknown, false)).isNil
         (await prunedClient.call("eth_getBlockTransactionCountByHash",
           %[%unknown.to0xHex], EthJson)).string == "null"
+        (await prunedClient.call("eth_getUncleCountByBlockHash",
+          %[%unknown.to0xHex], EthJson)).string == "null"
         (await prunedClient.eth_getTransactionByBlockHashAndIndex(unknown, w3Qty(0'u64))).isNil
       checkError prunedClient.debug_getRawTransaction(unknown), -32000
 
       # The methods by number do not take a hash, even of a pruned block
       let byHash = BlockTag(
         kind: bidHash, hash: getBlockHeader4514995().computeBlockHash)
-      check (await prunedClient.eth_getBlockByNumber(byHash, false)).isNil
+      check:
+        (await prunedClient.eth_getBlockByNumber(byHash, false)).isNil
+        (await prunedClient.call("eth_getUncleCountByBlockNumber",
+          %[%byHash.hash.to0xHex], EthJson)).string == "null"
 
     test "blocks without transactions have no receipts to prune":
       for (c, number) in [
@@ -2371,6 +2452,8 @@ proc rpcMain*() =
           res.uncles.len == 0
 
       check:
+        (await client.eth_getUncleCountByBlockHash(blockHash)) == w3Qty(1'u64)
+        (await client.eth_getUncleCountByBlockNumber(blockId(3))) == w3Qty(1'u64)
         (await client.eth_getUncleByBlockHashAndIndex(blockHash, w3Qty(1'u64))).isNil
         (await client.eth_getUncleByBlockNumberAndIndex(blockId(3), w3Qty(1'u64))).isNil
 
@@ -2378,6 +2461,8 @@ proc rpcMain*() =
         # Missing uncles read back as an empty list
         doAssert chain.baseTxFrame.del(
           genericHashKey(blk.header.ommersHash).toOpenArray).isOk
+        checkError client.eth_getUncleCountByBlockHash(blockHash), 4444
+        checkError client.eth_getUncleCountByBlockNumber(blockId(3)), 4444
         checkError client.eth_getUncleByBlockHashAndIndex(blockHash, w3Qty(0'u64)), 4444
         checkError client.eth_getUncleByBlockNumberAndIndex(blockId(3), w3Qty(0'u64)), 4444
 
@@ -2471,7 +2556,7 @@ proc rpcMain*() =
     test "transactions are looked up on the head chain":
       for blk in [block1, block2]:
         let
-          txHash = blk.transactions[0].computeTxHash
+          txHash = computeTxHash(blk.transactions[0])
           blockHash = blk.header.computeBlockHash
           receipt = await client.eth_getTransactionReceipt(txHash)
           tx = await client.eth_getTransactionByHash(txHash)
@@ -2491,7 +2576,7 @@ proc rpcMain*() =
       let
         acc = env.am[].getAccount(signer).tryGet()
         tx = env.makeTx(acc.privateKey, Opt.some(zeroAddress), 1.u256, 30_000_000_000'u64)
-        txHash = tx.computeTxHash
+        txHash = computeTxHash(tx)
       check env.txPool.addTx(tx).isOk
       env.txPool.timestamp = block2.header.timestamp + 1
       let
@@ -2517,6 +2602,37 @@ proc rpcMain*() =
       check chain.forkChoice(blockHash, zeroHash32).isOk
       let receipt = await client.eth_getTransactionReceipt(txHash)
       check not receipt.isNil and receipt.blockHash == blockHash
+
+    test "a transaction of the head chain that is still in the pool is not pending":
+      # Only a new payload removes its transactions from the pool. A block that
+      # the syncer imports does not.
+      let
+        acc = env.am[].getAccount(signer).tryGet()
+        tx = env.makeTx(acc.privateKey, Opt.some(zeroAddress), 1.u256, 30_000_000_000'u64)
+        txHash = tx.computeTxHash
+        parent = chain.headHeader
+      check env.txPool.addTx(tx).isOk
+      env.txPool.timestamp = parent.timestamp + 1
+      let
+        blk = env.txPool.assembleBlock(parent.computeBlockHash).expect("block").blk
+        blockHash = blk.header.computeBlockHash
+      check:
+        blk.transactions == @[tx]
+        (await chain.importBlock(blk)).isOk
+
+      # Before the fork choice update the block is not on the head chain
+      let pending = await client.eth_getTransactionByHash(txHash)
+      check not pending.isNil and pending.blockHash.isNone
+
+      check:
+        chain.forkChoice(blockHash, zeroHash32).isOk
+        env.txPool.contains(txHash)
+      let
+        mined = await client.eth_getTransactionByHash(txHash)
+        receipt = await client.eth_getTransactionReceipt(txHash)
+      check:
+        not mined.isNil and mined.blockHash == Opt.some(blockHash)
+        not receipt.isNil and receipt.blockHash == blockHash
 
     env.close()
 
@@ -2624,6 +2740,11 @@ proc rpcMain*() =
           FrameReceipt(status: firstStatus, gasUsed: 30, stateGasUsed: 12, logs: @[firstLog]),
           FrameReceipt(status: secondStatus, gasUsed: 20, logs: @[secondLog])])
 
+    test "eth_config":
+      let res = await env.client.eth_config()
+      check res.current.chainId == com.chainId
+      check res.current.contractsInConfig(bogotaSystemContracts)
+
     test "a frame transaction receipt reports the logs of its frames":
       let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)
       check res.status == Opt.some(Quantity(1))
@@ -2709,7 +2830,7 @@ proc rpcMain*() =
         discard res
         check false
       except RpcResponseError as exc:
-        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+        check exc.msg == "rpcCallEvm error: invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"
 
     test "frame transaction gas sum wraps 2":
       let
@@ -2729,7 +2850,7 @@ proc rpcMain*() =
         discard res
         check false
       except RpcResponseError as exc:
-        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+        check exc.msg == "rpcCallEvm error: invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"
 
     env.close()
 

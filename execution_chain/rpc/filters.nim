@@ -95,7 +95,7 @@ proc deriveLogs*(
             if txHashes.isSome:
               txHashes.get[i] # cached txHashes
             else:
-              transactions[i].computeTxHash
+              computeTxHash(transactions[i])
           txHashReady = true
 
         let filterLog = FilterLog(

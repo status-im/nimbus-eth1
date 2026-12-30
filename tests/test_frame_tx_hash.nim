@@ -12,31 +12,67 @@ import
   stew/byteutils,
   eth/common,
   eth/rlp,
-  ../execution_chain/core/tx_hash
+  ../execution_chain/common/hardforks,
+  ../execution_chain/core/[eip8141, tx_hash]
 
 const
   # assets/eip-8141/transaction-hash-vectors.json of ethereum/EIPs at
-  # d44d2fd4d748a6b5620529e377349d865e9fc7f0, the EIP-8141 commit of
-  # hegota-devnet-0
+  # 9d3f9505124460a9c2bfe1b5e3a78b052c1b16c1
   vectorsFile = "tests/fixtures/eip8141/transaction-hash-vectors.json"
 
-suite "EIP-8141 transaction hash":
+suite "EIP-8141 hashes":
+  let vectors = parseFile(vectorsFile)
+
+  proc vectorTx(name: string): Transaction =
+    for vector in vectors:
+      if vector["name"].getStr == name:
+        return rlp.decode(
+          hexToSeqByte(vector["rawTransaction"].getStr), Transaction)
+    raiseAssert "no vector " & name
+
   test "the EIP's transaction hash vectors":
-    let vectors = parseFile(vectorsFile)
-    check vectors.len == 5
+    check vectors.len == 13
     for vector in vectors:
       let
         name = vector["name"].getStr
         raw = hexToSeqByte(vector["rawTransaction"].getStr)
-        sigHash = Hash32.fromHex(vector["sigHash"].getStr)
-        txHash = Hash32.fromHex(vector["txHash"].getStr)
         tx = rlp.decode(raw, Transaction)
       checkpoint name
+      if "txHash" in vector:
+        let
+          sigHash = Hash32.fromHex(vector["sigHash"].getStr)
+          wideSigHash = SignatureHash40.fromHex(vector["wideSigHash"].getStr)
+          txHash = Hash32.fromHex(vector["txHash"].getStr)
+        check:
+          computeFrameSignatureHash40(tx) == wideSigHash
+          computeFrameSignatureHash(tx) == sigHash
+          computeTxHash(tx) == txHash
+          computeTxHash(raw) == Result[Hash32, string].ok(txHash)
+      if "payloadHash" in vector:
+        let payloadHash = Hash32.fromHex(vector["payloadHash"].getStr)
+        check:
+          computeWireHash(tx) == payloadHash
+          getEncodedLengthAndTxHashes(tx) == (raw.len, TxHashes(
+            txHash: computeTxHash(tx), wireHash: payloadHash))
+
+  test "replacing a proof changes the payload hash only":
+    let mixed = vectorTx("mixed")
+    for name in ["replace-sighash-proof", "replace-explicit-proof"]:
+      let replaced = vectorTx(name)
+      checkpoint name
       check:
-        computeFrameSignatureHash(tx) == sigHash
-        computeTxHash(tx) == txHash
-        computeTxHash(raw) == Result[Hash32, string].ok(txHash)
-        getEncodedLengthAndTxHash(tx) == (raw.len, txHash)
+        computeTxHash(replaced) == computeTxHash(mixed)
+        computeWireHash(replaced) != computeWireHash(mixed)
+
+  test "a transaction that sets the elided flag is invalid":
+    for name in ["mixed-stripped", "elided-flag-set"]:
+      let tx = vectorTx(name)
+      checkpoint name
+      check:
+        (tx.frames[0].flags and 0x40) != 0
+        validateTxEip8141(tx, Bogota, tx.sender).isErr
+    let valid = vectorTx("mixed")
+    check validateTxEip8141(valid, Bogota, valid.sender).isOk
 
   test "a proof frame shorter than its claim is hashed, not read out of bounds":
     let
@@ -56,8 +92,9 @@ suite "EIP-8141 transaction hash":
             mode: 1, flags: 3, gasLimit: 50_000, data: @[1'u8, 2]),
         ])
     check:
+      computeFrameSignatureHash40(tx) == SignatureHash40.fromHex(
+        "0xa48c839497717c454a55a2f3fc94412e1cba91608a5fb71fd9ec0b14c210b5eba4cffef2a0a7ca8f")
       computeFrameSignatureHash(tx) ==
-        hash32"0xfc91183e2ae6dbca4875cd2c4f083911d26634cb78b7800408c7c2ff283cffdc"
-      computeTxHash(tx) ==
-        hash32"0xe632c3bfdf94f443732ebbc031ab8c5493f75380cc077c4be187d674c2e264b3"
-
+        hash32"0xa48c839497717c454a55a2f3fc94412e1cba91608a5fb71fd9ec0b14c210b5eb"
+      computeTxHash(tx) == computeFrameSignatureHash(tx)
+      computeWireHash(tx) == keccak256(RlpBuf.encode(tx))

@@ -47,7 +47,7 @@ type
     ## - It cannot be copied: a copy would be one more secret to clear.
     ## - Threads: many may sign with it at once. `init`, `initParallel` and
     ##   `clear` only while none does: `clear` frees what they read.
-    ## - Its nodes: 37 KiB for the standard profile, 9 MiB for the automated one.
+    ## - Its nodes: 40 KiB for the standard profile, 40 MiB for the automated one.
     sk: ExpandedKey
     keptHeight: int # b
     kept: seq[Digest] # every level of the kept part, leaves first; empty: not prepared
@@ -65,7 +65,7 @@ func prepared(signingKey: LeanSphincsSigningKey): bool =
 # WOTS+C, the one-time signature
 # ------------------------------------------------------------
 #
-# A key signs 36 digits that sum to T.
+# A key signs 40 digits that sum to T.
 # - Two digit strings of equal sum cannot be ordered digit by digit.
 # - So revealing position x_i on every chain gives a forger nothing.
 # Most values do not encode: the signer searches for a counter that does,
@@ -155,7 +155,7 @@ func walkChains(
 func wotsChains(
     chains: var openArray[byte], sk: ExpandedKey, key: OtsKey, value: Digest
 ) =
-  ## The 36 chain values that signed digits open, written into `chains`:
+  ## The 40 chain values that signed digits open, written into `chains`:
   ## chain i from its secret up to position `digits[i]`.
   var
     states: array[Width, State]
@@ -174,7 +174,7 @@ func wotsSign(
   ## and its counter, returned.
   ## - The counter is the LEAST admissible one: a resumed or randomized search
   ##   would sign two incomparable digit strings with one key.
-  ## - None only if no counter of the 2^32 is admissible: about 2^-3600000.
+  ## - None only if no counter of the 2^32 is admissible: about 2^-3070000.
   let
     enc = encoder(sk.pkSeed, key, message)
     counter = wotsSearch(enc, 0, uint32(Attempts - 1)).valueOr:
@@ -205,7 +205,7 @@ func wotsLeaf(
 func wotsPublicLeaves(sk: ExpandedKey, first: OtsKey): array[Width, Digest] =
   ## The Merkle leaves of `Width` one-time keys, from `first` on in its tree:
   ## T_v over each key's chain ends.
-  ## Their 551 permutations each go in a group, one of each key.
+  ## Their 613 permutations each go in a group, one of each key.
   var
     inputs {.noinit.}: array[Width, array[Prefix + V * N, byte]] # T_v's
     values {.noinit.}: array[Width, ChainValues]
@@ -342,27 +342,30 @@ func treeFold(
 # FORS, the few-time signature
 # ------------------------------------------------------------
 #
-# The instance of bottom leaf `idx` has 16 trees of height 10.
+# The instance of bottom leaf `idx` has 17 trees of height 10.
 # - A tree's 1024 secrets are one SHAKE256 read.
 # - Each leaf is F of a secret.
 # - The message digest picks one leaf per tree.
 # - The signature opens it: its secret, then its path.
-# - The FORS public key is T_k over the 16 roots. The bottom one-time key signs it.
+# - The FORS public key is T_k over the 17 roots. The bottom one-time key signs it.
+#
+# Trees go in groups of up to `Width`: the last group has the one tree left over.
 
 static:
-  doAssert ForsTrees mod Width == 0 and ForsLeaves mod Width == 0
+  doAssert ForsLeaves mod Width == 0
 
 func forsSecrets(
-    secrets: var array[Width, ForsSecrets], sk: ExpandedKey, idx: uint64, first: int
+    secrets: var openArray[ForsSecrets], sk: ExpandedKey, idx: uint64, first: int
 ) =
-  ## The secrets of trees `first ..< first + Width`, read side by side
+  ## The secrets of trees `first ..< first + secrets.len`, read side by side:
+  ## of at most `Width` trees
   let base = forsAdrs(idx, ForsPrf)
   var states: array[Width, State]
-  for i in 0 ..< Width:
+  for i in 0 ..< secrets.len:
     # The address of the tree's first leaf
     states[i] = seeded(sk.pkSeed, forsNodeAdrs(base, first + i, 0, 0), sk.skSeed)
 
-  states.shakeGroup(Width, secrets)
+  states.shakeGroup(secrets.len, secrets)
   states.wipe() # they absorbed S
 
 func forsLeaves(
@@ -406,7 +409,7 @@ func forsSign(
 ): Digest =
   ## Instance `idx`'s openings at `leaves`, written into `openings`.
   ## Returns the FORS public key.
-  ## Each tree is built once; the secrets of `Width` trees at a time (72 KiB).
+  ## Each tree is built once; the secrets of up to `Width` trees at a time (80 KiB).
   let base = forsAdrs(idx, ForsTree)
   var
     secrets {.noinit.}: array[Width, ForsSecrets]
@@ -414,8 +417,9 @@ func forsSign(
     roots {.noinit.}: array[ForsTrees, Digest]
 
   for first in countup(0, ForsTrees - 1, Width):
-    secrets.forsSecrets(sk, idx, first)
-    for i in 0 ..< Width:
+    let count = min(Width, ForsTrees - first)
+    secrets.toOpenArray(0, count - 1).forsSecrets(sk, idx, first)
+    for i in 0 ..< count:
       let
         c = first + i
         at = c * ForsOpeningSize
@@ -436,26 +440,28 @@ func forsRecover(
     openings: openArray[byte],
 ): Digest =
   ## The FORS public key that the openings reach at `leaves`.
-  ## `Width` trees at a time.
+  ## Up to `Width` trees at a time.
   let base = forsAdrs(idx, ForsTree)
   var
     roots {.noinit.}: array[ForsTrees, Digest]
     states {.noinit.}: array[Width, State]
 
   for first in countup(0, ForsTrees - 1, Width):
+    let count = min(Width, ForsTrees - first)
+
     # The leaves: F of the opened secrets
-    for i in 0 ..< Width:
+    for i in 0 ..< count:
       let c = first + i
       states[i] = seeded(
         pkSeed,
         forsNodeAdrs(base, c, 0, leaves[c]),
         openings.readDigest(c * ForsOpeningSize),
       )
-    var nodes = states.hashGroup(Width, FLen)
+    var nodes = states.hashGroup(count, FLen)
 
     # Up the paths: H of each node and its sibling, in the path's order
     for z in 0 ..< ForsHeight:
-      for i in 0 ..< Width:
+      for i in 0 ..< count:
         let
           c = first + i
           e = leaves[c] shr z
@@ -466,9 +472,9 @@ func forsRecover(
             hInput(pkSeed, adrs, nodes[i], sibling)
           else:
             hInput(pkSeed, adrs, sibling, nodes[i])
-      nodes = states.hashGroup(Width, HLen)
+      nodes = states.hashGroup(count, HLen)
 
-    for i in 0 ..< Width:
+    for i in 0 ..< count:
       roots[first + i] = nodes[i]
 
   forsKey(pkSeed, idx, roots)
@@ -527,8 +533,8 @@ func findRandomizer(
 ): Opt[tuple[r: Digest, digest: MessageDigest]] =
   ## The first of R0, R0 + 1, ... whose index lands in the kept leaves,
   ## with its digest. Tries them in groups, in order.
-  ## - Standard profile: 256 tries on average. Automated: every one lands.
-  ## - None only if none of 2^32 lands: about 2^-24000000, standard.
+  ## - Standard profile: 1024 tries on average. Automated: every one lands.
+  ## - None only if none of 2^32 lands: about 2^-6050000, standard.
   ## - Variable-time: the time reveals the number of tries i, roughly, so R0.
   ##   Harmless, see the facade's "Timing".
   var
@@ -635,11 +641,11 @@ func sign*(
     signingKey: LeanSphincsSigningKey,
     message: array[LeanSphincsMessageSize, byte],
 ): bool =
-  ## Sign a 36-byte message.
+  ## Sign a 40-byte message.
   ## - Deterministic: the same key and message give the same signature.
   ## - Its time reveals R0, roughly: harmless, see the facade's "Timing".
   ## - Builds the FORS instance and the two trees below the top one,
-  ##   with about 115 KiB of stack.
+  ##   with about 130 KiB of stack.
   ## - False if the signing key is not prepared, or cleared.
   ## - Else false only if a search of the signer finds nothing in 2^32 tries:
   ##   negligible. The signature is then incomplete.
@@ -691,7 +697,7 @@ func sign*(
 
 func verifyRaw*(publicKey, message, signature: openArray[byte]): bool =
   ## Verify raw bytes, e.g. slices of a precompile's input, without copies.
-  ## - False if a length is wrong: 36, 36 and 5646 bytes, as the spec says.
+  ## - False if a length is wrong: 40, 40 and 6772 bytes, as the spec says.
   ## - Of any profile. Variable-time: everything it computes is public.
 
   # Checks are off in this module: these keep every read in bounds
@@ -742,7 +748,7 @@ func verify*(
     message: array[LeanSphincsMessageSize, byte],
     signature: LeanSphincsSignature,
 ): bool =
-  ## Verify a signature of a 36-byte message, of any profile.
+  ## Verify a signature of a 40-byte message, of any profile.
   ## Variable-time: everything it computes is public.
   verifyRaw(publicKey.raw, message, signature.raw)
 

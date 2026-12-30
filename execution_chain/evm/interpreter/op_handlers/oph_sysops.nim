@@ -155,7 +155,8 @@ proc selfDestructEIP2929Op(cpt: VmCpt): EvmResultVoid =
   ok()
 
 proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
-  ## selfDestructEIP2929 (auto generated comment)
+  ## 0xff, sends the balance to the beneficiary and halts. From Bogota on it
+  ## is the `SENDALL` of EIP-4758, which never deletes the account.
   ? cpt.checkInStaticContext()
 
   let beneficiary = ? cpt.stack.popAddress()
@@ -196,6 +197,20 @@ proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
   cpt.selfDestruct(beneficiary)
   ok()
 
+func isBeingCreated(cpt: VmCpt, authority: Address): bool =
+  # EIP-7851: "An account is being created from the start of its initcode,
+  # run by a `CREATE`, `CREATE2`, or contract-creation transaction, until
+  # that creation completes. Its code is then empty, so only its initcode
+  # frame and the frames reached from that frame through `DELEGATECALL` or
+  # `CALLCODE` execute with it as the current execution-context address."
+  var c = cpt
+  while c.msg.kind in {CallKind.DelegateCall, CallKind.CallCode}:
+    if c.parent.isNil:
+      return false
+    c = c.parent
+  c.msg.kind in {CallKind.Create, CallKind.Create2} and
+    c.msg.currentTarget == authority
+
 proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
   ## 0xa7, EIP-7851: records an ECDSA-disabled delegation of the executing
   ## account, written when the top-level frame ends, and exits the call
@@ -208,9 +223,10 @@ proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
   let
     delegateAddress = ? cpt.stack.popAddress()
     authority = cpt.msg.currentTarget
+    beingCreated = cpt.isBeingCreated(authority)
     code = cpt.getCode(authority)
 
-  if code.parseDelegationAddress(cpt.fork).isNone:
+  if not beingCreated and code.parseDelegationAddress(cpt.fork).isNone:
     return err(opErr(SelfDelegateWithoutDelegation))
   if delegateAddress == zeroAddress:
     return err(opErr(SelfDelegateToInvalidDelegate))
@@ -218,12 +234,15 @@ proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
   let
     ledger = cpt.vmState.ledger
     indicator = @(addressToDisabledDelegation(delegateAddress))
-    current = ledger.getPendingDelegation(authority).valueOr:
-      code.bytes()
 
-  if current != indicator:
-    ? cpt.gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS,
-        "EIP-7851: SetSelfDelegate write")
+  # The creation deposits the indicator of an account being created, and
+  # charges it as a code deposit.
+  if not beingCreated:
+    let current = ledger.getPendingDelegation(authority).valueOr:
+      code.bytes()
+    if current != indicator:
+      ? cpt.gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS,
+          "EIP-7851: SetSelfDelegate write")
 
   ledger.setPendingDelegation(authority, indicator)
   ok()
@@ -287,7 +306,7 @@ const
     (opCode: SelfDestruct, ## 0xff, EIP2929: self destruct, Berlin and later
      forks: VmOpAmsterdamAndLater,
      name: "selfDestructEIP8037",
-     info: "EIP8037: Halt execution and register account for later deletion",
+     info: "EIP8037: Halt execution and send the balance to the beneficiary",
      exec: selfDestructEIP8037Op),
 
     (opCode: SetSelfDelegate, ## 0xa7, EIP-7851 The opcode updates only authority

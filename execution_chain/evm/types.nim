@@ -70,6 +70,9 @@ type
     depositReqs*      : seq[byte] # EIP-6110
     refundCounter*    : int64    # Global refundCounter counter
     transientStorage* : TransientStorage
+    vouchStorage*     : TransientStorage
+      ## EIP-8565: follows the rules of transient storage, except that it
+      ## lasts across the frames of a frame transaction.
     balTracker*       : BlockAccessListTrackerRef
 
   Computation* = ref object
@@ -84,6 +87,7 @@ type
     returnData*:            seq[byte]
     logEntries*:            seq[Log]
     transientSnapshot*:     TransientSnapshot
+    vouchSnapshot*:         TransientSnapshot
     transientAddressHash*:  uint64
     error*:                 Error
     savePoint*:             LedgerSpRef

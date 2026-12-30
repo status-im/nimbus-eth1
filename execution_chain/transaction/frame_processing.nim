@@ -22,46 +22,13 @@ import
   ../evm/interpreter_dispatch,
   ../evm/protocol_verifiers,
   ../core/eip8141,
-   ./call_types
+  ./call_types,
+  ./frame_default_code
 
 from ../core/eip4844 import getBlobBaseFee, getTotalBlobGas
-from ../core/eip7702 import parseDelegationAddress, addressToDisabledDelegation
-from ../core/eip8037 import CREATE_ACCOUNT_STATE_GAS, AUTH_BASE_STATE_GAS
-
-proc provesSecp256k1Signature(vmState: BaseVMState, address: Address): bool =
-  provesClaim(
-    vmState.getTransaction()[],
-    vmState.signatureHash,
-    SECP256K1_VERIFIER_ADDRESS.to(Bytes32),
-    address.to(Bytes32),
-    vmState.signatureHash.Bytes32
-  )
-
-proc provesDefaultCodeSignature(vmState: BaseVMState,
-                                frame: TransactionFrame,
-                                resolvedTarget: Address): bool =
-  if frame.data.len != 0:
-    return false
-  provesSecp256k1Signature(vmState, resolvedTarget)
-
-proc executeDefaultVerifyCode(vmState: BaseVMState,
-                              frame: TransactionFrame,
-                              resolvedTarget: Address): EvmResult[uint] =
-  let
-    allowedScope = frame.flags.uint and APPROVE_SCOPE_MASK
-
-  # The frame is not allowed to approve anything.
-  if allowedScope == 0:
-    return ok(FRAME_STATUS_FAILURE)
-
-  if not vmState.provesDefaultCodeSignature(frame, resolvedTarget):
-    return ok(FRAME_STATUS_FAILURE)
-
-  let approved = ? vmState.attemptApproval(frame, allowedScope, resolvedTarget)
-  if not approved:
-    return ok(FRAME_STATUS_FAILURE)
-
-  ok(FRAME_STATUS_SUCCESS)
+from ../core/eip7702 import parseDelegationAddress
+from ../core/eip8037 import CREATE_ACCOUNT_STATE_GAS
+from ../evm/message import getDelegatedCode
 
 func gasAccountCheck(ledger: LedgerRef; address: Address): GasInt =
   if not ledger.inAccessList(address):
@@ -101,12 +68,13 @@ proc resolveDelegatedCodeAddress(vmState: BaseVMState,
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(delegateTo)
-  ok(vmState.readOnlyLedger.getCode(delegateTo))
+  ok(vmState.getDelegatedCode(delegateTo))
 
 proc createEVMFromFrame(vmState: BaseVMState,
                         frame: TransactionFrame,
                         gasMeter: var GasMeter,
-                        resolvedTarget: Address): EvmResult[Computation] =
+                        resolvedTarget: Address,
+                        runsDefaultCode: bool): EvmResult[Computation] =
   let
     ledger = vmState.ledger
 
@@ -130,50 +98,16 @@ proc createEVMFromFrame(vmState: BaseVMState,
 
   msg.borrowData(frame.data)
   let
-    code = ? resolveDelegatedCodeAddress(vmState, msg, gasMeter)
+    # A keyed account's indicator is not followed: nothing is loaded from
+    # `DEFAULT_ACCOUNT`, so it is not accessed.
+    code = if runsDefaultCode: CodeBytesRef()
+           else: ? resolveDelegatedCodeAddress(vmState, msg, gasMeter)
     evm = newComputation(vmState, false, msg, gasMeter, code)
 
   vmState.captureStart(evm, vmState.txCtx.origin, resolvedTarget,
                        false, frame.data,
                        frame.gasLimit, frame.value)
   ok(evm)
-
-const
-  SET_DELEGATE_DATA_LENGTH = 24
-  SET_DELEGATE_SELECTOR = [0xca.byte, 0x5e, 0xb5, 0xe1]
-
-proc executeDefaultSetDelegateCode(
-     vmState: BaseVMState,
-     frame: TransactionFrame,
-     gasMeter: var GasMeter): EvmResult[uint] =
-  ## The set-delegate operation of the default code: `frame.data` is
-  ## `SET_DELEGATE_SELECTOR || delegate`.
-  if frame.data.len != SET_DELEGATE_DATA_LENGTH:
-    return ok(FRAME_STATUS_FAILURE)
-
-  let
-    delegateAddress = Address.copyFrom(frame.data, 4)
-    tx = vmState.getTransaction()
-
-  if delegateAddress == zeroAddress:
-    return ok(FRAME_STATUS_FAILURE)
-
-  if not vmState.provesSecp256k1Signature(tx.sender):
-    return ok(FRAME_STATUS_FAILURE)
-
-  if vmState.ledger.isAccountEmpty(tx.sender):
-    ? vmState.chargeFrameStateGas(CREATE_ACCOUNT_STATE_GAS,
-        "executeDefaultSetDelegateCode new account")
-
-  ? gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS, "executeDefaultSetDelegateCode")
-  ? vmState.chargeFrameStateGas(AUTH_BASE_STATE_GAS,
-      "executeDefaultSetDelegateCode auth base")
-
-  # Written when the frame ends
-  vmState.ledger.setPendingDelegation(tx.sender,
-    addressToDisabledDelegation(delegateAddress))
-
-  ok(FRAME_STATUS_SUCCESS)
 
 proc executeFrame(vmState: BaseVMState,
                   frame: TransactionFrame): int64 =
@@ -211,24 +145,10 @@ proc executeFrame(vmState: BaseVMState,
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(resolvedTarget)
-  let targetCodeHash = ledger.getCodeHash2(resolvedTarget)
-
-  if frame.mode == VERIFY_MODE and
-     resolvedTarget notin PROTOCOL_VERIFIERS and
-     not isPrecompile(vmState.fork, resolvedTarget) and
-     targetCodeHash == EMPTY_CODE_HASH:
-
-    let
-      status = executeDefaultVerifyCode(vmState, frame, resolvedTarget).valueOr:
-        vmState.restoreFrameContext(entrySnapshot)
-        vmState.frameOutcomeFailure(executionBudget)
-        return
-
-    vmState.frameOutcome(status,
-      executionBudget - gasMeter.executionGasLeft,
-      stateBudget - vmState.frameStateGasLeft,
-    )
-    return
+  let
+    runsDefaultCode = vmState.runsDefaultCode(resolvedTarget)
+    operation = if runsDefaultCode: defaultCodeOperation(tx[], frame, resolvedTarget)
+                else: nil
 
   if frame.value.isZero.not:
     if vmState.balTrackerEnabled:
@@ -239,43 +159,18 @@ proc executeFrame(vmState: BaseVMState,
       vmState.frameOutcomeFailure(executionBudget - gasMeter.executionGasLeft)
       return
 
-  func hasSetDelegateSelector(data: openArray[byte]): bool =
-    data.len >= SET_DELEGATE_SELECTOR.len and
-      data.toOpenArray(0, SET_DELEGATE_SELECTOR.len - 1) == SET_DELEGATE_SELECTOR
-
-  if frame.mode == SENDER_MODE and
-      resolvedTarget == tx.sender and
-      targetCodeHash == EMPTY_CODE_HASH and
-      hasSetDelegateSelector(frame.data):
-    let
-      accessListSnapshot = ledger.accessListSnapshot()
-      status = executeDefaultSetDelegateCode(vmState, frame, gasMeter).valueOr:
-        vmState.restoreFrameContext(entrySnapshot)
-        vmState.frameOutcomeFailure(executionBudget)
-        # There will be no self destruct in the access list
-        ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
-        return
-
-    if status == FRAME_STATUS_SUCCESS:
-      vmState.commitPendingDelegations()
-    else:
-      # There will be no self destruct in the access list
-      ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
-
-    vmState.frameOutcome(status,
-      executionBudget - gasMeter.executionGasLeft,
-      stateBudget - vmState.frameStateGasLeft,
-    )
-    return
-
   let
-    evm = createEVMFromFrame(vmState, frame, gasMeter, resolvedTarget).valueOr:
+    evm = createEVMFromFrame(
+        vmState, frame, gasMeter, resolvedTarget, runsDefaultCode).valueOr:
       vmState.restoreFrameContext(entrySnapshot)
       vmState.frameOutcomeFailure(executionBudget)
       return
 
-  # Frame Transaction only execute `call`, not `create`
-  execCallOrCreate(evm)
+  if operation.isNil:
+    # Frame Transaction only execute `call`, not `create`
+    execCallOrCreate(evm)
+  else:
+    evm.execDefaultCode(operation, frame)
 
   if evm.isError:
     # The frame failed: `process_call` rolled its state gas back
@@ -306,6 +201,20 @@ proc executeFrame(vmState: BaseVMState,
     0
 
 proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
+  ## Evaluate a proof frame's verifier, returning whether its claim holds.
+  ##
+  ## The input is the claim, as `resolve_claim` returns it with both length
+  ## bytes, followed by the proof. A protocol verifier is evaluated
+  ## natively: if the frame's gas does not cover the verifier's cost, the
+  ## claim fails without verification, and otherwise it holds if the
+  ## verifier accepts the input. A protocol verifier does not enter the
+  ## block access list. Any other verifier is called in the pure context;
+  ## its claim holds if the call succeeds, whatever it returns.
+  ##
+  ## The frame has its own access sets, holding only the precompiles and
+  ## the protocol verifiers, so a contract verifier is always charged cold
+  ## and nothing stays warm for later frames. A verifier that is a
+  ## precompile, has no code, or has a delegation indicator, fails.
   let
     tx = vmState.getTransaction()
     verifier = resolveFrameTarget(tx[], frame)
@@ -339,13 +248,13 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
     return false
 
   let
-    claim = resolveClaimBytes(frame, vmState.signatureHash)
+    input = verifierInput(frame.data, vmState.signatureHash)
     protocolVerifier = getProtocolVerifier(verifier)
 
   if protocolVerifier.isSome:
     gasMeter.consumeGas(protocolVerifier[].gasCost, "verifyClaim 2").isOkOr:
       return false
-    return protocolVerifier[].verify(claim)
+    return protocolVerifier[].verify(input)
 
   if isPrecompile(vmState.fork, verifier):
     return false
@@ -375,7 +284,7 @@ proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
       flags:             {MsgFlags.Static}
     )
 
-  msg.borrowData(claim)
+  msg.borrowData(input)
   let
     evm = newComputation(vmState, false, msg, gasMeter, code)
 
@@ -388,6 +297,7 @@ type
     firstFrameIndex: int
     stateSnapshot  : LedgerSpRef
     frameSnapshot  : FrameSnapshotRef
+    vouchSnapshot  : TransientSnapshot
     refundCounter  : int64
 
   TransactionOutput = object
@@ -402,6 +312,7 @@ template unrollBatch(vmState: BaseVMState, batch: var AtomicBatch) =
   if vmState.balTrackerEnabled:
     vmState.balTracker.rollbackCallFrame()
   vmState.ledger.rollback(batch.stateSnapshot)
+  vmState.vouchStorage.revert(batch.vouchSnapshot)
   vmState.restoreFrameContext(batch.frameSnapshot)
   vmState.refundCounter = batch.refundCounter
 
@@ -469,6 +380,7 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
         firstFrameIndex: index,
         stateSnapshot  : ledger.beginSavePoint(),
         frameSnapshot  : vmState.copyFrameContext(),
+        vouchSnapshot  : vmState.vouchStorage.snapshot(),
         refundCounter  : vmState.refundCounter,
       ))
 
@@ -502,10 +414,8 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
       vmState.frameOutcome(FRAME_STATUS_SUCCESS, frame.gasLimit, 0)
       continue
 
-    var
-      accessListSnapshot = ledger.accessListSnapshot()
-
     let
+      accessListSnapshot = ledger.accessListSnapshot()
       refundCounter = executeFrame(vmState, frame)
       receipt = vmState.latestFrameReceipt()
 
@@ -628,6 +538,7 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
   # reset global gasRefunded counter each time
   # EVM called for a new transaction
   vmState.refundCounter = 0
+  vmState.vouchStorage.dispose()
 
   vmState.enableFrame()
 
@@ -659,7 +570,7 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
     tx                : params.tx,
   )
 
-  vmState.frameCtx.signatureHash = computeFrameSignatureHash(params.tx[])
+  vmState.frameCtx.signatureHash = computeFrameSignatureHash40(params.tx[])
   ok()
 
 proc processFrameTransaction*(params: CallParams): Result[GasSettlement, string] =

@@ -15,7 +15,8 @@ import
   eth/common/keys,
   eth/common/hashes,
   eth/common/transactions_rlp,
-  ../evm/[evm_errors, state],
+  ../evm/[evm_errors, protocol_verifiers, state],
+  ../evm/interpreter/gas_costs,
   ../common/hardforks,
   ../constants,
   ../compile_info,
@@ -27,12 +28,12 @@ export tx_hash
 from ./eip8037 import CREATE_ACCOUNT_STATE_GAS
 
 static:
-  doAssert constants.PROOF_CLAIM_LENGTH == transactions_rlp.EIP8141_PROOF_CLAIM_LENGTH
   doAssert constants.PROOF_MODE == transactions_rlp.EIP8141_PROOF_MODE
   doAssert constants.MAX_FRAMES == transactions_rlp.EIP8141_MAX_FRAMES
+  doAssert constants.CLAIM_LENGTHS_SIZE == transactions_rlp.EIP8141_CLAIM_LENGTHS_SIZE
 
-func zeroMsg(msg: openArray[byte]): bool =
-  for x in msg:
+func allZero(bytes: openArray[byte]): bool =
+  for x in bytes:
     if x != 0.byte:
       return false
   true
@@ -41,53 +42,121 @@ func mulCapped*(a, b, cap: UInt256): UInt256 =
   ## `min(a * b, cap)`, without the product wrapping at 2^256.
   if b.isZero or a <= cap div b: a * b else: cap
 
-type
-  ResolvedClaim* = object
-    key*: Bytes32
-    msg*: Bytes32
-    proof*: seq[byte]
+func claimLength*(data: openArray[byte]): Opt[int] =
+  ## Return the length of the claim leading a `PROOF` frame's `data`,
+  ## which holds the claim followed by the proof.
+  ##
+  ## A claim is `k || m || key || msg`: one byte `k` giving the length of
+  ## `key`, one byte `m` giving the length of `msg`, then the two fields.
+  ## Both lengths lie between `MIN_CLAIM_FIELD_LENGTH` and
+  ## `MAX_CLAIM_FIELD_LENGTH`, and the two length bytes keep
+  ## different splits of the same bytes apart. The key cannot be all zero
+  ## bytes. A frame whose data holds no such claim is invalid.
+  if data.len < CLAIM_LENGTHS_SIZE:
+    return Opt.none(int)
+  let
+    k = data[0].int
+    m = data[1].int
+  if k notin MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH or
+     m notin MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH:
+    return Opt.none(int)
+  let
+    keyEnd = CLAIM_LENGTHS_SIZE + k
+    msgEnd = keyEnd + m
+  if data.len < msgEnd or allZero(data.toOpenArray(CLAIM_LENGTHS_SIZE, keyEnd - 1)):
+    return Opt.none(int)
+  Opt.some(msgEnd)
 
-func resolveClaim*(frame: TransactionFrame, signatureHash: Hash32): ResolvedClaim =
-  # Split a [`PROOF`][p] frame's data into its `key`, `msg` and proof,
-  # substituting the canonical signature hash for a zero `msg`.
-  if zeroMsg(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)):
-    ResolvedClaim(
-      key: Bytes32.copyFrom(frame.data.toOpenArray(0, 31)),
-      msg: Bytes32.copyFrom(signatureHash.data),
-      proof: @(frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1)),
-    )
-  else:
-    ResolvedClaim(
-      key: Bytes32.copyFrom(frame.data.toOpenArray(0, 31)),
-      msg: Bytes32.copyFrom(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)),
-      proof: @(frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1)),
-    )
+func encodeClaim*(key, msg: openArray[byte]): seq[byte] =
+  ## Encode the claim of `key` and `msg`, each preceded in turn by its
+  ## length (see `claim_length`).
+  doAssert key.len in MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH
+  doAssert msg.len in MIN_CLAIM_FIELD_LENGTH .. MAX_CLAIM_FIELD_LENGTH
+  var claim = newSeqUninit[byte](CLAIM_LENGTHS_SIZE + key.len + msg.len)
+  claim[0] = byte(key.len)
+  claim[1] = byte(msg.len)
+  assign(claim.toOpenArray(CLAIM_LENGTHS_SIZE, CLAIM_LENGTHS_SIZE + key.len - 1), key)
+  assign(claim.toOpenArray(CLAIM_LENGTHS_SIZE + key.len, claim.high), msg)
+  claim
 
-func resolveClaimBytes*(frame: TransactionFrame, signatureHash: Hash32): seq[byte] =
-  if zeroMsg(frame.data.toOpenArray(32, PROOF_CLAIM_LENGTH-1)):
-    result = newSeq[byte](frame.data.len)
-    assign(result.toOpenArray(0, 31), frame.data.toOpenArray(0, 31))
-    assign(result.toOpenArray(32, PROOF_CLAIM_LENGTH-1), signatureHash.data)
-    assign(result.toOpenArray(PROOF_CLAIM_LENGTH, result.len-1),
-      frame.data.toOpenArray(PROOF_CLAIM_LENGTH, frame.data.len-1))
-  else:
-    assign(result, frame.data)
+func standsForSignatureHash(claim: openArray[byte]): bool =
+  # "A `msg` of exactly 32 or 40 zero bytes stands for the signature hash of
+  # the same length."
+  let
+    start = CLAIM_LENGTHS_SIZE + claim[0].int
+    m = claim[1].int
+  (m == 32 or m == 40) and allZero(claim.toOpenArray(start, start + m - 1))
+
+func resolveClaim*(data: openArray[byte], signatureHash: SignatureHash40): seq[byte] =
+  ## Return the claim leading a `PROOF` frame's `data`, with the
+  ## signature hash in place of a zero `msg` of a signature hash's length.
+  ##
+  ## A `msg` of exactly 32 or 40 zero bytes stands for the signature hash
+  ## of the same length: that many leading bytes of the 40-byte hash (see
+  ## `compute_frame_signature_hash_40`). Every other `msg` is
+  ## literal, including an all-zero `msg` of another length. Both length
+  ## bytes stay in the claim, which is what the verifier receives and what
+  ## `HASCLAIM` compares.
+  let
+    start = CLAIM_LENGTHS_SIZE + data[0].int
+    m = data[1].int
+  var claim: seq[byte]
+  assign(claim, data.toOpenArray(0, start + m - 1))
+  if standsForSignatureHash(data):
+    assign(claim.toOpenArray(start, start + m - 1),
+      signatureHash.data.toOpenArray(0, m - 1))
+  claim
+
+func resolvedClaimsEqual(a, b: openArray[byte], signatureHash: SignatureHash40): bool =
+  # Whether `resolve_claim(a, sig_hash_40) == resolve_claim(b, sig_hash_40)`
+  # for two valid claims of the same length.
+  let start = CLAIM_LENGTHS_SIZE + a[0].int
+  for i in 0 ..< start:
+    if a[i] != b[i]:
+      return false
+  let
+    m = a[1].int
+    aResolves = standsForSignatureHash(a)
+    bResolves = standsForSignatureHash(b)
+  for i in 0 ..< m:
+    let
+      x = if aResolves: signatureHash.data[i] else: a[start + i]
+      y = if bResolves: signatureHash.data[i] else: b[start + i]
+    if x != y:
+      return false
+  true
+
+func resolveFrameTarget*(tx: Transaction, frame: TransactionFrame): Address =
+  if frame.target.isNone:
+    return tx.sender
+  frame.target.value
 
 func validateProofFrame(tx: Transaction, frame: TransactionFrame, index: int): Result[void, string] =
+  ## Check the static constraints of the `PROOF` frame at `index`.
+  ##
+  ## Proof frames lead the frame list, so every claim is verified before
+  ## any other frame executes. A proof frame sets no flags, its state gas
+  ## budget is zero, and its data starts with a claim (see
+  ## `claim_length`).
   if index > 0 and tx.frames[index - 1].mode != PROOF_MODE:
     return err("proof frames must lead the frame list")
   if frame.flags != 0:
     return err("invalid flags for a proof frame")
   if frame.stateGasLimit != 0.GasInt:
     return err("proof frame with state gas")
-  if frame.data.len < PROOF_CLAIM_LENGTH:
-    return err("proof frame data must hold a claim")
-  if zeroMsg(frame.data.toOpenArray(0, 31)):
-    return err("proof frame key cannot be zero")
+  if claimLength(frame.data).isNone:
+    return err("proof frame data must start with a valid claim")
   ok()
 
 func validateTxEip8141*(
     tx: Transaction, fork: HardFork, sender: Address): Result[IntrinsicGas, string] =
+  # Both fee fields fit 128 bits, so that no fee product exceeds 256 bits.
+  if tx.maxFeePerGas > high(UInt128).stuint(256):
+    return err("invalid tx: max fee exceeds 128 bits, got: " & $tx.maxFeePerGas)
+  if tx.maxPriorityFeePerGas > high(UInt128).stuint(256):
+    return err("invalid tx: max priority fee per gas exceeds 128 bits, got: " &
+      $tx.maxPriorityFeePerGas)
+
   if tx.versionedHashes.len > MAX_BLOBS_PER_TX.int:
     return err("invalid tx: exceeds MAX_BLOBS_PER_TX, got: " &
       $tx.versionedHashes.len)
@@ -169,35 +238,72 @@ func validateTxEip8141*(
       if frame.data.len != EXPIRY_DATA_LENGTH:
         return err("invalid tx: expiry verifier frame data must be an expiry timestamp")
 
-  if GasInt.high - totalFrameExecutionGas < totalFrameStateGas:
-    return err("invalid tx: total frame gas overflows")
-
-  let
-    totalFrameGas = totalFrameExecutionGas + totalFrameStateGas
-    intrinsic = tx.intrinsicGas(fork, sender)
-
-  ## Later in prepareFrameProcessing, prevent standardGasLimit overflows
-  if high(GasInt) - intrinsic.execution < totalFrameGas:
-    return err("invalid tx: standardGasLimit overflows")
-
-  ## Later in prepareFrameProcessing, prevent maxGas overflows
-  if high(GasInt) - intrinsic.floorDataGas < totalFrameStateGas:
-    return err("invalid tx: maxGas overflows")
+  let intrinsic = tx.intrinsicGas(fork, sender)
 
   # The sum below must not wrap
   if high(GasInt) - intrinsic.execution < totalFrameExecutionGas:
     return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
 
-  # Intrinsic and execution gas must fit the EIP-7825 transaction cap.
-  let
-    executionGasCapUsage = max(
-      intrinsic.execution + totalFrameExecutionGas,
-      intrinsic.floorDataGas)
+  # The EIP-7825 transaction cap bounds the execution dimension: the intrinsic
+  # gas and the frames' execution gas, or the calldata floor if it is larger.
+  let maxExecutionGas = max(
+    intrinsic.execution + totalFrameExecutionGas,
+    intrinsic.floorDataGas)
 
-  if executionGasCapUsage > TX_MAX_GAS_LIMIT:
+  if maxExecutionGas > TX_MAX_GAS_LIMIT:
     return err("invalid tx: Derived execution gas limit exceeds TX_MAX_GAS_LIMIT")
 
+  # The frames' state gas is added to that, and the total must fit the
+  # transaction cap of EIP-8037. `prepareFrameProcessing` relies on it for its
+  # gas sums not to wrap.
+  if totalFrameStateGas > TX_MAX_TOTAL_GAS_LIMIT - maxExecutionGas:
+    return err("invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT")
+
   ok(intrinsic)
+
+func verifierInput*(data: openArray[byte], signatureHash: SignatureHash40): seq[byte] =
+  ## The input of the verifier of a proof frame with `data`: the claim, as
+  ## `resolveClaim` returns it with both length bytes, followed by the proof.
+  result = resolveClaim(data, signatureHash)
+  result.add data.toOpenArray(result.len, data.high)
+
+proc protocolProofsHold*(tx: Transaction): bool =
+  ## Whether every proof frame targets a protocol verifier that accepts its
+  ## proof within the frame's gas, as executing the transaction checks it.
+  ## That depends on nothing but the transaction, which must have passed
+  ## `validateTxEip8141`.
+  let signatureHash = computeFrameSignatureHash40(tx)
+  for frame in tx.frames:
+    if frame.mode != PROOF_MODE:
+      continue
+    let verifier = getProtocolVerifier(resolveFrameTarget(tx, frame)).valueOr:
+      return false
+    if frame.gasLimit < WARM_ACCESS + verifier.gasCost or
+        not verifier.verify(verifierInput(frame.data, signatureHash)):
+      return false
+  true
+
+func hasPublicMempoolShape*(tx: Transaction): bool =
+  ## Whether the frames are ones the public mempool admits. The validation
+  ## prefix must consist of proof frames that target protocol verifiers, then
+  ## optionally the expiry verifier frame, then a `VERIFY` frame in which the
+  ## sender may approve both execution and payment. No `VERIFY` frame may
+  ## follow, and any other frame may.
+  var i = 0
+  while i < tx.frames.len and tx.frames[i].mode == PROOF_MODE and
+      resolveFrameTarget(tx, tx.frames[i]) in PROTOCOL_VERIFIERS:
+    inc i
+  if i < tx.frames.len and tx.frames[i].mode == VERIFY_MODE and
+      tx.frames[i].target == Opt.some(EXPIRY_VERIFIER_ADDRESS):
+    inc i
+  if i >= tx.frames.len or tx.frames[i].mode != VERIFY_MODE or
+      tx.frames[i].flags != APPROVE_SCOPE_MASK or
+      resolveFrameTarget(tx, tx.frames[i]) != tx.sender:
+    return false
+  for j in i + 1 ..< tx.frames.len:
+    if tx.frames[j].mode == VERIFY_MODE:
+      return false
+  true
 
 func exceedsVerifyGas*(tx: Transaction): bool =
   var used = 0.GasInt
@@ -210,25 +316,30 @@ func exceedsVerifyGas*(tx: Transaction): bool =
 
   false
 
-func resolveFrameTarget*(tx: Transaction, frame: TransactionFrame): Address =
-  if frame.target.isNone:
-    return tx.sender
-  frame.target.value
-
 func provesClaim*(tx: Transaction,
-                  signatureHash: Hash32,
+                  signatureHash: SignatureHash40,
                   verifier: Bytes32,
-                  key: Bytes32,
-                  msg: Bytes32): bool =
+                  claim: openArray[byte]): bool =
+  ## Check whether some `PROOF` frame of the transaction proves
+  ## `claim` under `verifier`.
+  ##
+  ## `verifier` is compared as a whole word with a proof frame's resolved
+  ## target, left-padded, and `claim`, resolved as by `resolve_claim`, byte
+  ## for byte with the claim that `resolve_claim` returns for it, both
+  ## length bytes included. A zero 32- or 40-byte message in `claim` thus
+  ## stands for the signature hash, as in a proof frame. The result depends
+  ## on the set of claims the proof frames prove, not on their order, on
+  ## how many prove the same claim, or on their proofs.
+  ##
+  ## A transaction is valid only if every claim holds, and the proof frames
+  ## run before any other frame, so code testing for a claim can treat it
+  ## as verified.
   for frame in tx.frames:
     if frame.mode != PROOF_MODE:
       continue
-    let
-      frameVerifier = resolveFrameTarget(tx, frame).to(Bytes32)
-      claim = resolveClaim(frame, signatureHash)
-    if verifier == frameVerifier and
-       key == claim.key and
-       msg == claim.msg:
+    if resolveFrameTarget(tx, frame).to(Bytes32) == verifier and
+       claimEnd(frame.data) == claim.len and
+       resolvedClaimsEqual(frame.data, claim, signatureHash):
       return true
   false
 
@@ -272,6 +383,11 @@ proc attemptApproval*(vmState: BaseVMState,
     # The payer cannot cover the transaction's maximum cost.
     if payerBalance < vmState.getMaxCost():
       return ok(false)
+
+    # The sender's nonce has no room for the increment: earlier frames can
+    # bring it to its maximum by creating contracts from the sender.
+    if ledger.getNonce(tx.sender) == high(AccountNonce):
+      return err(opErr(NonceOverflow))
 
   if approvesExecution:
     vmState.senderApproved(true)

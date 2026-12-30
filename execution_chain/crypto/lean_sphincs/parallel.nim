@@ -11,20 +11,20 @@
 ## leanSPHINCS on a taskpool: the keys and signatures of `sphincs`, sooner.
 ##
 ## What can run in parallel:
-## - Tree leaves are independent: a one-time public key is 551 permutations,
+## - Tree leaves are independent: a one-time public key is 613 permutations,
 ##   and 99.8% of a tree's.
 ## - The trees a signature opens depend only on the message digest.
 ## - A FORS tree's secrets are one SHAKE256 read, so they come first:
-##   four trees per task, side by side. A short step: ~2% of the work.
+##   up to four trees per task, side by side. A short step: ~3% of the work.
 ## - Then the FORS trees and the bottom and middle trees are built together,
 ##   in subtrees: one step, so no thread waits on another's trees.
-## - The 3 counter searches (~1 700 tries each) run in chunks, in parallel.
+## - The 3 counter searches (~2 000 tries each) run in chunks, in parallel.
 ##   They still keep the least admissible counter: same signature as `sign`.
 ## - Then the 3 one-time signatures' chains, one task each.
 ##
 ## Every task writes through pointers into memory the caller keeps alive.
 ## The caller syncs every task it spawned before returning.
-## The randomizer's search (~256 permutations) and verification (829)
+## The randomizer's search (~1 000 permutations) and verification (920)
 ## are too small to split.
 
 {.push raises: [], gcsafe, checks: off.} # checks: off, see `primitives`
@@ -44,7 +44,7 @@ privateAccess(LeanSphincsSigningKey)
 const
   MinSubtreeHeight = 3
     # A tree goes by subtrees, one task each: their leaves and the levels up to
-    # their roots. At least 8 leaves (~4 400 permutations)...
+    # their roots. At least 8 leaves (~4 900 permutations)...
   MaxTaskBits = 11 # ...and at most 2^11 = 2048 tasks
   ForsSubtreeHeight = 7
     # FORS trees go by subtrees of 128 leaves: 255 permutations per task.
@@ -115,12 +115,10 @@ proc forsSecretsTask(
     secrets: ptr UncheckedArray[ForsSecrets],
     sk: ptr ExpandedKey,
     idx: uint64,
-    first: int,
+    first, count: int,
 ): bool {.nimcall.} =
-  ## The secrets of FORS trees `first ..< first + Width`
-  cast[ptr array[Width, ForsSecrets]](secrets[first].addr)[].forsSecrets(
-    sk[], idx, first
-  )
+  ## The secrets of FORS trees `first ..< first + count`: at most `Width`
+  secrets.toOpenArray(first, first + count - 1).forsSecrets(sk[], idx, first)
   true
 
 proc forsSubtreeTask(
@@ -224,13 +222,15 @@ proc signParallel*(
   var
     futs: seq[Flowvar[bool]]
     trees {.noinit.}: array[Layers - 1, TreeNodes]
-    forsSecrets = newSeqUninit[ForsSecrets](ForsTrees) # 288 KiB: on the heap
-    forsTrees = newSeqUninit[ForsNodes](ForsTrees) # 576 KiB
+    forsSecrets = newSeqUninit[ForsSecrets](ForsTrees) # 340 KiB: on the heap
+    forsTrees = newSeqUninit[ForsNodes](ForsTrees) # 680 KiB
   let
     secretsPtr = cast[ptr UncheckedArray[ForsSecrets]](forsSecrets[0].addr)
     forsPtr = cast[ptr UncheckedArray[ForsNodes]](forsTrees[0].addr)
   for first in countup(0, ForsTrees - 1, Width):
-    futs.add tp.spawn forsSecretsTask(secretsPtr, sk, idx, first)
+    futs.add tp.spawn forsSecretsTask(
+      secretsPtr, sk, idx, first, min(Width, ForsTrees - first)
+    )
   syncTasks(futs)
 
   # 2. Every tree's subtrees: the trees below the top one first, the largest tasks

@@ -116,7 +116,10 @@ func ethTxs*(list: openArray[Web3Tx]):
 func ethBlockAccessList*(
     balRlpBytes: openArray[byte]): BlockAccessListRef {.gcsafe, raises: [RlpError].} =
   let bal: BlockAccessListRef = new BlockAccessList
-  bal[] = rlp.decode(balRlpBytes, BlockAccessList)
+  var rlp = rlpFromBytes(balRlpBytes)
+  rlp.read(bal[])
+  if rlp.hasData:
+    raise newException(MalformedRlpError, "BlockAccessList has trailing bytes")
   bal
 
 func ethBlockAccessList*(

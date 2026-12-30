@@ -308,7 +308,8 @@ proc replayTx(com: CommonRef, chain: ForkedChainRef, blk: Block,
               traceTypes: set[TraceTypeFlag],
               setLoc = true): ParityTracer {.raises: [RpcResponseError].} =
   let
-    txFrame    = chain.txFrame(blk.header.parentHash).txFrameBegin()
+    txFrame    = chain.txFrameOrPruned(
+      blk.header.number - 1, blk.header.parentHash).txFrameBegin()
     tracerInst = newParityTracer(traceTypes)
     vmState    = BaseVMState.new(
       Header(number: blk.header.number - 1), blk.header, com, txFrame)
@@ -336,7 +337,7 @@ proc replayTx(com: CommonRef, chain: ForkedChainRef, blk: Block,
       break
   tracerInst.finalizeStateDiff(vmState.ledger)
   if setLoc:
-    let txHash = blk.transactions[txIndex].computeTxHash()
+    let txHash = computeTxHash(blk.transactions[txIndex])
     for i in 0 ..< tracerInst.results.len:
       tracerInst.results[i].blockHash            = Opt.some(blockHash)
       tracerInst.results[i].blockNumber          = Opt.some(blk.header.number)
@@ -364,11 +365,18 @@ proc rewardTraceObject(author: Address, value: UInt256,
     transactionPosition: Opt.none(int))
 
 proc buildRewardTraces(com: CommonRef, header: Header, blk: Block,
-                       blockHash: Hash32): seq[TraceObject] =
+                       blockHash: Hash32): seq[TraceObject]
+                      {.raises: [RpcResponseError].} =
+  # Nobody mined the genesis block
+  if header.number == 0:
+    return
   let fork   = com.toEVMFork(header)
   let reward = blockRewardWei(fork)
   if reward == 0.u256:
     return
+  # Uncles that are not stored read back as an empty list.
+  if blk.uncles.len == 0 and header.ommersHash != EMPTY_UNCLE_HASH:
+    raise prunedHistory()
   let mainReward = reward + (reward div 32.u256) * blk.uncles.len.u256
   result.add rewardTraceObject(header.coinbase, mainReward,
                                "block", blockHash, header.number)
@@ -394,7 +402,8 @@ proc setupTraceRpc*(
         tag        = quantityTag.get(blockId("latest"))
         header     = chain.headerFromTag(tag).valueOr:
           raise invalidParams(error)
-        txFrame    = chain.txFrame(header).txFrameBegin()
+        txFrame    = chain.txFrameOrPruned(
+          header.number, header.computeBlockHash).txFrameBegin()
         flags      = parseTraceTypes(traceTypes)
         tracerInst = newParityTracer(flags)
         vmState    = BaseVMState.new(
@@ -434,7 +443,8 @@ proc setupTraceRpc*(
         tag     = quantityTag.get(blockId("latest"))
         header  = chain.headerFromTag(tag).valueOr:
           raise invalidParams(error)
-        txFrame = chain.txFrame(header).txFrameBegin()
+        txFrame = chain.txFrameOrPruned(
+          header.number, header.computeBlockHash).txFrameBegin()
       defer:
         txFrame.dispose()
       let res = newJArray()
@@ -490,7 +500,7 @@ proc setupTraceRpc*(
         (blockHash, txIndex) = chain.txDetailsByTxHash(txHash).valueOr:
           return newJNull()
         blk = chain.blockByHash(blockHash).valueOr:
-          return newJNull()
+          raise prunedHistory()
         tracer = replayTx(com, chain, blk, int(txIndex), blockHash,
                           {TraceTypeFlag.ttTrace})
       tracesToJson(tracer.results)
@@ -506,7 +516,7 @@ proc setupTraceRpc*(
         (blockHash, txIndex) = chain.txDetailsByTxHash(txHash).valueOr:
           return newJNull()
         blk = chain.blockByHash(blockHash).valueOr:
-          return newJNull()
+          raise prunedHistory()
         tracer = replayTx(com, chain, blk, int(txIndex), blockHash,
                           {TraceTypeFlag.ttTrace})
       for t in tracer.results:
@@ -520,7 +530,7 @@ proc setupTraceRpc*(
           raise blockNotFound(quantityTag)
         blockHash = header.computeBlockHash()
         blk       = chain.blockByHash(blockHash).valueOr:
-          raise blockNotFound(quantityTag)
+          raise prunedHistory()
       let res = newJArray()
       for i in 0 ..< blk.transactions.len:
         let tracer = replayTx(com, chain, blk, i, blockHash,
@@ -537,14 +547,14 @@ proc setupTraceRpc*(
         (blockHash, txIndex) = chain.txDetailsByTxHash(txHash).valueOr:
           return newJNull()
         blk = chain.blockByHash(blockHash).valueOr:
-          return newJNull()
+          raise prunedHistory()
         flags  = parseTraceTypes(traceTypes)
         tracer = replayTx(com, chain, blk, int(txIndex), blockHash, flags,
                           setLoc = false)
       let res = newJObject()
       res["output"] = newJString(tracer.output.to0xHex)
       res["transactionHash"] = newJString(
-        blk.transactions[txIndex].computeTxHash().to0xHex)
+        computeTxHash(blk.transactions[txIndex]).to0xHex)
       res["stateDiff"] =
         if ttStateDiff in flags: stateDiffToJson(tracer.stateDiff)
         else: newJNull()
@@ -562,7 +572,7 @@ proc setupTraceRpc*(
           raise blockNotFound(quantityTag)
         blockHash = header.computeBlockHash()
         blk       = chain.blockByHash(blockHash).valueOr:
-          raise blockNotFound(quantityTag)
+          raise prunedHistory()
         flags     = parseTraceTypes(traceTypes)
       let res = newJArray()
       for i in 0 ..< blk.transactions.len:
@@ -571,7 +581,7 @@ proc setupTraceRpc*(
         let entry  = newJObject()
         entry["output"] = newJString(tracer.output.to0xHex)
         entry["transactionHash"] = newJString(
-          blk.transactions[i].computeTxHash().to0xHex)
+          computeTxHash(blk.transactions[i]).to0xHex)
         entry["stateDiff"] =
           if ttStateDiff in flags: stateDiffToJson(tracer.stateDiff)
           else: newJNull()
@@ -647,7 +657,7 @@ proc setupTraceRpc*(
 
       if filterReq.blockHash.isSome:
         let blockHash = filterReq.blockHash.get
-        let blk = chain.blockByHash(blockHash).valueOr:
+        let blk = chain.blockOrPruned(blockTag(blockHash)).valueOr:
           raise (ref RpcResponseError)(code: -32001,
             msg: "block " & blockHash.to0xHex & " not found")
         collectBlock(blk.header, blockHash, blk)
@@ -659,11 +669,14 @@ proc setupTraceRpc*(
             raise blockNotFound(fromTag)
           toHeader   = chain.headerFromTag(toTag).valueOr:
             raise blockNotFound(toTag)
+          last       = min(toHeader.number, chain.headNumber)
         var blockNum = fromHeader.number
-        while blockNum <= toHeader.number:
-          let header    = chain.headerByNumber(blockNum).valueOr: break
+        while blockNum <= last:
+          let header    = chain.headerByNumber(blockNum).valueOr:
+            raise prunedHistory()
           let blockHash = header.computeBlockHash()
-          let blk       = chain.blockByHash(blockHash).valueOr: break
+          let blk       = chain.blockByHash(blockHash).valueOr:
+            raise prunedHistory()
           collectBlock(header, blockHash, blk)
           inc blockNum
       let

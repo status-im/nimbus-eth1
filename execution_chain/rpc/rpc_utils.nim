@@ -70,6 +70,17 @@ proc receiptsOrPruned*(
 
   receipts
 
+proc txFrameOrPruned*(
+    chain: ForkedChainRef, number: base.BlockNumber, blockHash: Hash32
+): CoreDbTxRef {.raises: [RpcResponseError].} =
+  ## The state after the block, or the pruned history error when it is below the
+  ## base and not kept. `ForkedChainRef.txFrame` returns the state of the base
+  ## for such a block.
+  if number < chain.baseNumber:
+    raise prunedHistory()
+
+  chain.txFrame(blockHash)
+
 func resourceNotFound*(): ref RpcResponseError =
   (ref RpcResponseError)(
     code: -32001,
@@ -150,7 +161,7 @@ proc populateTransactionObject*(tx: Transaction,
       tx.maxFeePerGas
     else:
       tx.effectiveGasPrice(baseFee.truncate(GasInt))
-  result.hash = tx.computeTxHash
+  result.hash = computeTxHash(tx)
   result.input = tx.payload
   result.nonce = Quantity(tx.nonce)
   result.to = tx.to
@@ -306,7 +317,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
   ## `firstLogIndex` is the number of logs in the receipts before `rec`
   let sender = tx.recoverSenderCached()
   var res = ReceiptObject()
-  res.transactionHash = tx.computeTxHash
+  res.transactionHash = computeTxHash(tx)
   res.transactionIndex = Quantity(txIndex)
   res.blockHash = header.computeBlockHash
   res.blockNumber = Quantity(header.number)
@@ -482,6 +493,16 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
         name: "BUILDER_EXIT_CONTRACT_ADDRESS"
       )
     ]
+    bogotaSystemContracts = [
+      SystemContractPair(
+        address: BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        name: "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
+      ),
+      SystemContractPair(
+        address: VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        name: "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
+      )
+    ]
 
   let
     pragueSystemContracts = [
@@ -534,6 +555,9 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
 
   if fork >= Amsterdam:
     configObject.systemContracts.add amsterdamSystemContracts
+
+  if fork >= Bogota:
+    configObject.systemContracts.add bogotaSystemContracts
 
   return configObject
 

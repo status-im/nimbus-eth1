@@ -342,6 +342,19 @@ func tstoreOp(cpt: VmCpt): EvmResultVoid =
   cpt.setTransientStorage(slot, val)
   ok()
 
+func vouchOp(cpt: VmCpt): EvmResultVoid =
+  ## 0xa5, EIP-8565: Save word to vouch storage.
+  ? cpt.checkInStaticContext()
+
+  ? cpt.stack.lsCheck(2)
+  let
+    key = cpt.stack.lsPeekInt(^1)
+    val = cpt.stack.lsPeekInt(^2)
+  cpt.stack.lsShrink(2)
+
+  cpt.setVouchStorage(key, val)
+  ok()
+
 proc mCopyOp(cpt: VmCpt): EvmResultVoid =
   ## 0x5e, Copy memory
   ? cpt.stack.lsCheck(3)
@@ -506,6 +519,12 @@ const
      name: "tStore",
      info: "Save word to transient storage",
      exec: tstoreOp),
+
+    (opCode: Vouch,      ## 0xa5, EIP-8565: Save word to vouch storage.
+     forks: VmOpBogotaAndLater,
+     name: "vouch",
+     info: "EIP-8565: Save word to vouch storage",
+     exec: vouchOp),
 
 
     (opCode: Mcopy,     ## 0x5e, Copy memory

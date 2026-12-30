@@ -148,6 +148,8 @@ type
     node*  : EthereumNode
     quota* : TokenBucket
     seenTransactions*: LruCache[Hash32, SeenObject]
+      ## By wire hash (`computeWireHash`): the payload hash of a frame
+      ## transaction, the transaction hash of any other.
       ## Entries are only read with `peek`, so the first one to be evicted is
       ## the oldest.
     tickerHeartbeat*: Future[void].Raising([CancelledError])
@@ -155,6 +157,7 @@ type
     cleanupTimer*: Future[void].Raising([CancelledError])
     brUpdateTimer*: Future[void].Raising([CancelledError])
     pendingTxGossip*: AsyncQueue[Hash32]
+      ## Transaction hashes of pooled transactions to gossip
     txGossipHeartbeat*: Future[void].Raising([CancelledError])
     pendingAnnounced*: Table[NodeId, int]
       ## Announced hashes per peer waiting for or in a pooled transactions fetch
@@ -163,7 +166,7 @@ type
     newPeerAnnounces*: Table[NodeId, Future[void].Raising([CancelledError])]
       ## Running announcements of our pooled transactions to new peers
     rejectedTxs*: LruCache[Hash32, Moment]
-      ## Recently rejected received transactions and when
+      ## Recently rejected received transactions by wire hash, and when
     peerQuotas*: LruCache[NodeId, PeerGossipQuota]
       ## Rate limits of the transactions and announced hashes peers send
     importBudget*: TokenBucket
