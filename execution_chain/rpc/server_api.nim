@@ -596,9 +596,11 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         raise newException(ValueError, "Account locked, please unlock it first")
       sign(acc.privateKey, cast[string](message))
 
-    proc eth_signTransaction(data: TransactionArgs): seq[byte] {.raises: [ValueError].} =
+    proc eth_signTransaction(data: TransactionArgs): RpcSignTransactionResult {.raises: [ValueError].} =
       ## Signs a transaction that can be submitted to the network at a later time using with
       ## eth_sendRawTransaction
+      ##
+      ## Returns the encoded transaction in `raw` and its fields in `tx`.
       let
         address = data.`from`.valueOr:
           raise newException(ValueError, "Missing from address")
@@ -613,7 +615,8 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           raise newException(ValueError, error)
         eip155 = api.com.isEIP155(api.chain.latestNumber)
         signedTx = signTransaction(tx, acc.privateKey, eip155)
-      return RlpBuf.encode(signedTx)
+      RpcSignTransactionResult(
+        raw: RlpBuf.encode(signedTx), tx: populateTransactionObject(signedTx))
 
     proc eth_sendTransaction(data: TransactionArgs): Hash32 {.raises: [ValueError].} =
       ## Creates new message call transaction or a contract creation, if the data field contains code.

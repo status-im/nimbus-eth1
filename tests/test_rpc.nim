@@ -525,6 +525,10 @@ createRpcSigsFromNim(RpcClient, EthJson):
   proc admin_peers(): seq[PeerInfo]
   proc eth_maxPriorityFeePerGas(): Quantity
 
+# nim-web3 still has the old result of this method, the bare bytes.
+createSingleRpcSig(RpcClient, "eth_signTransactionObject", EthJson):
+  proc eth_signTransaction(args: TransactionArgs): RpcSignTransactionResult
+
 proc rpcMain*() =
   template checkError(call: untyped, expected: int) =
     try:
@@ -857,12 +861,55 @@ proc rpcMain*() =
         nonce: Opt.some(4.Quantity)
         )
 
-      let signedTxBytes = await client.eth_signTransaction(unsignedTx)
+      let signedTxBytes = (await client.eth_signTransactionObject(unsignedTx)).raw
       let signedTx = rlp.decode(signedTxBytes, Transaction)
       check signer == signedTx.recoverSender().expect("valid signature") # verified
 
       let txHash = await client.eth_sendTransaction(unsignedTx)
       check txHash == keccak256(signedTxBytes)
+
+    test "eth_signTransaction returns the raw transaction and its fields":
+      let
+        base = TransactionArgs(
+          `from`: Opt.some(signer),
+          to: Opt.some(contractAddress),
+          gas: Opt.some(w3Qty(100000'u)),
+          value: Opt.some(100.u256),
+          nonce: Opt.some(7.Quantity),
+          input: Opt.some(@[1'u8, 2, 3]))
+        accessList = @[AccessPair(
+          address: contractAddress, storageKeys: @[1.u256.to(Bytes32)])]
+      var
+        create = base
+        accessListTx = base
+        feeTx = base
+        blobTx = base
+        codeTx = base
+      create.to = Opt.none(addresses.Address)
+      accessListTx.accessList = Opt.some(accessList)
+      feeTx.maxFeePerGas = Opt.some(30_000_000_000'u64.u256)
+      feeTx.maxPriorityFeePerGas = Opt.some(2.u256)
+      blobTx.maxFeePerGas = feeTx.maxFeePerGas
+      blobTx.maxFeePerBlobGas = Opt.some(5.u256)
+      blobTx.blobVersionedHashes = Opt.some(@[hash32"0x0100000000000000000000000000000000000000000000000000000000000001"])
+      codeTx.maxFeePerGas = feeTx.maxFeePerGas
+      codeTx.authorizationList = Opt.some(@[Authorization(
+        chainId: env.chainId, address: contractAddress,
+        r: 1.u256, s: 2.u256)])
+
+      for (args, txType) in [(base, TxLegacy), (create, TxLegacy),
+          (accessListTx, TxEip2930), (feeTx, TxEip1559),
+          (blobTx, TxEip4844), (codeTx, TxEip7702)]:
+        let
+          signed = await client.eth_signTransactionObject(args)
+          signedTx = rlp.decode(signed.raw, Transaction)
+        check:
+          signedTx.txType == txType
+          signedTx.recoverSender().expect("valid signature") == signer
+          signed.tx.`from` == signer
+          signed.tx.hash == keccak256(signed.raw)
+          # The fields are the ones of the raw transaction
+          RlpBuf.encode(to(signed.tx, Transaction)) == signed.raw
 
     test "eth_sendRawTransaction":
       let unsignedTx = TransactionArgs(
@@ -874,7 +921,7 @@ proc rpcMain*() =
         nonce: Opt.some(5.Quantity)
         )
 
-      let signedTxBytes = await client.eth_signTransaction(unsignedTx)
+      let signedTxBytes = (await client.eth_signTransactionObject(unsignedTx)).raw
       let signedTx = rlp.decode(signedTxBytes, Transaction)
       check signer == signedTx.recoverSender().expect("valid signature") # verified
 
@@ -891,7 +938,7 @@ proc rpcMain*() =
     test "eth_signTransaction, eth_sendTransaction without from":
       let args = TransactionArgs(to: Opt.some(contractAddress))
       expect RpcResponseError:
-        discard await client.eth_signTransaction(args)
+        discard await client.eth_signTransactionObject(args)
       expect RpcResponseError:
         discard await client.eth_sendTransaction(args)
 
@@ -903,8 +950,8 @@ proc rpcMain*() =
           gas: Opt.some(w3Qty(100000'u)),
           value: Opt.some(100.u256))
         pending = await client.eth_getTransactionCount(signer, blockId("pending"))
-        signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
-      check signedTx.nonce == AccountNonce(pending)
+        signed = await client.eth_signTransactionObject(args)
+      check signed.tx.nonce == pending
 
     test "eth_signTransaction, eth_sendTransaction with a chainId":
       var args = TransactionArgs(
@@ -913,15 +960,15 @@ proc rpcMain*() =
         gas: Opt.some(w3Qty(100000'u)),
         value: Opt.some(100.u256),
         chainId: Opt.some(env.chainId))
-      let signedTx = rlp.decode(await client.eth_signTransaction(args), Transaction)
-      check signedTx.chainId == env.chainId
+      let signed = await client.eth_signTransactionObject(args)
+      check signed.tx.chainId == Opt.some(env.chainId)
 
       for chainId in [0.u256, env.chainId + 1.u256, env.chainId + (1.u256 shl 64)]:
         args.chainId = Opt.some(chainId)
         let msg = "chainId does not match node's (have=" & $chainId &
           ", want=" & $env.chainId & ")"
         try:
-          discard await client.eth_signTransaction(args)
+          discard await client.eth_signTransactionObject(args)
           check false
         except RpcResponseError as exc:
           check msg in $exc.data
