@@ -516,6 +516,17 @@ iterator mpairs*[K, V](s: var SharedTable[K, V]): (lent K, var V) =
 # the entries; a bucket holds a position + 1, 0 being empty. Entries are only
 # ever removed from the end, which keeps every older entry's probe sequence
 # intact under linear probing.
+#
+# This suits journaled state, where the changes of a call are undone when it
+# reverts. A hash set or table needs a separate journal of the keys it added,
+# which stores every key twice, and a rollback has to look up and delete each of
+# them. Here the entries already are that journal: a snapshot is the table's
+# length and a rollback truncates the table back to it, at a cost proportional
+# to the number of entries dropped. Only changes to the value of an existing
+# entry need undo records, and those can refer to the entry by its position
+# instead of its key. Truncating to zero empties the table between transactions
+# at the same cost, however large the table has grown, whereas clearing a hash
+# set goes over its full capacity.
 
 type
   PosTable*[K, E] = object
