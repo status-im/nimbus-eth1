@@ -149,9 +149,6 @@ proc frameFromTag(api: ServerAPIRef, blockTag: BlockTag): Result[CoreDbTxRef, st
 
   ok txFrame
 
-proc blockFromTag(api: ServerAPIRef, blockTag: BlockTag, noHash: bool = false): Result[Block, string] =
-  api.chain.blockFromTag(blockTag, noHash)
-
 proc getLogsForBlock*(
     chain: ForkedChainRef, header: Header, opts: FilterOptions
 ): Opt[seq[FilterLog]] =
@@ -559,25 +556,29 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
       Opt.some(Quantity(blk.transactions.len))
 
-    proc eth_getUncleCountByBlockHash(data: Hash32): Quantity {.raises: [ValueError].} =
+    proc eth_getUncleCountByBlockHash(
+        data: Hash32
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of uncles in a block from a block matching the given block hash.
       ##
       ## data: hash of a block.
-      ## Returns integer of the number of uncles in this block.
-      let blk = api.chain.blockByHash(data).valueOr:
-        raise newException(ValueError, "Block not found")
+      ## Returns integer of the number of uncles in this block, or null when no block was found.
+      let blk = api.chain.completeBlockOrPruned(blockTag(data)).valueOr:
+        return Opt.none(Quantity)
 
-      Quantity(blk.uncles.len)
+      Opt.some(Quantity(blk.uncles.len))
 
-    proc eth_getUncleCountByBlockNumber(blockTag: BlockTag): Quantity {.raises: [ValueError].} =
+    proc eth_getUncleCountByBlockNumber(
+        blockTag: BlockTag
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of uncles in a block from a block matching the given block number.
       ##
       ## blockTag: integer of a block number, or the string "latest", see the default block parameter.
-      ## Returns integer of the number of uncles in this block.
-      let blk = api.blockFromTag(blockTag, noHash = true).valueOr:
-        raise newException(ValueError, "Block not found: " & error)
+      ## Returns integer of the number of uncles in this block, or null when no block was found.
+      let blk = api.chain.completeBlockOrPruned(blockTag, noHash = true).valueOr:
+        return Opt.none(Quantity)
 
-      Quantity(blk.uncles.len)
+      Opt.some(Quantity(blk.uncles.len))
 
     proc eth_sign(data: Address, message: seq[byte]): seq[byte] {.raises: [ValueError].} =
       ## The sign method calculates an Ethereum specific signature with: sign(keccak256("\x19Ethereum Signed Message:\n" + len(message) + message))).
