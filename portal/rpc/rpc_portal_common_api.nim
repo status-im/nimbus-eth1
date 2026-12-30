@@ -89,6 +89,9 @@ proc installPortalCommonApiHandlers*(
       raise payloadTypeNotSupportedError()
 
     if payload.isSome():
+      if payloadType.isNone():
+        raise payloadTypeRequiredError()
+
       # We don't support passing in a custom payload. In order to implement
       # this we use the empty UnknownPayload type which is defined in the spec
       # as a json object with no required fields. Just using it here to indicate

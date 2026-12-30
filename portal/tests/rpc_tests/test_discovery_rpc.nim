@@ -93,3 +93,34 @@ procSuite "Discovery v5 JSON-RPC API":
       nodeId == tc.localDiscovery.localNode.id.toBytesBE().to0xHex()
 
     await tc.stop()
+
+  asyncTest "Send talk request":
+    let
+      tc = await setupTest(rng)
+      node = initDiscoveryNode(rng, PrivateKey.random(rng[]), localAddress(20333))
+      enr = node.localNode.record.toURI()
+
+    proc echoHandler(
+        protocol: TalkProtocol,
+        request: seq[byte],
+        fromId: NodeId,
+        fromUdpAddress: Address,
+        node: Opt[DiscoveryNode],
+    ): seq[byte] {.gcsafe, raises: [].} =
+      request
+
+    check node
+      .registerTalkProtocol(@[byte 0x01], TalkProtocol(protocolHandler: echoHandler))
+      .isOk()
+
+    let
+      response = await tc.client.call("discv5_talkReq", %[enr, "0x01", "0x00ab"])
+      # Not a registered protocol, the response is empty
+      emptyResponse = await tc.client.call("discv5_talkReq", %[enr, "0x02", "0x00ab"])
+
+    check:
+      PortalJson.decode(response.string, string) == "0x00ab"
+      PortalJson.decode(emptyResponse.string, string) == "0x"
+
+    await node.closeWait()
+    await tc.stop()
