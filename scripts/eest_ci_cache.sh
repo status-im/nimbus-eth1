@@ -22,7 +22,7 @@ EEST_MAINNET_URL="https://github.com/ethereum/execution-specs/releases/download/
 
 # --- Devnet Release ---
 EEST_DEVNET_NAME="tests-hegota-devnet"
-EEST_DEVNET_VERSION="v0.1.0"
+EEST_DEVNET_VERSION="v1.0.0"
 EEST_DEVNET_DIR="${FIXTURES_DIR}/eest_devnet"
 EEST_DEVNET_ARCHIVE="fixtures_hegota-devnet.tar.gz"
 EEST_DEVNET_URL="https://github.com/ethereum/execution-specs/releases/download/${EEST_DEVNET_NAME}%40${EEST_DEVNET_VERSION}/${EEST_DEVNET_ARCHIVE}"

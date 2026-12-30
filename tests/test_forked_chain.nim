@@ -24,6 +24,7 @@ import
   ../execution_chain/core/chain/forked_chain,
   ../execution_chain/core/block_import,
   ../execution_chain/core/tx_pool,
+  ../execution_chain/core/tx_hash,
   ./transaction/tx_sender,
   ../execution_chain/core/chain/forked_chain/chain_desc,
   ../execution_chain/core/chain/forked_chain/chain_serialize,
@@ -1034,7 +1035,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
-      blocks = rlp.encode(blk1) & rlp.encode(blk2) & rlp.encode(blk3)
+      blocks = RlpBuf.encode(blk1) & RlpBuf.encode(blk2) & RlpBuf.encode(blk3)
     check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isOk
     checkHeadHash(chain, blk3.blockHash)
 
@@ -1043,7 +1044,7 @@ suite "ForkedChainRef tests":
       com = env.newCom()
       chain = ForkedChainRef.init(com)
       # `blk3` is missing, so `blk4` does not import.
-      blocks = rlp.encode(blk1) & rlp.encode(blk2) & rlp.encode(blk4)
+      blocks = RlpBuf.encode(blk1) & RlpBuf.encode(blk2) & RlpBuf.encode(blk4)
     check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isErr
     checkHeadHash(chain, blk2.blockHash)
 
@@ -2171,7 +2172,7 @@ proc addTx(env: FcTxEnv, accIdx: int): Hash32 =
       amount   : 1.u256,
     ), acc, 0)
   doAssert env.xp.addTx(ptx).isOk
-  ptx.tx.computeTxHash
+  computeTxHash(ptx.tx)
 
 suite "ForkedChain transactions shared between branches":
   # The same tx can sit in blocks on two competing branches. Pruning one branch
@@ -2222,7 +2223,7 @@ suite "ForkedChain transactions shared between branches":
         let tx = chain.txByBlockHashAndIndex(res.value[0], res.value[1])
         check tx.isOk
         if tx.isOk:
-          check tx.value.computeTxHash == txHash
+          check computeTxHash(tx.value) == txHash
       else:
         debugEcho "TX NOT FOUND: ", res.error
 

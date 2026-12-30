@@ -27,7 +27,7 @@ import
   ../evm/evm_errors,
   ../core/eip4844,
   ../core/gaslimit,
-  ../core/pooled_txs_rlp,
+  ../core/pooled_txs,
   ../utils/utils,
   ./oracle,
   ./rpc_types,
@@ -196,7 +196,7 @@ proc getLogsForBlock*(
             else:
               let tx = chain.txByBlockHashAndIndex(blkHash, i.uint64).valueOr:
                 return Opt.none(seq[FilterLog])
-              tx.computeTxHash
+              computeTxHash(tx)
           txHashReady = true
 
         resLogs.add(FilterLog(

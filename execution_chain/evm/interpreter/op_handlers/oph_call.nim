@@ -36,6 +36,8 @@ import
   eth/common/addresses,
   stint
 
+from ../../message import getDelegatedCode
+
 # ------------------------------------------------------------------------------
 # Private
 # ------------------------------------------------------------------------------
@@ -221,6 +223,8 @@ proc loadCallCode(c: Computation, flags: set[MsgFlags]): CodeBytesRef =
       discard c.vmState.readOnlyLedger.getCode(c.msg.delegateTo)
     return CodeBytesRef(nil)
 
+  if MsgFlags.Delegated in c.msg.flags:
+    return c.vmState.getDelegatedCode(c.msg.delegateTo)
   c.vmState.readOnlyLedger.getCode(c.msg.delegateTo)
 
 proc execSubCall(c: Computation; childMsg: Message; code: CodeBytesRef;

@@ -453,8 +453,8 @@ proc generateBlock(env: var TestEnv) =
 
   xp.removeNewBlockTxs(blk)
 
-  env.txHash = tx1.computeTxHash
-  env.contractTxHash = tx3.computeTxHash
+  env.txHash = computeTxHash(tx1)
+  env.contractTxHash = computeTxHash(tx3)
   env.blockHash = blk.header.computeBlockHash
   chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
 
@@ -513,6 +513,17 @@ const
     WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
     BUILDER_DEPOSIT_CONTRACT_ADDRESS,
     BUILDER_EXIT_CONTRACT_ADDRESS,
+  ]
+  bogotaSystemContracts = [
+    BEACON_ROOTS_ADDRESS,
+    DEPOSIT_CONTRACT_ADDRESS,
+    CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS,
+    HISTORY_STORAGE_ADDRESS,
+    WITHDRAWAL_REQUEST_PREDEPLOY_ADDRESS,
+    BUILDER_DEPOSIT_CONTRACT_ADDRESS,
+    BUILDER_EXIT_CONTRACT_ADDRESS,
+    BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+    VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
   ]
 
 createRpcSigsFromNim(RpcClient, EthJson):
@@ -771,7 +782,7 @@ proc rpcMain*() =
       let pending = await client.eth_getTransactionCount(signer, blockId("pending"))
       check pending == w3Qty(uint64(head) + 1)
 
-      env.txPool.removeTx(tx.computeTxHash)
+      env.txPool.removeTx(computeTxHash(tx))
 
     test "eth_getBlockTransactionCountByHash":
       let res = await client.eth_getBlockTransactionCountByHash(env.blockHash)
@@ -1559,7 +1570,7 @@ proc rpcMain*() =
         checkError prunedClient.debug_getRawReceipts(id), 4444
         checkError prunedClient.debug_getRawBlock(id), 4444
 
-      let txHash = getBlockBody4514995().transactions[0].computeTxHash
+      let txHash = computeTxHash(getBlockBody4514995().transactions[0])
       checkError prunedClient.eth_getTransactionReceipt(txHash), 4444
 
       # The body of the parent is stored, but its receipts are not
@@ -1578,7 +1589,7 @@ proc rpcMain*() =
         header = getBlockHeader4514995()
         number = blockId(header.number)
         hash = header.computeBlockHash
-        txHash = getBlockBody4514995().transactions[0].computeTxHash
+        txHash = computeTxHash(getBlockBody4514995().transactions[0])
       checkError prunedClient.eth_getBlockByHash(hash, false), 4444
       checkError prunedClient.eth_getBlockByNumber(number, true), 4444
       checkError prunedClient.eth_getBlockByNumber("latest", false), 4444
@@ -2484,7 +2495,7 @@ proc rpcMain*() =
     test "transactions are looked up on the head chain":
       for blk in [block1, block2]:
         let
-          txHash = blk.transactions[0].computeTxHash
+          txHash = computeTxHash(blk.transactions[0])
           blockHash = blk.header.computeBlockHash
           receipt = await client.eth_getTransactionReceipt(txHash)
           tx = await client.eth_getTransactionByHash(txHash)
@@ -2504,7 +2515,7 @@ proc rpcMain*() =
       let
         acc = env.am[].getAccount(signer).tryGet()
         tx = env.makeTx(acc.privateKey, Opt.some(zeroAddress), 1.u256, 30_000_000_000'u64)
-        txHash = tx.computeTxHash
+        txHash = computeTxHash(tx)
       check env.txPool.addTx(tx).isOk
       env.txPool.timestamp = block2.header.timestamp + 1
       let
@@ -2668,6 +2679,11 @@ proc rpcMain*() =
           FrameReceipt(status: firstStatus, gasUsed: 30, stateGasUsed: 12, logs: @[firstLog]),
           FrameReceipt(status: secondStatus, gasUsed: 20, logs: @[secondLog])])
 
+    test "eth_config":
+      let res = await env.client.eth_config()
+      check res.current.chainId == com.chainId
+      check res.current.contractsInConfig(bogotaSystemContracts)
+
     test "a frame transaction receipt reports the logs of its frames":
       let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)
       check res.status == Opt.some(Quantity(1))
@@ -2753,7 +2769,7 @@ proc rpcMain*() =
         discard res
         check false
       except RpcResponseError as exc:
-        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+        check exc.msg == "rpcCallEvm error: invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"
 
     test "frame transaction gas sum wraps 2":
       let
@@ -2773,7 +2789,7 @@ proc rpcMain*() =
         discard res
         check false
       except RpcResponseError as exc:
-        check exc.msg == "rpcCallEvm error: invalid tx: standardGasLimit overflows"
+        check exc.msg == "rpcCallEvm error: invalid tx: Derived gas limit exceeds TX_MAX_TOTAL_GAS_LIMIT"
 
     env.close()
 

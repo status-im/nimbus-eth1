@@ -33,6 +33,11 @@ type
 
   TxIdTab* = Table[Hash32, TxItemRef]
 
+  TxWireTab* = Table[Hash32, TxItemRef]
+    ## EIP-8141: the frame transactions by payload hash, the hash that
+    ## identifies them to peers. Every other transaction is identified to
+    ## peers by its transaction hash, the key of `TxIdTab`.
+
   BlobLookup* = object
     item*: TxItemRef
     blobIndex*: int
@@ -57,6 +62,14 @@ func removeLookup*(blobTab: var BlobLookupTab, item: TxItemRef) =
   for v in item.tx.versionedHashes:
     blobTab.del(v)
 
+func addLookup*(wireTab: var TxWireTab, item: TxItemRef) =
+  if item.tx.txType == TxEip8141:
+    wireTab[item.wireId] = item
+
+func removeLookup*(wireTab: var TxWireTab, item: TxItemRef) =
+  if item.tx.txType == TxEip8141:
+    wireTab.del(item.wireId)
+
 # HeapQueue needs `<` to be overloaded for custom object
 # and in this case, we want to pop highest price first.
 # That's why we use '>' instead of '<' in the implementation.
@@ -66,6 +79,7 @@ proc validBlobItem(item: TxItemRef;
                    fork: EVMFork;
                    sn: TxSenderNonceRef;
                    idTab: var TxIdTab;
+                   wireTab: var TxWireTab;
                    blobTab: var BlobLookupTab;
                    ): bool =
   let wrapperVersion = item.wrapperVersion.valueOr:
@@ -81,6 +95,7 @@ proc validBlobItem(item: TxItemRef;
     if fork >= FkOsaka:
       # Should not exist anymore
       idTab.del(item.id)
+      wireTab.removeLookup(item)
       blobTab.removeLookup(item)
       discard sn.list.delete(item.nonce)
       return false
@@ -94,6 +109,7 @@ proc validBlobItem(item: TxItemRef;
 
 iterator byPriceAndNonce*(senderTab: TxSenderTab,
                           idTab: var TxIdTab,
+                          wireTab: var TxWireTab,
                           blobTab: var BlobLookupTab,
                           ledger: LedgerRef,
                           baseFee: GasInt,
@@ -130,7 +146,7 @@ iterator byPriceAndNonce*(senderTab: TxSenderTab,
     let rc = sn.list.eq(nonce)
     if rc.isOk:
       let item = rc.get.data
-      if item.validBlobItem(fork, sn, idTab, blobTab):
+      if item.validBlobItem(fork, sn, idTab, wireTab, blobTab):
         item.calculatePrice(baseFee)
         byPrice.push(item)
 
@@ -151,6 +167,7 @@ iterator byPriceAndNonce*(senderTab: TxSenderTab,
     while rc.isOk:
       let item = rc.get.data
       idTab.del(item.id)
+      wireTab.removeLookup(item)
       blobTab.removeLookup(item)
       discard sn.list.delete(item.nonce)
       rc = sn.list.lt(nonce)

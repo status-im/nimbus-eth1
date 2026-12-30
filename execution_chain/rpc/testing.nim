@@ -53,11 +53,11 @@ proc setupTestingRpc*(ben: BeaconEngineRef, server: RpcServer) =
                 ptx = decodePooledTx(distinctBase(raw))
                 sender = ptx.tx.recoverSenderCached().valueOr:
                   raise newException(ValueError, "invalid transaction signature")
-                (size, id) = getEncodedLengthAndTxHash(ptx.tx)
+                (size, hashes) = getEncodedLengthAndTxHashes(ptx.tx)
               if ptx.tx.txType == TxEip4844:
                 ptx.validateBlobWrapper(com, ethTime attrs.timestamp).isOkOr:
                   raise newException(ValueError, error)
-              items.add TxItemRef.new(ptx, id, sender, size.uint64)
+              items.add TxItemRef.new(ptx, hashes, sender, size.uint64)
             Opt.some(items)
           else:
             Opt.none(seq[TxItemRef])

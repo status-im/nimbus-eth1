@@ -66,7 +66,7 @@ proc runTest(unit: TransactionUnitEnv): Result[void, string] =
 
   if unit.result.hash.isSome:
     let
-      get  = tx.computeTxHash
+      get  = computeTxHash(tx)
       want = unit.result.hash.value
     if get != want:
       return err("Transaction hash mismatch, want: " & $want & ", get: " & $get)

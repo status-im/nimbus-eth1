@@ -116,6 +116,7 @@ proc new*(
 
 proc dispose*(vmState: BaseVMState) =
   vmState.transientStorage.dispose()
+  vmState.vouchStorage.dispose()
   if not vmState.balTracker.isNil():
     vmState.balTracker.dispose()
     vmState.balTracker = nil
@@ -388,7 +389,7 @@ template getMaxCost*(vmState: BaseVMState): UInt256 =
 template getTransaction*(vmState: BaseVMState): ptr Transaction =
   vmState.txCtx.tx
 
-template signatureHash*(vmState: BaseVMState): Hash32 =
+template signatureHash*(vmState: BaseVMState): SignatureHash40 =
   vmState.frameCtx.signatureHash
 
 template senderApproved*(vmState: BaseVMState): bool =

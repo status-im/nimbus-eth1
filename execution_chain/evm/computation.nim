@@ -133,6 +133,12 @@ template getTransientStorage*(c: Computation, slot: UInt256): UInt256 =
   c.vmState.transientStorage.getStorage(
     c.msg.currentTarget, c.transientAddressHash, slot)
 
+template setVouchStorage*(c: Computation, key, val: UInt256) =
+  # Keyed like the transient storage of the same account, so both can share
+  # the cached hash of its address.
+  c.vmState.vouchStorage.setStorage(
+    c.msg.currentTarget, c.transientAddressHash, key, val, c.vouchSnapshot)
+
 func chargeStateGas*(c: Computation, amount: GasInt, reason: string): EvmResultVoid =
   if c.vmState.frameEnabled:
     c.vmState.chargeFrameStateGas(amount, reason)
@@ -219,6 +225,7 @@ proc beginSavePoint*(c: Computation) =
     c.vmState.balTracker.beginCallFrame()
   c.savePoint = c.vmState.ledger.beginSavePoint()
   c.transientSnapshot = c.vmState.transientStorage.snapshot()
+  c.vouchSnapshot = c.vmState.vouchStorage.snapshot()
 
 proc commit*(c: Computation) =
   if c.balTrackerEnabled:
@@ -256,6 +263,7 @@ proc rollback*(c: Computation) =
     c.vmState.balTracker.rollbackCallFrame()
   c.vmState.ledger.rollback(c.savePoint)
   c.vmState.transientStorage.revert(c.transientSnapshot)
+  c.vmState.vouchStorage.revert(c.vouchSnapshot)
   c.savePoint = nil
   c.vmState.restoreFrameContext(c.frameSnapshot)
   c.frameSnapshot = nil
@@ -313,12 +321,30 @@ proc writeContract*(c: Computation) =
   # In each check below, they are guarded by `len > 0`.  This includes writing
   # out the code, because the account already has zero-length code to handle
   # nested calls (this is specified).  May as well simplify other branches.
+  var depositsIndicator = false
+  if c.fork >= FkBogota:
+    let indicator = c.vmState.ledger.getPendingDelegation(c.msg.currentTarget)
+    if indicator.isSome:
+      # EIP-7851: "When the initcode of an account completes successfully and
+      # a delegation indicator is pending for that account, the creation does
+      # not deposit the returned data. If the returned data is empty, the
+      # creation deposits the pending indicator as the code of that account
+      # and clears it. Otherwise the creation fails with an exceptional halt,
+      # as when the returned code is invalid"
+      if c.output.len != 0:
+        c.setError(StatusCode.ContractValidationFailure, true)
+        return
+      c.vmState.ledger.clearPendingDelegation(c.msg.currentTarget)
+      c.output = indicator.value
+      depositsIndicator = true
+
   let (len, fork) = (c.output.len, c.fork)
   if len == 0:
     return
 
   # EIP-3541 constraint (https://eips.ethereum.org/EIPS/eip-3541).
-  if fork >= FkLondon and c.output[0] == 0xEF.byte:
+  # "The deposited code is not rejected for starting with `0xef`."
+  if fork >= FkLondon and c.output[0] == 0xEF.byte and not depositsIndicator:
     c.setError(StatusCode.ContractValidationFailure, true)
     return
 
@@ -406,7 +432,10 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
         c.vmState.balTracker.trackAddBalanceChange(beneficiary, localBalance)
       ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
 
-      newContract = if c.fork >= FkAmsterdam:
+      newContract = if c.fork >= FkBogota:
+                      # EIP-4758: `SENDALL` only moves the balance.
+                      false
+                    elif c.fork >= FkAmsterdam:
                       ledger.selfDestruct8246(c.msg.currentTarget)
                     else:
                       ledger.selfDestruct6780(c.msg.currentTarget)

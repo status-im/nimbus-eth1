@@ -11,11 +11,13 @@
 {.used.}
 
 import
+  std/strutils,
   unittest2,
   eth/common/block_access_lists_rlp,
   ../../execution_chain/common/evmforks,
   ../../execution_chain/constants,
-  ../../execution_chain/block_access_list/[bal_builder, bal_validation]
+  ../../execution_chain/block_access_list/[bal_builder, bal_validation],
+  ../../execution_chain/beacon/web3_eth_conv
 
 const
   ENABLE_BENCHMARKS = false
@@ -313,6 +315,35 @@ suite "Block access list validation":
 
     let bal = builder.buildBlockAccessList()
     check bal.validate(bal[].computeBlockAccessListHash(), FkAmsterdam).isErr()
+
+  test "From Bogota the size limit allows 12000 more items":
+    proc withItems(items: int): BlockAccessListRef =
+      # One address and its storage reads
+      let bal = new BlockAccessList
+      bal[].add AccountChanges(
+        address: address1, storageReads: newSeq[StorageKey](items - 1))
+      bal
+
+    const gasLimit = 2_000_000.GasInt # 1000 items at 2000 gas each
+    check:
+      withItems(1000).checkBalSize(gasLimit, FkAmsterdam).isOk()
+      withItems(1001).checkBalSize(gasLimit, FkAmsterdam).isErr()
+      withItems(13000).checkBalSize(gasLimit, FkBogota).isOk()
+      withItems(13001).checkBalSize(gasLimit, FkBogota).isErr()
+
+  test "Bal decode trailing bytes":
+    builder.addBalanceChange(1, builder.addAccount(1, address2), 0.u256)
+    let
+      bal = builder.buildBlockAccessList()
+      bytes = RlpBuf.encode(bal[])
+      bytesWithTrailing = bytes & @[1.byte, 0, 0]
+
+    try:
+      let balref = ethBlockAccessList(bytesWithTrailing)
+      discard balref
+      check false
+    except MalformedRlpError as exc:
+      check "has trailing bytes" in exc.msg
 
 when ENABLE_BENCHMARKS:
   import std/times

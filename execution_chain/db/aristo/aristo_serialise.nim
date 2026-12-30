@@ -73,7 +73,7 @@ template withSeq(
     _: type RlpBuf, res: var seq[byte], ww: untyped{nkIdent}, body: untyped
 ) =
   mixin append
-  RlpBuf.withBook(RlpBuf, book, lenW):
+  RlpBuf.withBook(book, lenW):
     lenW.apply(ww, body)
     res.setLenUninit(lenW.buf.len)
 
