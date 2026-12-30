@@ -20,6 +20,8 @@ import
 logScope:
   topics = "vp_frontend"
 
+const defaultTag = blockId("latest")
+
 type JsonRpcServer* = ref object
   case kind*: ClientKind #we reuse clientKind for servers also
   of Http:
@@ -111,24 +113,32 @@ proc injectEngineFrontend*(server: JsonRpcServer, frontend: ExecutionApiFrontend
       unpackEngineResult(await frontend.eth_syncing())
 
     proc eth_getBalance(
-        address: Address, quantityTag: BlockTag
+        address: Address, quantityTag: Opt[BlockTag]
     ): UInt256 {.async: (raises: [ValueError, CancelledError]).} =
-      unpackEngineResult(await frontend.eth_getBalance(address, quantityTag))
+      unpackEngineResult(
+        await frontend.eth_getBalance(address, quantityTag.get(defaultTag))
+      )
 
     proc eth_getStorageAt(
-        address: Address, slot: UInt256, quantityTag: BlockTag
+        address: Address, slot: UInt256, quantityTag: Opt[BlockTag]
     ): FixedBytes[32] {.async: (raises: [ValueError, CancelledError]).} =
-      unpackEngineResult(await frontend.eth_getStorageAt(address, slot, quantityTag))
+      unpackEngineResult(
+        await frontend.eth_getStorageAt(address, slot, quantityTag.get(defaultTag))
+      )
 
     proc eth_getTransactionCount(
-        address: Address, quantityTag: BlockTag
+        address: Address, quantityTag: Opt[BlockTag]
     ): Quantity {.async: (raises: [ValueError, CancelledError]).} =
-      unpackEngineResult(await frontend.eth_getTransactionCount(address, quantityTag))
+      unpackEngineResult(
+        await frontend.eth_getTransactionCount(address, quantityTag.get(defaultTag))
+      )
 
     proc eth_getCode(
-        address: Address, quantityTag: BlockTag
+        address: Address, quantityTag: Opt[BlockTag]
     ): seq[byte] {.async: (raises: [ValueError, CancelledError]).} =
-      unpackEngineResult(await frontend.eth_getCode(address, quantityTag))
+      unpackEngineResult(
+        await frontend.eth_getCode(address, quantityTag.get(defaultTag))
+      )
 
     proc eth_getBlockByHash(
         blockHash: Hash32, fullTransactions: bool
@@ -177,26 +187,30 @@ proc injectEngineFrontend*(server: JsonRpcServer, frontend: ExecutionApiFrontend
       )
 
     proc eth_call(
-        tx: TransactionArgs, blockTag: BlockTag, optimisticStateFetch: Opt[bool]
+        tx: TransactionArgs, blockTag: Opt[BlockTag], optimisticStateFetch: Opt[bool]
     ): seq[byte] {.async: (raises: [ValueError, CancelledError]).} =
       unpackEngineResult(
-        await frontend.eth_call(tx, blockTag, optimisticStateFetch.get(true))
+        await frontend.eth_call(
+          tx, blockTag.get(defaultTag), optimisticStateFetch.get(true)
+        )
       )
 
     proc eth_createAccessList(
-        tx: TransactionArgs, blockTag: BlockTag, optimisticStateFetch: Opt[bool]
+        tx: TransactionArgs, blockTag: Opt[BlockTag], optimisticStateFetch: Opt[bool]
     ): AccessListResult {.async: (raises: [ValueError, CancelledError]).} =
       unpackEngineResult(
         await frontend.eth_createAccessList(
-          tx, blockTag, optimisticStateFetch.get(true)
+          tx, blockTag.get(defaultTag), optimisticStateFetch.get(true)
         )
       )
 
     proc eth_estimateGas(
-        tx: TransactionArgs, blockTag: BlockTag, optimisticStateFetch: Opt[bool]
+        tx: TransactionArgs, blockTag: Opt[BlockTag], optimisticStateFetch: Opt[bool]
     ): Quantity {.async: (raises: [ValueError, CancelledError]).} =
       unpackEngineResult(
-        await frontend.eth_estimateGas(tx, blockTag, optimisticStateFetch.get(true))
+        await frontend.eth_estimateGas(
+          tx, blockTag.get(defaultTag), optimisticStateFetch.get(true)
+        )
       )
 
     proc eth_getTransactionByHash(

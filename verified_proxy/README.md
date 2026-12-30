@@ -37,6 +37,8 @@ the request names:
 | `latest` | the light client's optimistic header | optimistic, may be reorged |
 | a block number or hash | the strongest anchor that covers that block | varies with how old the block is |
 
+State and call methods use `latest` when the block parameter is omitted or `null`.
+
 `earliest` does not name the genesis block here. It resolves to the first
 finalized block hash the proxy has seen in the current instantiation.
 
