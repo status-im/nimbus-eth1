@@ -119,6 +119,7 @@ proc unsignedTx*(tx: TransactionArgs,
     return err("frame transactions are not supported by this method")
 
   ? tx.checkChainId(chainId)
+  ? tx.checkRecipient()
 
   var res = to(tx, Transaction)
 
