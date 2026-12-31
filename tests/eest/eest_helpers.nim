@@ -72,9 +72,7 @@ proc newForkedChain*(
 
   discard writeGenesisAlloc(unit.pre, memDB.baseTxFrame())
 
-  let ledger = LedgerRef.init(memDB.baseTxFrame())
-
-  ledger.txFrame.persistHeaderAndSetHead(genesis).isOkOr:
+  memDB.baseTxFrame().persistHeaderAndSetHead(genesis).isOkOr:
     debugEcho "Failed to put genesis header into database: ", error
     return
 

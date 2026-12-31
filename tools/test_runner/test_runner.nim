@@ -99,8 +99,7 @@ proc prepareEnv(
   let memDB = newCoreDbRef(DefaultDbMemory, enableCaches = true)
   discard writeGenesisAlloc(unit.pre, memDB.baseTxFrame())
 
-  let ledger = LedgerRef.init(memDB.baseTxFrame())
-  ledger.txFrame.persistHeaderAndSetHead(genesis).isOkOr:
+  memDB.baseTxFrame().persistHeaderAndSetHead(genesis).isOkOr:
     return err("cannot store the genesis header: " & $error)
 
   let com = CommonRef.new(
@@ -128,6 +127,7 @@ proc prepareEnv(
 proc close(env: Env) =
   if not env.engine.isNil:
     waitFor env.engine.stop()
+    env.engine.txPool.dispose()
   waitFor env.chain.flushBaseLoop()
   env.chain.com.db.close()
 

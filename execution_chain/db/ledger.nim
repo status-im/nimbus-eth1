@@ -219,7 +219,7 @@ type
       ## The length of the ledger's undo journal at the moment this save point
       ## began. `rollback` pops the journal back to this index (applying the
       ## entries in reverse); `commit` leaves the entries in place.
-    accessListJournalIndex: int
+    accessListSnapshot: AccessListSnapshot
       ## Similar with journalIndex, but for LedgerAccessList
     pendingCode: Table[Hash32, CodeBytesRef]
       ## Executed initcode awaiting successful commit of all enclosing frames.
@@ -623,7 +623,7 @@ proc beginSavePoint*(ledger: LedgerRef): LedgerSpRef =
   let savePoint = LedgerSpRef(
     parentSavePoint: ledger.savePoint,
     journalIndex: ledger.journal.len,
-    accessListJournalIndex: ledger.accessList.snapshot(),
+    accessListSnapshot: ledger.accessList.snapshot(),
   )
 
   ledger.savePoint = savePoint
@@ -636,7 +636,7 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   # its parent transactions:
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
 
-  ledger.accessList.rollback(savePoint.accessListJournalIndex)
+  ledger.accessList.rollback(savePoint.accessListSnapshot)
 
   # Pop the undo journal back to this save point's index, applying the entries
   # in reverse: restore each changed field and delete the accounts that were
@@ -704,16 +704,17 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
 
   savePoint.parentSavePoint = nil # Release memory
 
-proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef) =
-  # Clear memory associated with the given savepoint - ledger cannot be used
-  # after this call, except to dispose of more savepoints
-  ledger.savePoint = savePoint.parentSavePoint
-  reset(savePoint[])
+proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef = nil) =
+  # Clear memory associated with the ledger and the given savepoint, if any -
+  # ledger cannot be used after this call, except to dispose of more savepoints
+  if not savePoint.isNil():
+    ledger.savePoint = savePoint.parentSavePoint
+    reset(savePoint[])
   ledger.dirty.reset()
   ledger.cache.reset()
   ledger.cache2.reset()
   ledger.journal.reset()
-  ledger.accessList.clear()
+  ledger.accessList.dispose()
 
 proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef, storeSlotHash: bool, collectWitness = false, stateless = false): LedgerRef =
   new result
@@ -1330,6 +1331,7 @@ proc persist*(
     # TODO https://github.com/nim-lang/Nim/issues/23759
     swap(ledger.cache, ledger.cache2)
     ledger.cache.reset()
+    ledger.accessList.dispose()
 
   ledger.dirty.reset()
   # The top-level save point is never rolled back, so its journal entries are
@@ -1410,11 +1412,11 @@ func getAccessList*(ledger: LedgerRef): AccessList =
   doAssert(ledger.savePoint.parentSavePoint.isNil)
   ledger.accessList.getAccessList()
 
-template accessListSnapshot*(ledger: LedgerRef): int =
+template accessListSnapshot*(ledger: LedgerRef): AccessListSnapshot =
   ledger.accessList.snapshot()
 
-template accessListRollback*(ledger: LedgerRef, index: int, noSelfDestruct = false) =
-  ledger.accessList.rollback(index, noSelfDestruct)
+template accessListRollback*(ledger: LedgerRef, snapshot: AccessListSnapshot, noSelfDestruct = false) =
+  ledger.accessList.rollback(snapshot, noSelfDestruct)
 
 func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] =
   ## The indicator recorded for `address` by EIP-7851 and not yet written,

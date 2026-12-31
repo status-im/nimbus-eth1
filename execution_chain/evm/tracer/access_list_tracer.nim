@@ -67,6 +67,9 @@ method captureOpStart*(act: AccessListTracer, c: Computation,
   # AccessListTracer is not using captureOpEnd
   # no need to return op index
 
+template dispose*(alt: AccessListTracer) =
+  alt.list.dispose()
+
 func equal*(alt: AccessListTracer, other: AccessListTracer): bool =
   alt.list.equal(other.list)
 

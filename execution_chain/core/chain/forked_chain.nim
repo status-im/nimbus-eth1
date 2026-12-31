@@ -1478,6 +1478,8 @@ proc generateExecutionWitness*(
 
   let vmState = BaseVMState()
   vmState.init(parent, header, c.com, txFrame, collectWitness = true)
+  defer:
+    vmState.dispose()
 
   # No block access list keeps execution sequential (parallel skips witness keys).
   ?vmState.processBlock(
@@ -1486,8 +1488,10 @@ proc generateExecutionWitness*(
     flags = {skipValidation, skipReceipts, skipUncles, skipPostExecBalCheck},
   )
 
-  let
-    preStateLedger = LedgerRef.init(parentFrame)
-    witness = Witness.build(preStateLedger, vmState.ledger, parent, header)
+  let preStateLedger = LedgerRef.init(parentFrame)
+  defer:
+    preStateLedger.dispose()
+
+  let witness = Witness.build(preStateLedger, vmState.ledger, parent, header)
 
   ok(ExecutionWitnessWithKeys.build(witness, txFrame))

@@ -93,6 +93,7 @@ proc close*(env: TestEnv) {.async: (raises: [CancelledError]).} =
     await env.node.closeWait()
   await env.wire.stop()
   await env.chain.flushBaseLoop()
+  env.txPool.dispose()
 
 template sourceDir*: string = currentSourcePath.rsplit(DirSep, 1)[0]
 

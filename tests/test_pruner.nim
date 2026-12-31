@@ -82,6 +82,7 @@ proc makeBlk(
     )
 
   let ledger = LedgerRef.init(txFrame)
+  defer: ledger.dispose()
   for wd in wds:
     ledger.addBalance(wd.address, wd.weiAmount, checkEmptyAccount = false)
   ledger.persist(clearEmptyAccounts = false)

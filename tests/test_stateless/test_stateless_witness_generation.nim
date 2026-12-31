@@ -38,6 +38,8 @@ suite "Stateless: Witness Generation":
     ledger.setStorage(addr1, slot3, 300.u256)
     ledger.persist(clearEmptyAccounts = false, clearWitness = true)
 
+  teardown:
+    ledger.dispose()
 
   test "Get account":
     discard ledger.getBalance(addr1)
@@ -198,6 +200,9 @@ suite "Stateless: Witness Generation - collapses undone later in the block":
       memDB = newCoreDbRef DefaultDbMemory
       preState = LedgerRef.init(memDB.baseTxFrame(), false)
 
+  teardown:
+    preState.dispose()
+
   test "Storage collapse onto a branch, restored by a re-insert":
     # Storage trie:
     #
@@ -220,12 +225,14 @@ suite "Stateless: Witness Generation - collapses undone later in the block":
 
     # Host: run the block and build the witness
     let host = LedgerRef.init(memDB.baseTxFrame().txFrameBegin(), false, collectWitness = true)
+    defer: host.dispose()
     host.writeSlots(contract, txs)
     let witness =
       Witness.build(host.getWitnessKeys(), host.txFrame.getCollapsedSiblings(), preState)
 
     # Guest: run the block on the witness only
     let guest = witness.statelessLedger(preState.getStateRoot())
+    defer: guest.dispose()
     guest.writeSlots(contract, txs)
 
     check:
@@ -255,6 +262,7 @@ suite "Stateless: Witness Generation - collapses undone later in the block":
 
     # Host: run the block and build the witness
     let host = LedgerRef.init(memDB.baseTxFrame().txFrameBegin(), false, collectWitness = true)
+    defer: host.dispose()
     host.selfDestruct(x)
     host.persist(clearEmptyAccounts = false)
     host.setBalance(x, 2.u256)
@@ -264,6 +272,7 @@ suite "Stateless: Witness Generation - collapses undone later in the block":
 
     # Guest: run the block on the witness only
     let guest = witness.statelessLedger(preState.getStateRoot())
+    defer: guest.dispose()
     guest.selfDestruct(x)
     guest.persist(clearEmptyAccounts = false)
     guest.setBalance(x, 2.u256)
@@ -301,12 +310,14 @@ suite "Stateless: Witness Generation - collapses undone later in the block":
 
     # Host: run the block and build the witness
     let host = LedgerRef.init(memDB.baseTxFrame().txFrameBegin(), false, collectWitness = true)
+    defer: host.dispose()
     host.writeSlots(contract, txs)
     let witness =
       Witness.build(host.getWitnessKeys(), host.txFrame.getCollapsedSiblings(), preState)
 
     # Guest: run the block on the witness only
     let guest = witness.statelessLedger(preState.getStateRoot())
+    defer: guest.dispose()
     guest.writeSlots(contract, txs)
 
     check:

@@ -48,6 +48,8 @@ suite "Stateless: Witness Verification":
     ledger.txFrame.persistHeader(header2.computeBlockHash(), header2).expect("success")
     ledger.txFrame.persistHeader(header3.computeBlockHash(), header3).expect("success")
 
+  teardown:
+    ledger.dispose()
 
   test "Build and verify execution witness":
     discard ledger.getBalance(addr1)

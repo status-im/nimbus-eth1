@@ -137,6 +137,7 @@ proc close(env: BroadcastTestEnv) {.async: (raises: [CancelledError]).} =
     await env.node.closeWait()
   await env.wire.stop()
   await env.chain.flushBaseLoop()
+  env.txPool.dispose()
 
 template setupEnvPair(env1, env2: untyped) =
   ## Declare two envs sharing one genesis file. They must share it:

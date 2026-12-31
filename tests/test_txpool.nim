@@ -142,6 +142,10 @@ proc initEnv(sender: TxSender, params: NetworkParams): TestEnv =
     sender: sender
   )
 
+proc close(env: TestEnv) =
+  env.xp.dispose()
+  waitFor env.chain.flushBaseLoop()
+
 proc initParams(): NetworkParams =
   var
     config = makeConfig(
@@ -157,6 +161,11 @@ proc initEnv(envFork: HardFork): TestEnv =
 
   initState(sender, params, envFork)
   initEnv(sender, params)
+
+proc getBalance(txFrame: CoreDbTxRef, address: Address): UInt256 =
+  let ledger = LedgerRef.init(txFrame)
+  defer: ledger.dispose()
+  ledger.getBalance(address)
 
 template checkAddTx(xp, tx, errorCode) =
   let prevCount = xp.len
@@ -287,6 +296,9 @@ suite "TxPool test suite":
     xp = env.xp
     mx = env.sender
     chain = env.chain
+
+  suiteTeardown:
+    env.close()
 
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
@@ -434,6 +446,7 @@ suite "TxPool test suite":
       xp = env.xp
       mx = env.sender
       chain = env.chain
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -483,6 +496,7 @@ suite "TxPool test suite":
 
   test "auto remove lower nonces":
     let xp2 = TxPoolRef.new(chain)
+    defer: xp2.dispose()
     let acc = mx.getAccount(17)
     let tc = BaseTx(
       gasLimit: 75000
@@ -587,6 +601,7 @@ suite "TxPool test suite":
       randao = Bytes32(val.toBytesBE)
       fee = sdb.getBalance(feeRecipient)
       bal = sdb.getBalance(recipient)
+    defer: sdb.dispose()
 
     check randao == prevRandao
     check bundle.blk.header.coinbase == feeRecipient
@@ -629,6 +644,7 @@ suite "TxPool test suite":
         val = sdb.getStorage(recipient, slot)
         randao = Bytes32(val.toBytesBE)
         bal = sdb.getBalance(feeRecipient)
+      defer: sdb.dispose()
 
       check randao == prevRandao
       check header.coinbase == feeRecipient
@@ -664,6 +680,7 @@ suite "TxPool test suite":
       sdb = LedgerRef.init(chain.latestTxFrame)
       expected = u256(txPerblock * numBlocks) * amount
       balance = sdb.getBalance(recipient214)
+    defer: sdb.dispose()
     check balance == expected
     discard head
 
@@ -764,6 +781,7 @@ suite "TxPool test suite":
       )
       tx = mx.makeTx(tc, 1)
       tx1 = mx.makeTx(tc1, 0)
+    defer: env.close()
 
     var items: seq[TxItemRef]
     # 1st tx ok
@@ -797,6 +815,7 @@ suite "TxPool test suite":
         authorizationList: @[auth],
       )
       ptx = mx.makeTx(tc, 0)
+    defer: env.close()
 
     # invalid auth
     var invauth = auth
@@ -871,6 +890,7 @@ suite "TxPool test suite":
       xp = env.xp
       mx = env.sender
       acc = mx.getAccount(27)
+    defer: env.close()
 
     let
       auth = mx.makeAuth(acc, 0)
@@ -922,6 +942,7 @@ suite "TxPool test suite":
       xp = env.xp
       mx = env.sender
       acc = mx.getAccount(0)
+    defer: env.close()
     var tc = BaseTx(
       txType: Opt.some(TxEip4844),
       recipient: Opt.some(recipient),
@@ -946,6 +967,7 @@ suite "TxPool test suite":
         txType: Opt.some(TxEip4844),
         recipient: Opt.some(recipient),
         gasLimit: 75000)
+    defer: env.close()
 
     xp.checkAddTx(mx.makeTx(blobTx, acc, 1), txErrorNonceGap)
     xp.checkAddTx(mx.makeTx(BaseTx(gasLimit: 75000), acc, 0))
@@ -962,6 +984,7 @@ suite "TxPool test suite":
         txType: Opt.some(TxEip4844),
         recipient: Opt.some(recipient),
         gasLimit: 75000)
+    defer: env.close()
 
     for n in 0 ..< MAX_BLOB_TXS_PER_ACCOUNT:
       xp.checkAddTx(mx.makeTx(blobTx, acc, AccountNonce(n)))
@@ -988,6 +1011,7 @@ suite "TxPool test suite":
         txType: Opt.some(TxEip4844),
         recipient: Opt.some(recipient),
         gasLimit: 75000)
+    defer: env.close()
 
     for n in 0 ..< MAX_BLOB_TXS_PER_ACCOUNT:
       xp.checkAddTx(mx.makeTx(blobTx, acc, AccountNonce(n)))
@@ -1010,6 +1034,7 @@ suite "TxPool test suite":
         amount: amount,
       )
       tx = mx.makeTx(tc, acc, 0)
+    defer: env.close()
 
     xp.checkAddTx(tx, txErrorBasicValidation)
 
@@ -1020,6 +1045,7 @@ suite "TxPool test suite":
       mx = env.sender
       acc = mx.getAccount(0)
       tx = mx.createPooledTransactionWithBlob7594(acc, recipient, amount, 0)
+    defer: env.close()
 
     check tx.blobsBundle.wrapperVersion == WrapperVersionEIP7594
     xp.checkAddTx(tx)
@@ -1032,6 +1058,7 @@ suite "TxPool test suite":
       mx = env.sender
       acc = mx.getAccount(0)
       tx = mx.createPooledTransactionWithBlob(acc, recipient, amount, 0)
+    defer: env.close()
 
     check tx.blobsBundle.wrapperVersion == WrapperVersionEIP4844
     xp.checkAddTx(tx, txErrorInvalidBlob)
@@ -1043,6 +1070,7 @@ suite "TxPool test suite":
       mx = env.sender
       acc = mx.getAccount(0)
       tx = mx.createPooledTransactionWithBlob7594(acc, recipient, amount, 0)
+    defer: env.close()
 
     check tx.blobsBundle.wrapperVersion == WrapperVersionEIP7594
     xp.checkAddTx(tx)
@@ -1057,6 +1085,7 @@ suite "TxPool test suite":
       xp = env.xp
       mx = env.sender
       acc = mx.getAccount(0)
+    defer: env.close()
 
     template badSidecarTx(txNonce: AccountNonce, feeCap: GasInt): PooledTransaction =
       var ptx = makeTx(
@@ -1099,6 +1128,7 @@ suite "TxPool test suite":
       env = initEnv(Osaka)
       xp = env.xp
       mx = env.sender
+    defer: env.close()
 
     proc unsignedTx(feeCap: GasInt): Transaction =
       Transaction(
@@ -1130,6 +1160,7 @@ suite "TxPool test suite":
       env = initEnv(Osaka)
       xp = env.xp
       mx = env.sender
+    defer: env.close()
     var
       filler = Transaction(
         txType: TxEip1559,
@@ -1180,6 +1211,7 @@ suite "TxPool test suite":
       tx0 = mx.createPooledTransactionWithBlob(acc, recipient, amount, 0)
       tx1 = mx.createPooledTransactionWithBlob(acc, recipient, amount, 1)
       cc = env.com.config
+    defer: env.close()
 
     let bs = cc.blobSchedule[Prague]
     cc.blobSchedule[Prague] = Opt.some(
@@ -1212,6 +1244,7 @@ suite "TxPool test suite":
       env = initEnv(Cancun)
       xp = env.xp
       mx = env.sender
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -1257,6 +1290,7 @@ suite "TxPool test suite":
       env = initEnv(Cancun)
       xp = env.xp
       mx = env.sender
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -1304,6 +1338,7 @@ suite "TxPool test suite":
       env = initEnv(Prague)
       xp = env.xp
       mx = env.sender
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -1369,6 +1404,7 @@ suite "TxPool test suite":
           blobCount: 1,
           blobID: 0.BlobID,
         ))
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -1389,6 +1425,7 @@ suite "TxPool test suite":
       chain = env.chain
       acc = mx.getAccount(0)
       feeCap = 1.u256 shl 64
+    defer: env.close()
     var ptx = mx.makeTx(BaseTx(
       txType: Opt.some(TxEip1559),
       gasLimit: 50000,
@@ -1404,7 +1441,7 @@ suite "TxPool test suite":
     xp.checkAddTx(ptx)
 
     let
-      balanceBefore = LedgerRef.init(chain.latestTxFrame).getBalance(acc.address)
+      balanceBefore = chain.latestTxFrame.getBalance(acc.address)
       bundle = xp.checkAssembleBlock(1)
       gasUsed = xp.vmState.receipts[0].cumulativeGasUsed
       baseFee = bundle.blk.header.baseFeePerGas.get(0.u256).truncate(GasInt)
@@ -1412,7 +1449,7 @@ suite "TxPool test suite":
     check bundle.blk.transactions[0].maxFeePerGas == feeCap
     xp.checkImportBlock(bundle, 0)
     check paid < feeCap
-    check LedgerRef.init(chain.latestTxFrame).getBalance(acc.address) ==
+    check chain.latestTxFrame.getBalance(acc.address) ==
       balanceBefore - paid - amount
 
   test "Cancun EOA Check":
@@ -1421,6 +1458,7 @@ suite "TxPool test suite":
       xp = env.xp
       mx = env.sender
       acc = mx.getAccount(AccountEOA)
+    defer: env.close()
 
     let ptx = mx.makeTx(BaseTx(
       txType: Opt.some(TxEip1559),
@@ -1439,6 +1477,7 @@ suite "TxPool test suite":
       mx = env.sender
       acc = mx.getAccount(AccountEOA)
       accInvalid = mx.getAccount(AccountEOAInvalid)
+    defer: env.close()
 
     let ptx = mx.makeTx(BaseTx(
       txType: Opt.some(TxEip1559),
@@ -1468,6 +1507,7 @@ suite "TxPool test suite":
       # `initEnv` funds accounts 0 ..< 30 only
       unfunded = TxSender.new(initParams(), 31)
       tc = BaseTx(txType: Opt.some(TxLegacy), gasLimit: 75000)
+    defer: env.close()
 
     xp.checkAddTx(unfunded.makeTx(tc, unfunded.getAccount(30), 0), txErrorTxInvalid)
     xp.checkAddTx(mx.makeTx(tc, mx.getAccount(0), 0))
@@ -1482,6 +1522,9 @@ suite "TxPool BAL post-Amsterdam":
     env = initEnv(Amsterdam)
     xp = env.xp
     mx = env.sender
+
+  suiteTeardown:
+    env.close()
 
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
@@ -1552,6 +1595,9 @@ suite "TxPool EIP-7934 block RLP size limit":
     xp = env.xp
     mx = env.sender
 
+  suiteTeardown:
+    env.close()
+
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
   xp.timestamp = EthTime.now()
@@ -1607,6 +1653,7 @@ suite "TxPool EIP-7934 block RLP size limit":
       env = initEnv(sender, params)
       xp = env.xp
       mx = env.sender
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -1650,6 +1697,9 @@ suite "TxPool payload rebuild consistency":
     env = initEnv(Cancun)
     xp = env.xp
     mx = env.sender
+
+  suiteTeardown:
+    env.close()
 
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
@@ -1695,6 +1745,9 @@ suite "TxPool expiry":
     env = initEnv(Cancun)
     xp = env.xp
     mx = env.sender
+
+  suiteTeardown:
+    env.close()
 
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
@@ -1743,6 +1796,8 @@ suite "TxPool validation state follows chain head":
       builder = TxPoolRef.new(env.chain)
       acc = mx.getAccount(20)
       tc = BaseTx(gasLimit: 75000, recipient: Opt.some(recipient), amount: amount)
+    defer: env.close()
+    defer: builder.dispose()
 
     builder.prevRandao = prevRandao
     builder.feeRecipient = feeRecipient
@@ -1767,6 +1822,8 @@ suite "TxPool validation state follows chain head":
       mx = env.sender
       builder = TxPoolRef.new(env.chain)
       acc = mx.getAccount(21)
+    defer: env.close()
+    defer: builder.dispose()
 
     builder.prevRandao = prevRandao
     builder.feeRecipient = feeRecipient
@@ -1779,6 +1836,7 @@ suite "TxPool validation state follows chain head":
 
     # Ground truth: a pool created NOW anchors on the current head.
     let probe = TxPoolRef.new(env.chain)
+    defer: probe.dispose()
     check xp.baseFee > probe.baseFee
 
     # Pay exactly the real next-block base fee, like hive's simulator does
@@ -1806,6 +1864,8 @@ suite "TxPool validation state follows chain head":
       acc = mx.getAccount(22)
       other = mx.getAccount(21)
       tc = BaseTx(gasLimit: 75000, recipient: Opt.some(recipient), amount: amount)
+    defer: env.close()
+    defer: builder.dispose()
 
     builder.prevRandao = prevRandao
     builder.feeRecipient = feeRecipient
@@ -1836,6 +1896,7 @@ suite "TxPool blob retention":
       mx = env.sender
       acc = mx.getAccount(24)
       params = MakeTxParams(chainId: mx.chainId, key: acc.key, nonce: 0)
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -1885,6 +1946,7 @@ suite "TxPool packing order":
         recipient: Opt.some(recipient214),
         amount: 1.u256,
       )
+    defer: env.close()
 
     for i in 0 ..< 2:
       let acc = mx.getAccount(i)
@@ -1922,6 +1984,7 @@ suite "TxPool packing order":
         amount: 1.u256,
         authorizationList: @[mx.makeAuth(accA, 0)],
       )
+    defer: env.close()
 
     xp.prevRandao = prevRandao
     xp.feeRecipient = feeRecipient
@@ -1943,6 +2006,9 @@ suite "TxPool contract code storage":
     xp = env.xp
     mx = env.sender
     db = env.com.db.baseTxFrame()
+
+  suiteTeardown:
+    env.close()
 
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
@@ -1981,6 +2047,9 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
   let
     env = initEnv(sender, params)
     xp = env.xp
+
+  suiteTeardown:
+    env.close()
 
   proc frameTx(verifyGas: GasInt, senderGas = 0.GasInt): Transaction =
     let payer = address"0x0000000000000000000000000000000000008141"
@@ -2174,6 +2243,9 @@ suite "TxPool EIP-8141 nonce":
     env = initEnv(sender, params)
     xp = env.xp
 
+  suiteTeardown:
+    env.close()
+
   proc frameTx(nonce: AccountNonce): Transaction =
     Transaction(
       txType: TxEip8141,
@@ -2284,7 +2356,7 @@ suite "TxPool EIP-8141 nonce":
 
   test "the sender's balance must cover the fee budget":
     var tx = frameTx(1)
-    tx.maxFeePerGas = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
+    tx.maxFeePerGas = env.chain.latestTxFrame.getBalance(payer)
     xp.checkAddTx(tx)
     xp.removeTx(computeTxHash(tx))
     tx.maxFeePerGas += 1.u256
@@ -2297,11 +2369,11 @@ suite "TxPool EIP-8141 nonce":
     var tx = frameTx(1)
     tx.maxFeePerGas = 1_000_000.gwei.u256
     tx.maxPriorityFeePerGas = high(UInt128).stuint(256)
-    let balance = LedgerRef.init(env.chain.latestTxFrame).getBalance(payer)
+    let balance = env.chain.latestTxFrame.getBalance(payer)
 
     xp.checkAddTx(tx)
     let bundle = xp.checkAssembleBlock(1)
     xp.checkImportBlock(bundle, 0)
 
-    check LedgerRef.init(env.chain.latestTxFrame).getBalance(payer) ==
+    check env.chain.latestTxFrame.getBalance(payer) ==
       balance - tx.maxFeePerGas

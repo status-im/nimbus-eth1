@@ -516,6 +516,17 @@ iterator mpairs*[K, V](s: var SharedTable[K, V]): (lent K, var V) =
 # the entries; a bucket holds a position + 1, 0 being empty. Entries are only
 # ever removed from the end, which keeps every older entry's probe sequence
 # intact under linear probing.
+#
+# This suits journaled state, where the changes of a call are undone when it
+# reverts. A hash set or table needs a separate journal of the keys it added,
+# which stores every key twice, and a rollback has to look up and delete each of
+# them. Here the entries already are that journal: a snapshot is the table's
+# length and a rollback truncates the table back to it, at a cost proportional
+# to the number of entries dropped. Only changes to the value of an existing
+# entry need undo records, and those can refer to the entry by its position
+# instead of its key. Truncating to zero empties the table between transactions
+# at the same cost, however large the table has grown, whereas clearing a hash
+# set goes over its full capacity.
 
 type
   PosTable*[K, E] = object
@@ -578,7 +589,7 @@ proc rehash[K, E](t: var PosTable[K, E], size: int) =
 
 func find*[K, E](t: PosTable[K, E], key: K): int32 {.inline.} =
   mixin indexHash
-  if t.buckets.len > 0:
+  if t.len > 0:
     t.posOf(t.buckets.data[t.probe(key, indexHash(key))])
   else:
     -1
@@ -608,8 +619,7 @@ proc getOrAdd*[K, E](
   t.buckets.data[b] = t.tagged(h, pos)
   (pos, true)
 
-proc truncate*[K, E](t: var PosTable[K, E], len: int32) =
-  ## Drop the entries after the first `len`, clearing their buckets.
+proc dropAfter[K, E](t: var PosTable[K, E], len: int32) =
   assert len in 0'i32 .. t.len
   let dropped = t.len - len
   if dropped > len and int(dropped) * 8 >= t.buckets.len:
@@ -619,6 +629,11 @@ proc truncate*[K, E](t: var PosTable[K, E], len: int32) =
     for i in len ..< t.len:
       t.buckets.data[t.entries.data[i].bucket] = 0
     t.entries.setLen(len)
+
+template truncate*[K, E](t: var PosTable[K, E], newLen: int32) =
+  ## Drop the entries after the first `newLen`, clearing their buckets.
+  if t.len != newLen:
+    t.dropAfter(newLen)
 
 proc dispose*[K, E](t: var PosTable[K, E]) =
   t.entries.dispose()

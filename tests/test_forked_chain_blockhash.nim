@@ -51,9 +51,14 @@ proc newChain(params: NetworkParams): ForkedChainRef =
 
 proc newBuilder(params: NetworkParams, prefix: openArray[Block] = []): Builder =
   let chain = newChain(params)
+  defer: waitFor chain.flushBaseLoop()
   for blk in prefix:
     doAssert (waitFor chain.importBlock(blk)).isOk
   Builder(chain: chain, xp: TxPoolRef.new(chain))
+
+proc close(b: Builder) =
+  b.xp.dispose()
+  waitFor b.chain.flushBaseLoop()
 
 proc build(b: Builder, txs: openArray[PooledTransaction], feeRecipient: Address): Block =
   let parent = b.chain.latestHeader
@@ -85,6 +90,7 @@ template checkBlockHashes(chain, blk, ancestors) =
   let ledger = LedgerRef.init(chain.txFrame(blk.blockHash))
   for i, anc in ancestors:
     check ledger.getStorage(contract, i.u256) == UInt256.fromBytesBE(anc.blockHash.data)
+  ledger.dispose()
 
 suite "ForkedChain BLOCKHASH across branches":
   let
@@ -108,8 +114,13 @@ suite "ForkedChain BLOCKHASH across branches":
     B3 = bB.build([], feeB)
     B4 = bB.build([deploy], feeB)
 
+  suiteTeardown:
+    bA.close()
+    bB.close()
+
   test "head branch block after importing a side branch":
     let chain = newChain(params)
+    defer: waitFor chain.flushBaseLoop()
     checkImport(chain, C1)
     checkImport(chain, A2)
     checkImport(chain, A3)
@@ -121,6 +132,7 @@ suite "ForkedChain BLOCKHASH across branches":
 
   test "side branch block after a forkchoice to the other branch":
     let chain = newChain(params)
+    defer: waitFor chain.flushBaseLoop()
     checkImport(chain, C1)
     checkImport(chain, A2)
     checkImport(chain, A3)
@@ -132,6 +144,7 @@ suite "ForkedChain BLOCKHASH across branches":
 
   test "parent frame keeps resolving the branch block hashes":
     let chain = newChain(params)
+    defer: waitFor chain.flushBaseLoop()
     checkImport(chain, C1)
     checkImport(chain, A2)
     checkImport(chain, A3)

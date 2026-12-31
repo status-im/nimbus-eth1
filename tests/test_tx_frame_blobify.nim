@@ -62,6 +62,15 @@ proc setupEnv(): TestEnv =
     xp:     TxPoolRef.new(chain),
     sender: sender)
 
+proc close(env: TestEnv) =
+  env.xp.dispose()
+  waitFor env.chain.flushBaseLoop()
+
+proc getBalance(txFrame: CoreDbTxRef, address: Address): UInt256 =
+  let ledger = LedgerRef.init(txFrame)
+  defer: ledger.dispose()
+  ledger.getBalance(address)
+
 proc foldStored(coreDb: CoreDbRef, h: Hash32): CoreDbRc[Opt[uint64]] =
   ## Fold the stored entry for `h` into a fresh frame on top of base
   let
@@ -114,6 +123,7 @@ suite "TxFrame blobify round-trip":
 
   test "forked-chain importBlock txFrame round-trip with transactions":
     let env = setupEnv()
+    defer: env.close()
     let
       com   = env.com
       chain = env.chain
@@ -158,8 +168,8 @@ suite "TxFrame blobify round-trip":
       preStoLeavesLen     = txFrame1.aTx.snapshot.sto.len
       preVTop             = txFrame1.aTx.vTop
       preBlockNumber      = txFrame1.aTx.blockNumber
-      preRecipientBalance = LedgerRef.init(txFrame1).getBalance(recipient)
-      preSenderBalance    = LedgerRef.init(txFrame1).getBalance(acc.address)
+      preRecipientBalance = txFrame1.getBalance(recipient)
+      preSenderBalance    = txFrame1.getBalance(acc.address)
     check preSTabLen > 0
     check preAccLeavesLen >= 2  # at least sender + recipient
     check preRecipientBalance == 300.u256  # 3 txs * 100 wei
@@ -190,8 +200,8 @@ suite "TxFrame blobify round-trip":
     check restored.aTx.blockNumber == preBlockNumber
 
     # --- Functional reads on restored frame ---
-    check LedgerRef.init(restored).getBalance(recipient) == preRecipientBalance
-    check LedgerRef.init(restored).getBalance(acc.address) == preSenderBalance
+    check restored.getBalance(recipient) == preRecipientBalance
+    check restored.getBalance(acc.address) == preSenderBalance
     check restored.getBlockHeader(blk1Hash).isOk
     # Each of blk1's transactions should be retrievable from the restored frame
     for idx in 0 ..< blk1.transactions.len:
@@ -219,7 +229,7 @@ suite "TxFrame blobify round-trip":
     let
       blk2Hash = blk2.header.computeBlockHash
       txFrame2 = chain.txFrame(blk2Hash)
-    check LedgerRef.init(txFrame2).getBalance(recipient) ==
+    check txFrame2.getBalance(recipient) ==
       preRecipientBalance + 200.u256  # blk2: 2 txs * 100 wei
     check txFrame2.getBlockHeader(blk2Hash).isOk
     check txFrame2.aTx.snapshot.acc.len > 0
@@ -228,6 +238,7 @@ suite "TxFrame blobify round-trip":
 
   test "forked-chain serialize/deserialize uses txFrame blobs":
     let env = setupEnv()
+    defer: env.close()
     let
       com   = env.com
       chain = env.chain
@@ -284,9 +295,9 @@ suite "TxFrame blobify round-trip":
       preBlk1STabLen      = txFrame1.aTx.snapshot.vtx.len
       preBlk1AccLeavesLen = txFrame1.aTx.snapshot.acc.len
       preBlk1VTop         = txFrame1.aTx.vTop
-      preBlk1Recipient    = LedgerRef.init(txFrame1).getBalance(recipient)
-      preBlk1Sender       = LedgerRef.init(txFrame1).getBalance(acc.address)
-      preBlk2Recipient    = LedgerRef.init(txFrame2).getBalance(recipient)
+      preBlk1Recipient    = txFrame1.getBalance(recipient)
+      preBlk1Sender       = txFrame1.getBalance(acc.address)
+      preBlk2Recipient    = txFrame2.getBalance(recipient)
       preChainBlocks      = chain.hashToBlock.len
       preChainHeads       = chain.heads.len
     check preBlk1Recipient == 300.u256
@@ -301,6 +312,7 @@ suite "TxFrame blobify round-trip":
 
     # --- New ForkedChainRef on the same com; deserialize from disk ---
     var fc = ForkedChainRef.init(com)
+    defer: waitFor fc.flushBaseLoop()
     let dRc = fc.deserialize()
     check dRc.isOk
 
@@ -312,8 +324,9 @@ suite "TxFrame blobify round-trip":
     check fc.baseTxFrame.hasKey(txFrameKey(blk1Hash).toOpenArray)
     check fc.baseTxFrame.hasKey(txFrameKey(blk2Hash).toOpenArray)
     let restartedAgain = ForkedChainRef.init(com)
+    defer: waitFor restartedAgain.flushBaseLoop()
     check restartedAgain.deserialize().isOk
-    check LedgerRef.init(restartedAgain.txFrame(blk2Hash)).getBalance(recipient) ==
+    check restartedAgain.txFrame(blk2Hash).getBalance(recipient) ==
       preBlk2Recipient
 
     # --- Per-block field equality proves no-replay path ---
@@ -326,17 +339,18 @@ suite "TxFrame blobify round-trip":
     check restoredBlk1.aTx.vTop          == preBlk1VTop
 
     # --- Functional reads on the restored chain ---
-    check LedgerRef.init(restoredBlk1).getBalance(recipient) == preBlk1Recipient
-    check LedgerRef.init(restoredBlk1).getBalance(acc.address) == preBlk1Sender
+    check restoredBlk1.getBalance(recipient) == preBlk1Recipient
+    check restoredBlk1.getBalance(acc.address) == preBlk1Sender
     check restoredBlk1.getBlockHeader(blk1Hash).isOk
 
     let restoredBlk2 = fc.txFrame(blk2Hash)
-    check LedgerRef.init(restoredBlk2).getBalance(recipient) == preBlk2Recipient
+    check restoredBlk2.getBalance(recipient) == preBlk2Recipient
     check restoredBlk2.getBlockHeader(blk2Hash).isOk
 
     # --- Continuation: import blk3 with two more txs onto the
     # deserialized chain. Proves the restored frames remain writable. ---
     let xp2 = TxPoolRef.new(fc)
+    defer: xp2.dispose()
     xp2.feeRecipient = feeRecipient
     xp2.prevRandao   = default(Bytes32)
     xp2.timestamp    = xp.timestamp + 1
@@ -356,11 +370,12 @@ suite "TxFrame blobify round-trip":
 
     let blk3Hash = blk3.header.computeBlockHash
     let restoredBlk3 = fc.txFrame(blk3Hash)
-    check LedgerRef.init(restoredBlk3).getBalance(recipient) ==
+    check restoredBlk3.getBalance(recipient) ==
       preBlk2Recipient + 200.u256
 
   test "finalization preserves shared transactions and deletes exclusive payloads":
     let env = setupEnv()
+    defer: env.close()
     let
       chain = env.chain
       xp = env.xp
@@ -378,6 +393,7 @@ suite "TxFrame blobify round-trip":
     shared.header.extraData = toExtraData([1'u8])
 
     let xp2 = TxPoolRef.new(chain)
+    defer: xp2.dispose()
     xp2.feeRecipient = feeRecipient
     xp2.timestamp = xp.timestamp
     let other = mx.makeTx(BaseTx(gasLimit: 75000, recipient: Opt.some(recipient),
@@ -404,6 +420,7 @@ suite "TxFrame blobify round-trip":
 
   test "finalization keeps a transaction on a surviving descendant":
     let env = setupEnv()
+    defer: env.close()
     let
       chain = env.chain
       xp = env.xp

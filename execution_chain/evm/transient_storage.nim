@@ -13,15 +13,10 @@
 import
   stint,
   eth/common/addresses,
-  eth/keccak/rapidhash,
-  ../concurrency/shared_types
+  ../concurrency/shared_types,
+  ../db/slot_key
 
 type
-  SlotKey = object
-    address: ptr Address
-    slot: ptr UInt256
-    addressHash: uint64
-
   Slot = object
     address: Address
     bucket: int32
@@ -48,25 +43,13 @@ type
 # Private helpers
 #######################################################################
 
-template hashOf(a: Address): uint64 =
-  cast[uint64](hash(a))
-
 template cached(a: Address, h: var uint64): uint64 =
   if h == 0:
-    h = hashOf(a)
+    h = indexHash(a)
   h
 
-template slotKey(a: Address, s: UInt256, h: uint64): SlotKey =
-  SlotKey(address: unsafeAddr a, slot: unsafeAddr s, addressHash: h)
-
 template indexKey(entry: Slot): SlotKey =
-  slotKey(entry.address, entry.slot, entry.addressHash)
-
-func `==`(a, b: SlotKey): bool {.inline.} =
-  a.slot[] == b.slot[] and a.address[] == b.address[]
-
-template indexHash(key: SlotKey): uint64 =
-  rapidhashNano(cast[ptr array[32, byte]](key.slot)[], key.addressHash)
+  SlotKey.init(entry.address, entry.slot, entry.addressHash)
 
 func init(T: type Slot, key: SlotKey, bucket: int32): T =
   result = Slot(bucket: bucket, undo: -1, addressHash: key.addressHash)
@@ -78,7 +61,7 @@ func init(T: type Slot, key: SlotKey, bucket: int32): T =
 #######################################################################
 
 template isHashOf*(addressHash: uint64, address: Address): bool =
-  addressHash == 0 or addressHash == hashOf(address)
+  addressHash == 0 or addressHash == indexHash(address)
 
 template snapshot*(ts: TransientStorage): TransientSnapshot =
   TransientSnapshot(slots: ts.slots.len, undos: int32(ts.undos.len))
@@ -91,7 +74,7 @@ func getStorage*(ts: var TransientStorage, address: Address,
       return entry.value
   if ts.slots.len == 0:
     return
-  let pos = ts.slots.find(slotKey(address, slot, cached(address, addressHash)))
+  let pos = ts.slots.find(SlotKey.init(address, slot, cached(address, addressHash)))
   if pos >= 0:
     ts.last = pos + 1
     return ts.slots[pos].value
@@ -99,7 +82,7 @@ func getStorage*(ts: var TransientStorage, address: Address,
 proc setStorage*(ts: var TransientStorage, address: Address, addressHash: var uint64,
                  slot, value: UInt256, snapshot: TransientSnapshot) =
   let (pos, added) =
-    ts.slots.getOrAdd(slotKey(address, slot, cached(address, addressHash)))
+    ts.slots.getOrAdd(SlotKey.init(address, slot, cached(address, addressHash)))
   if added and value.isZero:
     ts.slots.truncate(pos)
     return

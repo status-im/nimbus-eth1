@@ -86,6 +86,7 @@ proc close*(env: RpcTestEnv) =
       waitFor env.server.get().closeWait()
     if env.beaconEngine.isNil.not:
       waitFor env.beaconEngine.stop()
+      env.beaconEngine.txPool.dispose()
     closeChain(env.chain)
   except CatchableError as exc:
     debugEcho "Close error: ", exc.msg

@@ -389,6 +389,8 @@ proc createAccessList*(
   # returned in the callResult.
 
   var al = LedgerAccessList()
+  defer:
+    al.dispose()
   for k, codeTouched in witnessKeys:
     let (adr, maybeSlot) = k
     if adr == fromAdr:
