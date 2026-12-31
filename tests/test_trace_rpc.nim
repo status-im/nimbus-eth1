@@ -69,6 +69,16 @@ suite "trace_* .io conformance fixtures":
           let response = waitFor server.router.route(exchange.request)
           check parseJson(response) == parseJson(exchange.expected)
 
+suite "trace_callMany errors":
+  let (com, server) = setupEnv()
+  discard com
+
+  test "a call that cannot run fails the whole request":
+    let request = """{"jsonrpc":"2.0","id":1,"method":"trace_callMany","params":[[[{"to":"0x0000000000000000000000000000000000000001","gas":"0x1"},["trace"]]],"latest"]}"""
+    let response = parseJson(waitFor server.router.route(request))
+    check response.hasKey("error")
+    check not response.hasKey("result")
+
 suite "trace_* calls":
   test "trace_block, trace_filter have no reward for the genesis block":
     let (com, server) = setupEnv()
@@ -259,17 +269,14 @@ suite "trace_* below the base":
         (blobTx, "blob transaction without a to address"),
         (codeTx, "set code transaction without a to address"),
         (noAuthTx, "set code transaction without a to address")]:
-      let
-        response = call("trace_call", %*[args, ["trace"]])
-        # Invalid calls have an empty record here
-        record = call("trace_callMany", %*[[[args, ["trace"]]]]){"result"}[0]
-      checkpoint $response & " " & $record
-      check:
-        response{"error", "code"}.getInt == -32602
-        response{"error", "message"}.getStr == msg
-        record{"output"}.getStr == "0x"
-        record{"trace"}.kind == JArray
-        record{"trace"}.len == 0
+      let params = %*[args, ["trace"]]
+      for response in [
+          call("trace_call", params), call("trace_callMany", %*[[params]])]:
+        checkpoint $response
+        check:
+          response{"error", "code"}.getInt == -32602
+          response{"error", "message"}.getStr == msg
+          not response.hasKey("result")
 
   test "trace_call, trace_callMany":
     for blk in [%"0x0", %"earliest", %"0x1", %blockHashes[0].to0xHex]:
