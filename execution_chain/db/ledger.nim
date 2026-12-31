@@ -704,11 +704,12 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
 
   savePoint.parentSavePoint = nil # Release memory
 
-proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef) =
-  # Clear memory associated with the given savepoint - ledger cannot be used
-  # after this call, except to dispose of more savepoints
-  ledger.savePoint = savePoint.parentSavePoint
-  reset(savePoint[])
+proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef = nil) =
+  # Clear memory associated with the ledger and the given savepoint, if any -
+  # ledger cannot be used after this call, except to dispose of more savepoints
+  if not savePoint.isNil():
+    ledger.savePoint = savePoint.parentSavePoint
+    reset(savePoint[])
   ledger.dirty.reset()
   ledger.cache.reset()
   ledger.cache2.reset()
@@ -1399,9 +1400,6 @@ template accessList*(ledger: LedgerRef, address: Address) =
 
 template accessList*(ledger: LedgerRef, address: Address, slot: UInt256) =
   ledger.accessList.add(address, slot)
-
-template disposeAccessList*(ledger: LedgerRef) =
-  ledger.accessList.dispose()
 
 template inAccessList*(ledger: LedgerRef, address: Address): bool =
   ledger.accessList.contains(address)

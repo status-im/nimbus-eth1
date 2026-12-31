@@ -256,7 +256,7 @@ suite "Stateless: Witness Generation - collapses undone later in the block":
     # Host: run the block and build the witness
     let host = LedgerRef.init(memDB.baseTxFrame().txFrameBegin(), false, collectWitness = true)
     defer:
-      host.disposeAccessList()
+      host.dispose()
     host.selfDestruct(x)
     host.persist(clearEmptyAccounts = false)
     host.setBalance(x, 2.u256)
@@ -267,7 +267,7 @@ suite "Stateless: Witness Generation - collapses undone later in the block":
     # Guest: run the block on the witness only
     let guest = witness.statelessLedger(preState.getStateRoot())
     defer:
-      guest.disposeAccessList()
+      guest.dispose()
     guest.selfDestruct(x)
     guest.persist(clearEmptyAccounts = false)
     guest.setBalance(x, 2.u256)
