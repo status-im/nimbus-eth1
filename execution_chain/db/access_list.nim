@@ -47,7 +47,7 @@ template indexKey(entry: AddressEntry): Address =
   entry.address
 
 template indexKey(entry: SlotEntry): SlotKey =
-  slotKey(entry.address, entry.slot, entry.addressHash)
+  SlotKey.init(entry.address, entry.slot, entry.addressHash)
 
 template init(T: type AddressEntry, key: Address, b: int32): AddressEntry =
   AddressEntry(address: key, bucket: b)
@@ -57,6 +57,12 @@ func init(T: type SlotEntry, key: SlotKey, bucket: int32): T =
   result.address = key.address[]
   result.slot = key.slot[]
 
+template init(T: type AccessListSnapshot, al: LedgerAccessList): AccessListSnapshot =
+  AccessListSnapshot(
+    addresses: al.addresses.len,
+    slots: al.slots.len,
+    selfDestruct: al.selfDestruct.len)
+
 # ------------------------------------------------------------------------------
 # Public functions
 # ------------------------------------------------------------------------------
@@ -64,21 +70,17 @@ func init(T: type SlotEntry, key: SlotKey, bucket: int32): T =
 func contains*(al: LedgerAccessList, address: Address): bool {.inline.} =
   al.addresses.find(address) >= 0
 
-# returnValue: (addressPresent, slotPresent)
 func contains*(al: LedgerAccessList, address: Address, slot: UInt256): bool =
-  al.slots.len > 0 and al.slots.find(slotKey(address, slot, hashOf(address))) >= 0
+  al.slots.len > 0 and al.slots.find(SlotKey.init(address, slot)) >= 0
 
 func add*(al: var LedgerAccessList, address: Address) =
   discard al.addresses.getOrAdd(address)
 
 func add*(al: var LedgerAccessList, address: Address, slot: UInt256) =
-  discard al.slots.getOrAdd(slotKey(address, slot, hashOf(address)))
+  discard al.slots.getOrAdd(SlotKey.init(address, slot))
 
 template snapshot*(al: LedgerAccessList): AccessListSnapshot =
-  AccessListSnapshot(
-    addresses: al.addresses.len,
-    slots: al.slots.len,
-    selfDestruct: al.selfDestruct.len)
+  AccessListSnapshot.init(al)
 
 func selfDestruct*(al: var LedgerAccessList, address: Address) =
   discard al.selfDestruct.getOrAdd(address)

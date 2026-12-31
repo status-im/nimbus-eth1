@@ -219,7 +219,7 @@ type
       ## The length of the ledger's undo journal at the moment this save point
       ## began. `rollback` pops the journal back to this index (applying the
       ## entries in reverse); `commit` leaves the entries in place.
-    accessListJournalIndex: AccessListSnapshot
+    accessListSnapshot: AccessListSnapshot
       ## Similar with journalIndex, but for LedgerAccessList
     pendingCode: Table[Hash32, CodeBytesRef]
       ## Executed initcode awaiting successful commit of all enclosing frames.
@@ -623,7 +623,7 @@ proc beginSavePoint*(ledger: LedgerRef): LedgerSpRef =
   let savePoint = LedgerSpRef(
     parentSavePoint: ledger.savePoint,
     journalIndex: ledger.journal.len,
-    accessListJournalIndex: ledger.accessList.snapshot(),
+    accessListSnapshot: ledger.accessList.snapshot(),
   )
 
   ledger.savePoint = savePoint
@@ -636,7 +636,7 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   # its parent transactions:
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
 
-  ledger.accessList.rollback(savePoint.accessListJournalIndex)
+  ledger.accessList.rollback(savePoint.accessListSnapshot)
 
   # Pop the undo journal back to this save point's index, applying the entries
   # in reverse: restore each changed field and delete the accounts that were
@@ -1414,8 +1414,8 @@ func getAccessList*(ledger: LedgerRef): AccessList =
 template accessListSnapshot*(ledger: LedgerRef): AccessListSnapshot =
   ledger.accessList.snapshot()
 
-template accessListRollback*(ledger: LedgerRef, index: AccessListSnapshot, noSelfDestruct = false) =
-  ledger.accessList.rollback(index, noSelfDestruct)
+template accessListRollback*(ledger: LedgerRef, snapshot: AccessListSnapshot, noSelfDestruct = false) =
+  ledger.accessList.rollback(snapshot, noSelfDestruct)
 
 func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] =
   ## The indicator recorded for `address` by EIP-7851 and not yet written,

@@ -21,17 +21,17 @@ type
     slot*: ptr UInt256
     addressHash*: uint64
 
-template hashOf*(a: Address): uint64 =
-  cast[uint64](hash(a))
-
-template slotKey*(a: Address, s: UInt256, h: uint64): SlotKey =
-  SlotKey(address: unsafeAddr a, slot: unsafeAddr s, addressHash: h)
-
-func `==`*(a, b: SlotKey): bool {.inline.} =
-  a.slot[] == b.slot[] and a.address[] == b.address[]
-
 template indexHash*(key: Address): uint64 =
-  hashOf(key)
+  cast[uint64](hash(key))
 
 template indexHash*(key: SlotKey): uint64 =
   rapidhashNano(cast[ptr array[32, byte]](key.slot)[], key.addressHash)
+
+template init*(T: type SlotKey, a: Address, s: UInt256, h: uint64): SlotKey =
+  SlotKey(address: unsafeAddr a, slot: unsafeAddr s, addressHash: h)
+
+template init*(T: type SlotKey, a: Address, s: UInt256): SlotKey =
+  SlotKey.init(a, s, indexHash(a))
+
+func `==`*(a, b: SlotKey): bool {.inline.} =
+  a.slot[] == b.slot[] and a.address[] == b.address[]

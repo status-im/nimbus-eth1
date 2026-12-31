@@ -589,7 +589,7 @@ proc rehash[K, E](t: var PosTable[K, E], size: int) =
 
 func find*[K, E](t: PosTable[K, E], key: K): int32 {.inline.} =
   mixin indexHash
-  if t.buckets.len > 0:
+  if t.len > 0:
     t.posOf(t.buckets.data[t.probe(key, indexHash(key))])
   else:
     -1
