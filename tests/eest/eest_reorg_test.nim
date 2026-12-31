@@ -15,21 +15,18 @@ import
   ./eest_runner,
   ./eest_reorg
 
+from ./eest_shared_releases import eestReleases
+
 const
   baseFolder = "tests/fixtures"
   suiteName = "Engine Reorg Tests"
   eestType = "blockchain_tests_engine_reorg"
-  # The devnet fixtures' peer_sync_reorg tests use step kinds the runner does
-  # not support (`servePeer`, `awaitHead`).
-  eestReleases = [
-    "eest_mainnet",
-  ]
 
 const skipFiles = [
-  "txpool_reinjection_after_reorg.json",
-  "pool_tx_reorged_out_of_built_payload.json",
-  
-  # FCU update head to pruned branch
+  # FCU update head to pruned branch, nimbus does not
+  # keep side chain with fork junction lower than finalized.
+  # So nimbus simply return with status = SYNCING
+  # rather than expected status = INVALID
   "forkchoice_state_unchanged_on_invalid_state.json",
   "inconsistent_forkchoice_state.json",
   "safe_finalized_labels_follow_fcu.json",

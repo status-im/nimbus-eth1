@@ -26,8 +26,10 @@ import
   ../../execution_api/[execution_types, execution_api],
   ../../execution_chain/core/chain/forked_chain,
   ../../execution_chain/core/eip4844,
-  ../../execution_chain/beacon/beacon_engine,
+  ../../execution_chain/beacon/[beacon_engine, payload_conv],
+  ../../execution_chain/sync/beacon,
   ../../execution_chain/common/common,
+  ../../execution_chain/utils/utils,
   ../../execution_api/engine_client,
   ./eest_parser,
   ./eest_reorg_env,
@@ -126,6 +128,12 @@ type
     expect: seq[Outcome]
     branches: Table[string, seq[Step]]
 
+  ServePeerStep = object
+    head: string
+
+  AwaitHeadStep = object
+    latest: string
+
   Step = object
     case kind: StepKind
     of AssertHead:
@@ -148,9 +156,19 @@ type
       newPayload: NewPayloadStep
     of ForkchoiceUpdated:
       forkchoiceUpdated: ForkchoiceUpdatedStep
+    of ServePeer:
+      servePeer: ServePeerStep
+    of AwaitHead:
+      awaitHead: AwaitHeadStep
 
 const
   debugMode = false
+  GENESIS_LABEL = "genesis"
+  NULL_LABEL = "null"
+  ZERO_LABEL = "zero"
+  ANY_LABEL = "any"
+  NONE_LABEL = "none"
+  REQUIRED_LABEL = "required"
 
 func isNone(x: string): bool =
   x.len == 0
@@ -162,17 +180,17 @@ func resolve(env: ReorgEnv, label: string): Result[Opt[Hash32], string] =
   env.bound.withValue(label, val):
     return ok(Opt.some(val.payload.blockHash))
 
-  if label == "genesis":
+  if label == GENESIS_LABEL:
     return ok(Opt.some(env.genesisHash))
 
-  if label == "zero":
+  if label == ZERO_LABEL:
     return ok(Opt.some(default(Hash32)))
 
-  if label == "null":
+  if label == NULL_LABEL:
     return ok(Opt.none(Hash32))
 
   env.fixtures.withValue(label, val):
-    ok(Opt.some(val.params.payload.blockHash))
+    ok(Opt.some(val.payload.params.payload.blockHash))
   do:
     err("resolve: unknown block " & label)
 
@@ -184,22 +202,22 @@ func txHash(env: ReorgEnv, x: TxPair): Result[Hash32, string] =
       return ok(keccak256(distinctBase val.payload.transactions[x.index]))
 
   env.fixtures.withValue(x.label, val):
-    if x.index >= val.params.payload.transactions.len.uint64:
+    if x.index >= val.payload.params.payload.transactions.len.uint64:
       err("resolveTx: tx index out of bounds " & $x.index)
     else:
-      ok(keccak256(distinctBase val.params.payload.transactions[x.index]))
+      ok(keccak256(distinctBase val.payload.params.payload.transactions[x.index]))
   do:
     err("resolve: unknown block " & x.label)
 
 func blockNumber(env: ReorgEnv, label: string): Result[uint64, string] =
-  if label == "genesis":
+  if label == GENESIS_LABEL:
     return ok(env.genesisNumber)
 
   env.bound.withValue(label, val):
     return ok(val.payload.blockNumber.uint64)
 
   env.fixtures.withValue(label, val):
-    ok(val.params.payload.blockNumber.uint64)
+    ok(val.payload.params.payload.blockNumber.uint64)
   do:
     err("resolve: unknown block " & label)
 
@@ -211,10 +229,10 @@ func txRlp(env: ReorgEnv, x: TxPair): Result[seq[byte], string] =
       return ok(distinctBase val.payload.transactions[x.index])
 
   env.fixtures.withValue(x.label, val):
-    if x.index >= val.params.payload.transactions.len.uint64:
+    if x.index >= val.payload.params.payload.transactions.len.uint64:
       err("txRlp: tx index out of bounds " & $x.index)
     else:
-      ok(distinctBase val.params.payload.transactions[x.index])
+      ok(distinctBase val.payload.params.payload.transactions[x.index])
   do:
     err("txRlp: unknown block " & x.label)
 
@@ -223,7 +241,7 @@ func labelOf(env: ReorgEnv, h: Hash32): string =
 
 func labelOf(env: ReorgEnv, h: Opt[Hash32]): string =
   if h.isNone:
-    return "null"
+    return NULL_LABEL
   env.labelOf(h.get())
 
 proc assertHead(env: ReorgEnv, step: AssertHeadStep): Result[void, string] =
@@ -471,7 +489,7 @@ func newPayloadVersion(com: CommonRef, number: uint64, time: EthTime): Opt[uint6
 proc newPayloadParams(env: ReorgEnv, label: string): (PayloadParam, uint64) =
   if label notin env.bound:
     try:
-      let payload = env.fixtures[label]
+      let payload = env.fixtures[label].payload
       return (payload.params, uint64(payload.newPayloadVersion))
     except KeyError as exc:
       raiseAssert(exc.msg)
@@ -504,22 +522,22 @@ func matches(env: ReorgEnv, outcome: Outcome, observed: Observed): Result[bool, 
     return ok(false)
   if outcome.latestValidHash.isSome:
     let want = outcome.latestValidHash
-    if want == "null":
+    if want == NULL_LABEL:
       if observed.latestValidHash.isSome:
         return ok(false)
-    elif want != "any":
+    elif want != ANY_LABEL:
       let resolvedWant = ? env.resolve(want)
       if observed.latestValidHash != resolvedWant:
         return ok(false)
-  if outcome.validationError == Opt.some("required"):
+  if outcome.validationError == Opt.some(REQUIRED_LABEL):
     if observed.validationError.isNone:
       return ok(false)
-  elif outcome.validationError == Opt.some("none"):
+  elif outcome.validationError == Opt.some(NONE_LABEL):
     if observed.validationError.isSome:
       return ok(false)
   if outcome.payloadId == "nonNull" and observed.payloadId.isNone:
     return ok(false)
-  if outcome.payloadId == "null" and observed.payloadId.isSome:
+  if outcome.payloadId == NULL_LABEL and observed.payloadId.isSome:
     return ok(false)
   if outcome.headMoved.isSome and observed.headMoved != outcome.headMoved:
     return ok(false)
@@ -640,6 +658,12 @@ proc forkchoiceUpdated(env: ReorgEnv, step: ForkchoiceUpdatedStep, depth: int): 
     debugEcho "FCU head: ", step.head, ", safe: ", step.safe, ", finalized: ", step.finalized
   var observed = ? env.sendFCU(step.version, state, step.payloadAttributes)
 
+  if observed.status == Opt.some(PayloadExecutionStatus.syncing):
+    env.forkchoiceSent[step.head] = ForkchoiceSent(
+      state: state,
+      version: step.version,
+    )
+
   func anyFunc(step: ForkchoiceUpdatedStep): bool =
     for x in step.expect:
       if x.headMoved.isSome:
@@ -656,6 +680,85 @@ proc forkchoiceUpdated(env: ReorgEnv, step: ForkchoiceUpdatedStep, depth: int): 
 
   env.runSteps(branches, depth + 1)
 
+proc setChain(env: ReorgEnv, label: string): Result[void, string] =
+  var
+    label = label
+    payloads: seq[PayloadItem]
+
+  while label != GENESIS_LABEL:
+    env.fixtures.withValue(label, item):
+      payloads.add(item.payload)
+      label = item.parent
+    do:
+      return err(label & " not found")
+
+  let
+    chain = env.syncChain()
+
+  try:
+    for i in countdown(payloads.len-1, 0):
+      let
+        params = payloads[i].params
+        requestsHash = calcRequestsHash(params.executionRequests)
+        blk =
+          try:
+            ethBlock(params.payload, params.parentBeaconBlockRoot, requestsHash)
+          except RlpError as e:
+            return err("Failed to decode block in payload: " & e.msg)
+        blockAccessList =
+          try:
+            blockAccessList(params.payload)
+          except RlpError as e:
+            return err("Failed to decode BAL in payload: " & e.msg)
+
+      (waitFor chain.importBlock(blk, blockAccessList)).isOkOr:
+        return err(error.msg)
+
+    if payloads.len > 0:
+      let
+        payload = payloads[0].params.payload
+      ? chain.forkChoice(payload.blockHash, zeroHash32, zeroHash32)
+
+      # TODO: make the syncer react faster to sync request
+      # com.headerTargetRequest took 10s before triggering the sync
+      # syncer.configTarget took 5s
+      env.node.syncer.configTarget(payload.blockHash, true)
+
+  except CancelledError as exc:
+    return err(exc.msg)
+
+  ok()
+
+proc servePeer(env: ReorgEnv, step: ServePeerStep): Result[void, string] =
+  ? env.setChain(step.head)
+  if not env.peer:
+    env.peer = ? env.node.connect(env.syncNode)
+  ok()
+
+proc awaitHead(env: ReorgEnv, step: AwaitHeadStep): Result[void, string] =
+  const
+    SYNC_TIMEOUT = seconds(60)
+    SYNC_POLL_INTERVAL = milliseconds(500)
+
+  if step.latest notin env.forkchoiceSent:
+    return err("no forkchoiceUpdated to " & step.latest &
+      " was answered SYNCING")
+  let
+    target = ? env.resolve(step.latest)
+    start = Moment.now()
+
+  try:
+    while true:
+      let head = ? env.client.headHash("latest")
+      if head == target:
+        break
+      if Moment.now() - start >= SYNC_TIMEOUT:
+        return err("sync timeout")
+      waitFor sleepAsync(SYNC_POLL_INTERVAL)
+  except CancelledError as exc:
+    return err(exc.msg)
+  ok()
+
 proc runSteps(env: ReorgEnv, steps: openArray[Step], depth = 0): Result[void, string] =
   for i, step in steps:
     when debugMode:
@@ -671,6 +774,8 @@ proc runSteps(env: ReorgEnv, steps: openArray[Step], depth = 0): Result[void, st
     of GetPayload: ?env.getPayload(step.getPayload)
     of NewPayload: ?env.newPayload(step.newPayload, depth)
     of ForkchoiceUpdated: ?env.forkchoiceUpdated(step.forkchoiceUpdated, depth)
+    of ServePeer: ?env.servePeer(step.servePeer)
+    of AwaitHead: ?env.awaitHead(step.awaitHead)
   ok()
 
 proc readValue*(
@@ -861,6 +966,22 @@ func initStep(step: var ForkchoiceUpdatedStep, raw: RawStep): Result[void, strin
     step.branches[x.id] = ? buildSteps(x.steps)
   ok()
 
+func initStep(step: var ServePeerStep, raw: RawStep): Result[void, string] =
+  for x in raw.fields:
+    case x.name:
+    of "head": step.head = x.data.string
+    else:
+      return err("ServePeer unknown field: " & x.name)
+  ok()
+
+func initStep(step: var AwaitHeadStep, raw: RawStep): Result[void, string] =
+  for x in raw.fields:
+    case x.name:
+    of "latest": step.latest = x.data.string
+    else:
+      return err("AwaitHead unknown field: " & x.name)
+  ok()
+
 func buildSteps(steps: openArray[RawStep]): Result[seq[Step], string] =
   var res: seq[Step]
   for raw in steps:
@@ -886,6 +1007,10 @@ func buildSteps(steps: openArray[RawStep]): Result[seq[Step], string] =
       ? step.newPayload.initStep(raw)
     of ForkchoiceUpdated:
       ? step.forkchoiceUpdated.initStep(raw)
+    of ServePeer:
+      ? step.servePeer.initStep(raw)
+    of AwaitHead:
+      ? step.awaitHead.initStep(raw)
     res.add(step)
   ok(move(res))
 
