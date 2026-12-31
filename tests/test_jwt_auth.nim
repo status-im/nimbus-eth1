@@ -13,13 +13,13 @@
 
 import
   std/[sequtils, strformat],
-  stew/arrayops,
+  stew/[arrayops, base64],
   ../execution_chain/conf,
   ../execution_chain/rpc/jwt_auth,
   ../execution_chain/rpc {.all.},
   chronicles,
   chronos/apps/http/httpclient as chronoshttpclient,
-  nimcrypto/[utils],
+  nimcrypto/[hmac, sha2, utils],
   unittest2,
   websock/websock,
   json_rpc/[rpcserver, rpcclient],
@@ -88,6 +88,14 @@ func getHttpAuthReqHeader(secret: JwtSharedKey; time: uint64): HttpTable =
   let bearer = secret.UnGuardedKey.getSignedToken($getIatToken(time))
   result.add("aUtHoRiZaTiOn", "Bearer " & bearer)
 
+func signedToken(secret: JwtSharedKey; header: string; time: uint64): string =
+  ## Token with a valid HS256 signature, whatever the header says
+  func encode(x: string): string =
+    Base64Url.encode(x.toOpenArrayByte(0, x.high))
+  let signingInput = header.encode & "." & ($getIatToken(time)).encode
+  signingInput & "." &
+    Base64Url.encode(sha256.hmac(secret.UnGuardedKey, signingInput).data)
+
 # ------------------------------------------------------------------------------
 # HTTP combo helpers
 # ------------------------------------------------------------------------------
@@ -120,6 +128,18 @@ proc getStatus(url: string, headers: openArray[(string, string)]): int =
   let req = chronoshttpclient.HttpClientRequestRef.new(
     session, chronoshttpclient.getHttpAddress(url).value, headers = headers)
   (waitFor req.fetch()).status
+
+proc echoStatus(url, token: string): int =
+  ## HTTP status of a JSON-RPC request with the given token
+  let client = newRpcHttpClient(getHeaders =
+    proc(): seq[(string, string)] = @[("Authorization", "Bearer " & token)])
+  waitFor client.connect(url)
+  defer: waitFor client.close()
+  try:
+    discard waitFor client.rpc_echo(100)
+    200
+  except ErrorResponse as exc:
+    exc.status
 
 # ------------------------------------------------------------------------------
 # Test Runners
@@ -247,6 +267,7 @@ proc runJwtAuth(noisy = defined(debug); keyFile = jwtKeyFile) =
       req = secret.value.getHttpAuthReqHeader(time)
 
     server.start()
+    let url = "http://" & $server.localAddress
 
     test "RPC query no auth":
       let client = newRpcHttpClient()
@@ -298,6 +319,41 @@ proc runJwtAuth(noisy = defined(debug); keyFile = jwtKeyFile) =
     test "iat beyond the int64 range is forbidden":
       let headers = secret.value.getHttpAuthReqHeader(high(uint64))
       check getStatus("http://" & $server.localAddress, headers.toList) == 403
+
+    test "HS256 is accepted with and without typ":
+      for header in [
+        """{"typ":"JWT","alg":"HS256"}""",
+        """{"alg":"HS256","typ":"JWT"}""",
+        """{"alg":"HS256","typ":"jwt"}""",
+        """{"alg":"HS256"}""",
+      ]:
+        checkpoint header
+        check echoStatus(url, secret.value.signedToken(header, time)) == 200
+
+    test "Other algorithms are unauthorized":
+      for header in [
+        """{"typ":"JWT","alg":"none"}""",
+        """{"typ":"JWT","alg":"None"}""",
+        """{"typ":"JWT","alg":"HS512"}""",
+        """{"typ":"JWT","alg":"hs256"}""",
+        """{"typ":"JWT"}""",
+        """{"alg":"none"}""",
+      ]:
+        checkpoint header
+        check echoStatus(url, secret.value.signedToken(header, time)) == 401
+
+    test "Token without a valid signature is unauthorized":
+      for header in [
+        """{"typ":"JWT","alg":"HS256"}""",
+        """{"typ":"JWT","alg":"none"}""",
+      ]:
+        checkpoint header
+        let
+          token = secret.value.signedToken(header, time)
+          unsigned = token[0 .. token.rfind('.')]
+        check:
+          echoStatus(url, unsigned) == 401
+          echoStatus(url, fakeKey.signedToken(header, time)) == 401
 
     waitFor server.closeWait()
 

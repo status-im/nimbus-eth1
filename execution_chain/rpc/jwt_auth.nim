@@ -77,8 +77,9 @@ proc verifyTokenHS256(token: string, key: JwtSharedKey): Result[void, JwtError] 
       error = jwtProtHeaderInvJson
       let jwtHeader = jsonHeader.decodeJwtHeader()
 
-      # The following JSON decoded object is required
-      if jwtHeader.typ != "JWT" and jwtHeader.alg != "HS256":
+      # Only HS256 is supported, `typ` is optional:
+      # https://datatracker.ietf.org/doc/html/rfc7519#section-5.1
+      if jwtHeader.alg != "HS256":
         return err(jwtMethodUnsupported)
 
     # Get the time payload
