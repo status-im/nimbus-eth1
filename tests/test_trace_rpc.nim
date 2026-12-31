@@ -304,18 +304,24 @@ suite "trace_* below the base":
     let
       noBlock = txHashes[0].to0xHex
       noTx = blockHashes[0].to0xHex
-    for blk in [noBlock, "0x5"]:
+    proc checkNotFound(meth: string, params: JsonNode, blk: string) =
+      let response = call(meth, params)
+      checkpoint meth & " " & $params & ": " & $response
       check:
-        call("trace_call", %*[callArgs, ["trace"], blk]){"error", "code"}.getInt notin [0, 4444]
-        call("trace_callMany", %*[[[callArgs, ["trace"]]], blk]
-          ){"error", "code"}.getInt notin [0, 4444]
+        response{"error", "code"}.getInt == -32001
+        response{"error", "message"}.getStr == "block " & blk & " not found"
+
+    for blk in [noBlock, "0x5"]:
       for (meth, params) in [
+          ("trace_call", %*[callArgs, ["trace"], blk]),
+          ("trace_callMany", %*[[[callArgs, ["trace"]]], blk]),
+          ("trace_callMany", %*[[], blk]),
           ("trace_block", %*[blk]),
           ("trace_replayBlockTransactions", %*[blk, ["trace"]]),
           ("trace_filter", %*[{"fromBlock": blk, "toBlock": "latest"}]),
           ("trace_filter", %*[{"fromBlock": "0x3", "toBlock": blk}])]:
-        check call(meth, params){"error", "code"}.getInt == -32001
-    check call("trace_filter", %*[{"blockHash": noBlock}]){"error", "code"}.getInt == -32001
+        checkNotFound(meth, params, blk)
+    checkNotFound("trace_filter", %*[{"blockHash": noBlock}], noBlock)
 
     for (meth, params) in [
         ("trace_transaction", %*[noTx]),
