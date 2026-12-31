@@ -117,8 +117,8 @@ proc prepareReorgEnv*(
     parallelEnabled = false,
 ): ReorgEnv =
   let
-    rpc = prepareRpcEnv(unit, genesis, statelessEnabled, parallelEnabled)
-    syncRpc = prepareRpcEnv(unit, genesis, statelessEnabled, parallelEnabled)
+    rpc = prepareRpcEnv(unit, genesis, statelessEnabled, parallelEnabled, port = 7717)
+    syncRpc = prepareRpcEnv(unit, genesis, statelessEnabled, parallelEnabled, port = 7718)
     node = setupSyncNode(rpc, 31000)
     syncNode = setupSyncNode(syncRpc, 31001)
 
