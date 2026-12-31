@@ -493,6 +493,9 @@ func isOsakaOrLater*(com: CommonRef, t: EthTime): bool =
 func isAmsterdamOrLater*(com: CommonRef, t: EthTime): bool =
   com.config.amsterdamTime.isSome and t >= com.config.amsterdamTime.value
 
+func isHezeOrLater*(com: CommonRef, t: EthTime): bool =
+  com.config.hezeTime.isSome and t >= com.config.hezeTime.value
+
 func isBogotaOrLater*(com: CommonRef, t: EthTime): bool =
   com.config.bogotaTime.isSome and t >= com.config.bogotaTime.value
 

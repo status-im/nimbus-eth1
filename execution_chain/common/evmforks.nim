@@ -26,6 +26,7 @@ type
     FkPrague
     FkOsaka
     FkAmsterdam
+    FkHeze
     FkBogota
 
 const

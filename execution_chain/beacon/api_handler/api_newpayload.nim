@@ -185,7 +185,7 @@ func validateExecutionRequest(
         ": Empty data for request type " & $requestType)
 
     if apiVersion >= Version.V5:
-      if com.isBogotaOrLater(timestamp):
+      if com.isHezeOrLater(timestamp):
         if requestType notin [
             DEPOSIT_REQUEST_TYPE,
             WITHDRAWAL_REQUEST_TYPE,

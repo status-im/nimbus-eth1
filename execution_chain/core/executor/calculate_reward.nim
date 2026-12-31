@@ -48,6 +48,7 @@ const
     eth0, # Prague
     eth0, # Osaka
     eth0, # Amsterdam
+    eth0, # Heze
     eth0, # Bogota
   ]
 

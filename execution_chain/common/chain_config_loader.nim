@@ -186,7 +186,8 @@ const
     "bpo2",
     "amsterdam",
     "bpo3",
-    "bpo4",    
+    "heze",
+    "bpo4",
     "bogota",
     "bpo5",
   ]

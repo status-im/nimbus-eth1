@@ -39,6 +39,8 @@ type
     BPO1ToBPO2AtTime15k
     Amsterdam
     BPO2ToAmsterdamAtTime15k
+    Heze
+    AmsterdamToHezeAtTime15k
     Bogota
     AmsterdamToBogotaAtTime15k
     BPO3
@@ -48,6 +50,10 @@ type
     AmsterdamToBPODecreaseAtTime15k
     BPO4
     BPO3ToBPO4AtTime15k
+    HezeBPOIncrease
+    HezeBPODecrease
+    HezeToBPOIncreaseAtTime15k
+    HezeToBPODecreaseAtTime15k
     BPO5
     BogotaBPOIncrease
     BogotaBPODecrease

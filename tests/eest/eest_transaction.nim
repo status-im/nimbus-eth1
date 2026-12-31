@@ -44,6 +44,7 @@ const
     "Prague"           : HardFork.Prague,
     "Osaka"            : HardFork.Osaka,
     "Amsterdam"        : HardFork.Amsterdam,
+    "Heze"             : HardFork.Heze,
     "Bogota"           : HardFork.Bogota,
   }.toTable
 

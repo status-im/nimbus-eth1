@@ -19,17 +19,17 @@ import
 
 suite "EIP-8483 system calls":
   test "a block is invalid without code at the validator PQ registration contract":
-    let vmState = initVMEnv("Bogota")
+    let vmState = initVMEnv("Heze")
     defer: vmState.dispose()
     check vmState.processValidatorPQRegistrationRequests().isErr
 
   test "a block is invalid without code at the builder PQ registration contract":
-    let vmState = initVMEnv("Bogota")
+    let vmState = initVMEnv("Heze")
     defer: vmState.dispose()
     check vmState.processBuilderPQRegistrationRequests().isErr
 
   test "a contract with code is called":
-    let vmState = initVMEnv("Bogota")
+    let vmState = initVMEnv("Heze")
     defer: vmState.dispose()
     vmState.mutateLedger:
       ledger.setCode(VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS, @[0x00'u8]) # STOP

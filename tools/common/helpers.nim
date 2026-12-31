@@ -136,11 +136,18 @@ func getChainConfig*(network: string): Result[ChainConfig, string] =
     c.assignTime(HardFork.Amsterdam, TimeZero)
   of $TestFork.BPO2ToAmsterdamAtTime15k:
     c.assignTime(HardFork.Amsterdam, EthTime(15000))
+  of $TestFork.Heze:
+    c.assignTime(HardFork.Heze, TimeZero)
+  of $TestFork.AmsterdamToHezeAtTime15k:
+    let excludes = [HardFork.Bpo3]
+    c.assignTime(HardFork.Heze, EthTime(15000), excludes)
   of $TestFork.Bogota:
     c.assignTime(HardFork.Bogota, TimeZero)
   of $AmsterdamToBogotaAtTime15k:
+    # Bogota includes Heze, so both activate at the transition.
     let excludes = [HardFork.Bpo3, HardFork.Bpo4, HardFork.Bpo5]
     c.assignTime(HardFork.Bogota, EthTime(15000), excludes)
+    c.hezeTime = Opt.some(EthTime(15000))
   of $TestFork.BPO3:
     c.assignTime(HardFork.Bpo3, TimeZero)
   of $TestFork.AmsterdamBPOIncrease:
@@ -154,6 +161,14 @@ func getChainConfig*(network: string): Result[ChainConfig, string] =
   of $TestFork.BPO4:
     c.assignTime(HardFork.Bpo4, TimeZero)
   of $TestFork.BPO3ToBPO4AtTime15k:
+    c.assignTime(HardFork.Bpo4, EthTime(15000))
+  of $TestFork.HezeBPOIncrease:
+    c.assignTime(HardFork.Bpo4, TimeZero)
+  of $TestFork.HezeBPODecrease:
+    c.assignTime(HardFork.Bpo4, TimeZero)
+  of $TestFork.HezeToBPOIncreaseAtTime15k:
+    c.assignTime(HardFork.Bpo4, EthTime(15000))
+  of $TestFork.HezeToBPODecreaseAtTime15k:
     c.assignTime(HardFork.Bpo4, EthTime(15000))
   of $TestFork.BPO5:
     c.assignTime(HardFork.Bpo5, TimeZero)

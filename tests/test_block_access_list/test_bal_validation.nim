@@ -316,7 +316,7 @@ suite "Block access list validation":
     let bal = builder.buildBlockAccessList()
     check bal.validate(bal[].computeBlockAccessListHash(), FkAmsterdam).isErr()
 
-  test "From Bogota the size limit allows 12000 more items":
+  test "From Heze the size limit allows 12000 more items":
     proc withItems(items: int): BlockAccessListRef =
       # One address and its storage reads
       let bal = new BlockAccessList
@@ -328,8 +328,8 @@ suite "Block access list validation":
     check:
       withItems(1000).checkBalSize(gasLimit, FkAmsterdam).isOk()
       withItems(1001).checkBalSize(gasLimit, FkAmsterdam).isErr()
-      withItems(13000).checkBalSize(gasLimit, FkBogota).isOk()
-      withItems(13001).checkBalSize(gasLimit, FkBogota).isErr()
+      withItems(13000).checkBalSize(gasLimit, FkHeze).isOk()
+      withItems(13001).checkBalSize(gasLimit, FkHeze).isErr()
 
   test "Bal decode trailing bytes":
     builder.addBalanceChange(1, builder.addAccount(1, address2), 0.u256)

@@ -195,6 +195,7 @@ template wrapValueError*(body: untyped) =
 func translateBPOKey*(rawKey: string): string =
   case rawKey
   of "AmsterdamBPOIncrease", "AmsterdamBPODecrease": "bpo3"
+  of "HezeBPOIncrease", "HezeBPODecrease": "bpo4"
   of "BogotaBPOIncrease", "BogotaBPODecrease": "bpo5"
   else: rawKey
 

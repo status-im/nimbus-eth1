@@ -859,6 +859,7 @@ const
     FkPrague: ShanghaiGasFees,
     FkOsaka: ShanghaiGasFees,
     FkAmsterdam: AmsterdamGasFees,
+    FkHeze: AmsterdamGasFees,
     FkBogota: AmsterdamGasFees,
   ]
 

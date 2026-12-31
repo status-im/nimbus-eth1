@@ -378,6 +378,9 @@ proc setupEnv(
     params.genesis.alloc[BUILDER_DEPOSIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderDepositRequestCode)
     params.genesis.alloc[BUILDER_EXIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderExitRequestCode)
 
+  if envFork >= Heze:
+    params.config.hezeTime = Opt.some(0.EthTime)
+
   if envFork >= Bogota:
     params.config.bogotaTime = Opt.some(0.EthTime)
 
@@ -519,7 +522,7 @@ const
     BUILDER_DEPOSIT_CONTRACT_ADDRESS,
     BUILDER_EXIT_CONTRACT_ADDRESS,
   ]
-  bogotaSystemContracts = [
+  hezeSystemContracts = [
     BEACON_ROOTS_ADDRESS,
     DEPOSIT_CONTRACT_ADDRESS,
     CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS,
@@ -2776,6 +2779,16 @@ proc rpcMain*() =
 
     env.close()
 
+  suite "Remote Procedure Calls - Heze":
+    var env = setupEnv(Heze)
+
+    test "eth_config":
+      let res = await env.client.eth_config()
+      check res.current.chainId == env.com.chainId
+      check res.current.contractsInConfig(hezeSystemContracts)
+
+    env.close()
+
   suite "Remote Procedure Calls - Bogota":
     var env = setupEnv(Bogota)
     let
@@ -2800,7 +2813,7 @@ proc rpcMain*() =
     test "eth_config":
       let res = await env.client.eth_config()
       check res.current.chainId == com.chainId
-      check res.current.contractsInConfig(bogotaSystemContracts)
+      check res.current.contractsInConfig(hezeSystemContracts)
 
     test "a frame transaction receipt reports the logs of its frames":
       let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)

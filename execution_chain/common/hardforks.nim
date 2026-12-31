@@ -43,8 +43,14 @@ type
     Osaka
     Bpo1
     Bpo2
+    # TODO: rework BPO handling. A BPO's position here also fixes its EVM rules
+    # (`ToEVMFork`), so each BPO must sit directly after the named fork it
+    # extends: Bpo3 = Amsterdam, Bpo4 = Heze, Bpo5 = Bogota. These slots only
+    # serve the EEST `<Fork>BPOIncrease/Decrease` scenarios. Derive the EVM fork
+    # from the latest active named fork and use BPOs for the blob schedule only.
     Amsterdam
     Bpo3
+    Heze
     Bpo4
     Bogota
     Bpo5
@@ -182,6 +188,7 @@ type
     bpo2Time*           : Opt[EthTime]
     amsterdamTime*      : Opt[EthTime]
     bpo3Time*           : Opt[EthTime]
+    hezeTime*           : Opt[EthTime]
     bpo4Time*           : Opt[EthTime]
     bogotaTime*         : Opt[EthTime]
     bpo5Time*           : Opt[EthTime]
@@ -255,6 +262,7 @@ func toForkTransitionTable*(conf: ChainConfig): ForkTransitionTable =
   result.timeThresholds[Amsterdam] = conf.amsterdamTime
   result.timeThresholds[Bpo3] = conf.bpo3Time
   result.timeThresholds[Bpo4] = conf.bpo4Time
+  result.timeThresholds[Heze] = conf.hezeTime
   result.timeThresholds[Bogota] = conf.bogotaTime
   result.timeThresholds[Bpo5] = conf.bpo5Time
 
@@ -286,6 +294,7 @@ func populateFromForkTransitionTable*(conf: ChainConfig, t: ForkTransitionTable)
   conf.amsterdamTime       = t.timeThresholds[HardFork.Amsterdam]
   conf.bpo3Time            = t.timeThresholds[HardFork.Bpo3]
   conf.bpo4Time            = t.timeThresholds[HardFork.Bpo4]
+  conf.hezeTime            = t.timeThresholds[HardFork.Heze]
   conf.bogotaTime          = t.timeThresholds[HardFork.Bogota]
   conf.bpo5Time            = t.timeThresholds[HardFork.Bpo5]
 
@@ -318,7 +327,8 @@ const
     FkOsaka,          # Bpo2
     FkAmsterdam,      # Amsterdam
     FkAmsterdam,      # Bpo3
-    FkAmsterdam,      # Bpo4
+    FkHeze,           # Heze
+    FkHeze,           # Bpo4
     FkBogota,         # Bogota
     FkBogota,         # Bpo5
   ]

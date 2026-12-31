@@ -47,7 +47,7 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       if code.len <= 0:
         return err("No code found for builder deposit or exit requests contract")
 
-    if vmState.fork >= FkBogota and (
+    if vmState.fork >= FkHeze and (
       msg.currentTarget == VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS or
       msg.currentTarget == BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS
     ):
