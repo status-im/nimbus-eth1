@@ -24,6 +24,8 @@ type
     AssertReceipt
     AssertTxStatus
     AssertLogs
+    ServePeer
+    AwaitHead
 
 func fromString*(_: type StepKind, x: string): Opt[StepKind] =
   case x
@@ -37,4 +39,6 @@ func fromString*(_: type StepKind, x: string): Opt[StepKind] =
   of "assertReceipt": ok(AssertReceipt)
   of "assertTxStatus": ok(AssertTxStatus)
   of "assertLogs": ok(AssertLogs)
+  of "servePeer": ok(ServePeer)
+  of "awaitHead": ok(AwaitHead)
   else: err()

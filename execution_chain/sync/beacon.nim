@@ -134,6 +134,11 @@ proc config*(
     desc.lazyConfigHook(desc)
     desc.lazyConfigHook = nil
 
+proc configTarget*(desc: BeaconSyncRef; head: Hash32; isFinal: bool) =
+  ## Set up inital target sprint (if any, mainly for debugging)
+  doAssert not desc.ctx.isNil
+  desc.ctx.headersTargetRequest(head, isFinal, "init")
+
 proc configTarget*(desc: BeaconSyncRef; hex: string; isFinal: bool): bool =
   ## Set up inital target sprint (if any, mainly for debugging)
   doAssert not desc.ctx.isNil
