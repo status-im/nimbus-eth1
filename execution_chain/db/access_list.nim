@@ -49,11 +49,6 @@ template indexKey(entry: AddressEntry): Address =
 template indexKey(entry: SlotEntry): SlotKey =
   slotKey(entry.address, entry.slot, entry.addressHash)
 
-template rollbackTo(t: untyped, newLen: int32) =
-  if t.len != newLen:
-    doAssert newLen in 0'i32 .. t.len
-    t.truncate(newLen)
-
 template init(T: type AddressEntry, key: Address, b: int32): AddressEntry =
   AddressEntry(address: key, bucket: b)
 
@@ -94,9 +89,9 @@ template selfDestructLen*(al: LedgerAccessList): int =
 func rollback*(al: var LedgerAccessList, snapshot: AccessListSnapshot, noSelfDestruct: static[bool] = false) =
   when noSelfDestruct:
     doAssert snapshot.selfDestruct == al.selfDestruct.len
-  al.addresses.rollbackTo(snapshot.addresses)
-  al.slots.rollbackTo(snapshot.slots)
-  al.selfDestruct.rollbackTo(snapshot.selfDestruct)
+  al.addresses.truncate(snapshot.addresses)
+  al.slots.truncate(snapshot.slots)
+  al.selfDestruct.truncate(snapshot.selfDestruct)
 
 func clear*(al: var LedgerAccessList) =
   al.addresses.truncate(0)

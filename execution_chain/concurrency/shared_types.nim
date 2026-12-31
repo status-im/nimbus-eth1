@@ -619,8 +619,7 @@ proc getOrAdd*[K, E](
   t.buckets.data[b] = t.tagged(h, pos)
   (pos, true)
 
-proc truncate*[K, E](t: var PosTable[K, E], len: int32) =
-  ## Drop the entries after the first `len`, clearing their buckets.
+proc dropAfter[K, E](t: var PosTable[K, E], len: int32) =
   assert len in 0'i32 .. t.len
   let dropped = t.len - len
   if dropped > len and int(dropped) * 8 >= t.buckets.len:
@@ -630,6 +629,11 @@ proc truncate*[K, E](t: var PosTable[K, E], len: int32) =
     for i in len ..< t.len:
       t.buckets.data[t.entries.data[i].bucket] = 0
     t.entries.setLen(len)
+
+template truncate*[K, E](t: var PosTable[K, E], newLen: int32) =
+  ## Drop the entries after the first `newLen`, clearing their buckets.
+  if t.len != newLen:
+    t.dropAfter(newLen)
 
 proc dispose*[K, E](t: var PosTable[K, E]) =
   t.entries.dispose()
