@@ -6,74 +6,106 @@
 # at your option. This file may not be copied, modified, or distributed except according to those terms.
 
 import
+  std/atomics,
   stew/byteutils,
   stew/assign2,
   stew/endians2,
   results,
   ../constants,
   ../common/evmforks,
+  ../concurrency/[allocs, shared_types],
   ./interpreter/op_codes
 
 export results
 
-type CodeBytesRef* = ref object
-  ## Code buffer that caches the valid jump destinations - `bytes` is
-  ## immutable once instances is created while `jumpdests` is either supplied
-  ## at creation or computed in full on the first jump
-  bytes: seq[byte]
-  jumpdests: seq[byte] # bit seq of valid JUMPDEST positions
-  persisted*: bool ## This code stream has been persisted to the database
+type
+  CodeBuf = object
+    refs: Atomic[int]
+    bytes: SharedBytes
+    jumpdests: SharedBytes # bit seq of valid JUMPDEST positions
+    persisted: bool ## This code stream has been persisted to the database
+
+  CodeBytes* = object
+    ## Code buffer that caches the valid jump destinations - `bytes` is
+    ## immutable once instances is created while `jumpdests` is either supplied
+    ## at creation or computed in full on the first jump
+    p: ptr CodeBuf
+
+proc `=copy`*(
+  dest: var CodeBytes, src: CodeBytes
+) {.error: "Copying CodeBytes is forbidden, use share".}
 
 template bitpos(pos: int): (int, byte) =
   (pos shr 3, 1'u8 shl (pos and 0x07))
 
-template initImpl(T: type CodeBytesRef, c: seq[byte], p: bool): CodeBytesRef =
-  CodeBytesRef(bytes: c, persisted: p)
+template jumpdestsLen(codeLen: int): int =
+  (codeLen + 7) div 8
 
-template initImpl(T: type CodeBytesRef, c, j: seq[byte], p: bool): CodeBytesRef =
-  let res = CodeBytesRef(bytes: c, jumpdests: j, persisted: p)
-  doAssert res.jumpdests.len == (res.bytes.len + 7) div 8
-  res
+template isNil*(c: CodeBytes): bool =
+  c.p.isNil()
 
-template init*(
-    T: type CodeBytesRef, bytes: seq[byte], persisted = false
-): CodeBytesRef =
-  CodeBytesRef.initImpl(bytes, persisted)
+template len*(c: CodeBytes): int =
+  c.p.bytes.len
 
-template init*(
-    T: type CodeBytesRef,
-    bytes: seq[byte],
-    jumpdests: seq[byte],
-    persisted = false,
-): CodeBytesRef =
-  ## Create a code buffer from `bytes` and the `jumpdestBitmap` of the same
-  ## bytes, which is used as is
-  CodeBytesRef.initImpl(bytes, jumpdests, persisted)
+template codePtr*(c: CodeBytes): ptr UncheckedArray[byte] =
+  cast[ptr UncheckedArray[byte]](unsafeAddr c.p.bytes[0])
 
-func initCopy*(
-    T: type CodeBytesRef, bytes: seq[byte], persisted = false
-): CodeBytesRef =
-  CodeBytesRef(bytes: bytes, persisted: persisted)
+template bytes*(c: CodeBytes): openArray[byte] =
+  c.p.bytes.toOpenArray(0)
+
+template persisted*(c: CodeBytes): bool =
+  c.p.persisted
+
+template `persisted=`*(c: CodeBytes, v: bool) =
+  c.p.persisted = v
+
+func share*(c: CodeBytes): CodeBytes =
+  if not c.p.isNil():
+    {.cast(noSideEffect).}:
+      discard c.p.refs.fetchAdd(1, moRelaxed)
+  CodeBytes(p: c.p)
+
+func dispose*(c: var CodeBytes) =
+  if not c.p.isNil():
+    {.cast(noSideEffect).}:
+      if c.p.refs.fetchSub(1, moAcquireRelease) == 1:
+        c.p.bytes.dispose()
+        c.p.jumpdests.dispose()
+        cDealloc(c.p)
+    c.p = nil
 
 func init*(
-    T: type CodeBytesRef, bytes: openArray[byte], persisted = false
-): CodeBytesRef =
-  CodeBytesRef.init(@bytes, persisted = persisted)
+    T: type CodeBytes, bytes: openArray[byte], persisted = false
+): CodeBytes =
+  {.cast(noSideEffect).}:
+    let p = cCreate(CodeBuf)
+    p.refs.store(1, moRelaxed)
+    p.bytes = SharedBytes.init(bytes)
+  p.persisted = persisted
+  CodeBytes(p: p)
 
-func init*(T: type CodeBytesRef, bytes: openArray[char]): CodeBytesRef =
-  CodeBytesRef.init(bytes.toOpenArrayByte(0, bytes.high()))
+func init*(
+    T: type CodeBytes,
+    bytes: openArray[byte],
+    jumpdests: openArray[byte],
+    persisted = false,
+): CodeBytes =
+  ## Create a code buffer from `bytes` and the `jumpdestBitmap` of the same
+  ## bytes, which is used as is
+  doAssert jumpdests.len == jumpdestsLen(bytes.len)
+  let code = CodeBytes.init(bytes, persisted)
+  {.cast(noSideEffect).}:
+    code.p.jumpdests = SharedBytes.init(jumpdests)
+  code
 
-func fromHex*(T: type CodeBytesRef, hex: string): Opt[CodeBytesRef] =
+func init*(T: type CodeBytes, bytes: openArray[char]): CodeBytes =
+  CodeBytes.init(bytes.toOpenArrayByte(0, bytes.high()))
+
+func fromHex*(T: type CodeBytes, hex: string): Opt[CodeBytes] =
   try:
-    Opt.some(CodeBytesRef.init(hexToSeqByte(hex)))
+    Opt.some(CodeBytes.init(hexToSeqByte(hex)))
   except ValueError:
-    Opt.none(CodeBytesRef)
-
-func bytes*(c: CodeBytesRef): lent seq[byte] {.inline.} =
-  c[].bytes
-
-template len*(c: CodeBytesRef): int =
-  len(bytes(c))
+    Opt.none(CodeBytes)
 
 # Bounds checking done manually - this is a hotspot in the EVM
 {.push checks: off.}
@@ -119,7 +151,7 @@ func jumpdestBits(word: uint64): byte =
   byte(((zeroBytes shr 7) * gather) shr 56)
 
 func markPushFreeWords(
-    bytes: openArray[byte], bitmap: var seq[byte], start: int
+    bytes: openArray[byte], bitmap: var openArray[byte], start: int
 ): int =
   ## Marks the JUMPDESTs of the eight-byte words from the aligned instruction
   ## start `start` up to the first word holding a PUSH, and returns where the
@@ -134,10 +166,7 @@ func markPushFreeWords(
     i += 8
   i
 
-func jumpdestBitmap*(bytes: openArray[byte]): seq[byte] =
-  ## Bit seq of the valid jump destinations in `bytes`: the JUMPDEST opcodes
-  ## that are not PUSH data
-  result = newSeq[byte]((bytes.len + 7) div 8)
+func fillJumpdests(bytes: openArray[byte], bitmap: var openArray[byte]) =
   var i = 0
   while i < bytes.len:
     var
@@ -149,15 +178,26 @@ func jumpdestBitmap*(bytes: openArray[byte]): seq[byte] =
     while not isPushOpcode(op):
       if op == byte(JumpDest):
         let (bpos, bbit) = bitpos(i)
-        result[bpos] = result[bpos] or bbit
+        bitmap[bpos] = bitmap[bpos] or bbit
       i += 1
       if i >= stop:
-        i = markPushFreeWords(bytes, result, i)
+        i = markPushFreeWords(bytes, bitmap, i)
         if i >= bytes.len:
           return
         stop = bytes.len
       op = bytes[i]
     i += op.int - 94
+
+func jumpdestBitmap*(bytes: openArray[byte]): seq[byte] =
+  ## Bit seq of the valid jump destinations in `bytes`: the JUMPDEST opcodes
+  ## that are not PUSH data
+  result = newSeq[byte](jumpdestsLen(bytes.len))
+  fillJumpdests(bytes, result)
+
+func computeJumpdests(c: CodeBytes) =
+  {.cast(noSideEffect).}:
+    c.p.jumpdests = SharedBytes.init(jumpdestsLen(c.len))
+  fillJumpdests(c.bytes, c.p.jumpdests.toOpenArray(0))
 
 func isExact7702Delegation*(code: openArray[byte]): bool =
   ## Returns true if `code` is a well-formed EIP-7702 delegation designator: the
@@ -168,7 +208,7 @@ func isExact7702Delegation*(code: openArray[byte]): bool =
     code[1] == EIP7702_DELEGATION_PREFIX[1] and
     code[2] == EIP7702_DELEGATION_PREFIX[2]
 
-template isExact7702Delegation*(code: CodeBytesRef): bool =
+template isExact7702Delegation*(code: CodeBytes): bool =
   isExact7702Delegation(code.bytes())
 
 func isDelegation*(code: openArray[byte], fork: EVMFork): bool =
@@ -185,7 +225,7 @@ func isDelegation*(code: openArray[byte], fork: EVMFork): bool =
   else:
     isExact7702Delegation(code)
 
-template isDelegation*(code: CodeBytesRef, fork: EVMFork): bool =
+template isDelegation*(code: CodeBytes, fork: EVMFork): bool =
   isDelegation(code.bytes(), fork)
 
 func isEcdsaDisabledDelegation*(code: openArray[byte]): bool =
@@ -194,7 +234,7 @@ func isEcdsaDisabledDelegation*(code: openArray[byte]): bool =
     code[1] == EIP7851_DELEGATION_PREFIX[1] and
     code[2] == EIP7851_DELEGATION_PREFIX[2]
 
-template isEcdsaDisabledDelegation*(code: CodeBytesRef): bool =
+template isEcdsaDisabledDelegation*(code: CodeBytes): bool =
   isEcdsaDisabledDelegation(code.bytes())
 
 func isCommonDelegation(code: openArray[byte]): bool =
@@ -204,40 +244,41 @@ func isCommonDelegation(code: openArray[byte]): bool =
     (code[2] == EIP7702_DELEGATION_PREFIX[2] or
      code[2] == EIP7851_DELEGATION_PREFIX[2])
 
-template isCommonDelegation(code: CodeBytesRef): bool =
+template isCommonDelegation(code: CodeBytes): bool =
   isCommonDelegation(code.bytes())
 
 func storedJumpdests*(code: openArray[byte]): seq[byte] =
   if not isCommonDelegation(code):
     result = jumpdestBitmap(code)
 
-func storedJumpdests*(c: CodeBytesRef): lent seq[byte] =
-  if c.jumpdests.len == 0 and not isCommonDelegation(c):
-    c.jumpdests = jumpdestBitmap(c.bytes)
-  c.jumpdests
+func ensureStoredJumpdests(c: CodeBytes) =
+  if c.p.jumpdests.len == 0 and not isCommonDelegation(c):
+    c.computeJumpdests()
 
-func isValidJumpdest*(c: CodeBytesRef, position: int): bool =
+template storedJumpdests*(c: CodeBytes): openArray[byte] =
+  ensureStoredJumpdests(c)
+  c.p.jumpdests.toOpenArray(0)
+
+func isValidJumpdest*(c: CodeBytes, position: int): bool =
   if uint(position) >= uint(len(c)):
     return false
 
-  if c.jumpdests.len == 0:
-    c.jumpdests = jumpdestBitmap(c.bytes)
+  if c.p.jumpdests.len == 0:
+    c.computeJumpdests()
 
   let (bpos, bbit) = bitpos(position)
-  (c.jumpdests[bpos] and bbit) != 0
+  (c.p.jumpdests[bpos] and bbit) != 0
 
 {.pop.}
 
-template `==`*(a: CodeBytesRef, b: openArray[byte]): bool =
+template `==`*(a: CodeBytes, b: openArray[byte]): bool =
   bytes(a) == b
 
-template hasPrefix*(a: CodeBytesRef, b: openArray[byte]): bool =
-  let
-    code = a
-    prefixLen = b.len
-  prefixLen <= len(code) and bytes(code).toOpenArray(0, prefixLen - 1) == b
+template hasPrefix*(a: CodeBytes, b: openArray[byte]): bool =
+  let prefixLen = b.len
+  prefixLen <= len(a) and bytes(a).toOpenArray(0, prefixLen - 1) == b
 
-template slice*[N: static[int]](a: CodeBytesRef, b, c: int): array[N, byte] =
+template slice*[N: static[int]](a: CodeBytes, b, c: int): array[N, byte] =
   var r: array[N, byte]
   assign(r, bytes(a).toOpenArray(b, c))
   r

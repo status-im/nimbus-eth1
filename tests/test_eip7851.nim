@@ -60,7 +60,7 @@ suite "EIP-7851 SETSELFDELEGATE":
     defer: vmState.dispose()
     let res = vmState.callAuthority()
     check not res.isError
-    check vmState.ledger.getCode(authority).bytes() ==
+    check @(vmState.ledger.getCode(authority).bytes) ==
       @(addressToDisabledDelegation(delegate))
     check vmState.ledger.getStorage(authority, 0.u256) == 0.u256
 
@@ -87,13 +87,13 @@ suite "EIP-7851 SETSELFDELEGATE":
       push20(zeroAddress) & @[SetSelfDelegateOp])
     defer: vmState.dispose()
     check vmState.callAuthority().isError
-    check vmState.ledger.getCode(authority).bytes() == @(addressToDelegation(wallet))
+    check @(vmState.ledger.getCode(authority).bytes) == @(addressToDelegation(wallet))
 
   test "an account without a delegation indicator halts":
     let vmState = setup(selfDelegate, @[])
     defer: vmState.dispose()
     check vmState.callAuthority().isError
-    check vmState.ledger.getCode(authority).bytes() == selfDelegate
+    check @(vmState.ledger.getCode(authority).bytes) == selfDelegate
 
 proc create(vmState: BaseVMState, initcode: seq[byte]): CallResult =
   # A contract-creation transaction from `sender`, a top-level frame
@@ -116,7 +116,7 @@ suite "EIP-7851 SETSELFDELEGATE in initcode":
     defer: vmState.dispose()
     let res = vmState.create(selfDelegate)
     check not res.isError
-    check vmState.ledger.getCode(res.contractAddress).bytes() == indicator
+    check @(vmState.ledger.getCode(res.contractAddress).bytes) == indicator
     check vmState.ledger.getPendingDelegation(res.contractAddress).isNone
 
   test "the indicator is charged as a code deposit, without the write gas":
@@ -141,7 +141,7 @@ suite "EIP-7851 SETSELFDELEGATE in initcode":
     defer: vmState.dispose()
     let res = vmState.create(delegateCallWallet & @[0x00'u8])
     check not res.isError
-    check vmState.ledger.getCode(res.contractAddress).bytes() == indicator
+    check @(vmState.ledger.getCode(res.contractAddress).bytes) == indicator
 
   test "returned data fails the creation":
     let vmState = setup(@[], selfDelegate)

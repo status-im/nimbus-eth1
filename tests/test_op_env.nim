@@ -558,7 +558,7 @@ proc opEnvMain*() =
                     length = slice.len): (UInt256, GasInt) =
         # HASCLAIM(verifier, 0, length) on memory holding `slice`
         let cpt = newComputation(vmState, false,
-          Message(kind: CallKind.Call, gas: 100_000), CodeBytesRef.init(@[0'u8]))
+          Message(kind: CallKind.Call, gas: 100_000), CodeBytes.init(@[0'u8]))
         defer: cpt.dispose()
         cpt.memory.extend(0, slice.len)
         doAssert cpt.memory.write(0, slice).isOk
@@ -596,7 +596,7 @@ proc opEnvMain*() =
 
       proc txParam(param: int): bool =
         let cpt = newComputation(vmState, false,
-          Message(kind: CallKind.Call, gas: 100_000), CodeBytesRef.init(@[0'u8]))
+          Message(kind: CallKind.Call, gas: 100_000), CodeBytes.init(@[0'u8]))
         defer: cpt.dispose()
         doAssert cpt.stack.push(param.u256).isOk
         txParamOp(cpt).isOk
@@ -622,7 +622,7 @@ proc opEnvMain*() =
           ledger.setNonce(account, nonce)
         let cpt = newComputation(vmState, false,
           Message(kind: CallKind.Call, gas: 100_000, currentTarget: account, flags: flags),
-          CodeBytesRef.init(@[0'u8]))
+          CodeBytes.init(@[0'u8]))
         defer: cpt.dispose()
         # APPROVE(0, 0, scope)
         for word in [APPROVE_SCOPE_MASK.u256, 0.u256, 0.u256]:
@@ -658,7 +658,7 @@ proc opEnvMain*() =
           ledger.setBalance(beneficiary, 1.u256)
         let cpt = newComputation(vmState, false,
           Message(kind: CallKind.Call, gas: 100_000, currentTarget: target,
-            codeAddress: target), CodeBytesRef.init(code))
+            codeAddress: target), CodeBytes.init(code))
         cpt.execCallOrCreate()
         check cpt.isSuccess
         vmState.ledger.persist(clearEmptyAccounts = true)

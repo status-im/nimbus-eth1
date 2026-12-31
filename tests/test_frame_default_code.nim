@@ -98,7 +98,7 @@ suite "EIP-8141 default code":
   setup:
     let vmState = init()
     template ledger: LedgerRef = vmState.ledger
-    template code: seq[byte] = ledger.getCode(account).bytes()
+    template code: seq[byte] = @(ledger.getCode(account).bytes)
 
   teardown:
     vmState.dispose()

@@ -224,7 +224,7 @@ proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
     delegateAddress = ? cpt.stack.popAddress()
     authority = cpt.msg.currentTarget
     beingCreated = cpt.isBeingCreated(authority)
-    code = cpt.getCode(authority)
+    code {.cursor.} = cpt.getCode(authority)
 
   if not beingCreated and code.parseDelegationAddress(cpt.fork).isNone:
     return err(opErr(SelfDelegateWithoutDelegation))
@@ -239,7 +239,7 @@ proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
   # charges it as a code deposit.
   if not beingCreated:
     let current = ledger.getPendingDelegation(authority).valueOr:
-      code.bytes()
+      @(code.bytes())
     if current != indicator:
       ? cpt.gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS,
           "EIP-7851: SetSelfDelegate write")

@@ -800,6 +800,16 @@ proc getStoredCode(
     else:
       ok(move(rc.value))
 
+type CodeDataProc* = proc(code, jumpdests: openArray[byte]) {.nimcall, gcsafe, raises: [].}
+
+proc getCodeRecord*(db: CoreDbTxRef, codeHash: Hash32, onCode: CodeDataProc): bool =
+  var cb {.threadvar.}: CodeDataProc
+  cb = onCode
+  let onData = proc(data: openArray[byte]) {.nimcall.} =
+    let codeLen = recordCodeLen(data)
+    cb(data.toOpenArray(1, codeLen), data.toOpenArray(1 + codeLen, data.high))
+  db.get(contractCodeKey(codeHash).toOpenArray, onData).isOk
+
 proc getCodeByHash*(
     db: CoreDbTxRef, codeHash: Hash32, jumpdests: var seq[byte]
 ): Result[seq[byte], string] =

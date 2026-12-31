@@ -146,7 +146,7 @@ proc snapAccount(ctx: ParityTracer, comp: Computation, acct: Address) =
   if acct in ctx.preState:
     return
   let ledger  = comp.vmState.ledger
-  let codeRef = ledger.getCode(acct)
+  let codeRef {.cursor.} = ledger.getCode(acct)
   ctx.preState[acct] = AccountSnap(
     balance: ledger.getBalance(acct),
     nonce:   ledger.getNonce(acct),
@@ -156,7 +156,7 @@ proc snapAccount(ctx: ParityTracer, comp: Computation, acct: Address) =
 proc preSnap*(ctx: ParityTracer, ledger: LedgerRef, acct: Address) =
   if acct in ctx.preState:
     return
-  let codeRef = ledger.getCode(acct)
+  let codeRef {.cursor.} = ledger.getCode(acct)
   ctx.preState[acct] = AccountSnap(
     balance: ledger.getBalance(acct),
     nonce:   ledger.getNonce(acct),
@@ -217,7 +217,7 @@ proc applyResult(ctx: ParityTracer, frame: ParityFrame, comp: Computation,
             gasUsed: Quantity(used),
             output:  @output))
       of takCreate:
-        let codeRef  = comp.vmState.ledger.getCode(frame.createAddress)
+        let codeRef {.cursor.} = comp.vmState.ledger.getCode(frame.createAddress)
         let deployed = if codeRef.isNil: @[] else: @(codeRef.bytes())
         Opt.some TraceResult(kind: trkCreate,
           createResult: TraceCreateResult(
@@ -303,7 +303,7 @@ method captureEnter*(ctx: ParityTracer, comp: Computation, op: Op,
         createAction: TraceCreateAction(
           `from`:         actFrom,
           gas:            Quantity(gasLimit),
-          init:           comp.code.bytes,
+          init:           @(comp.code.bytes),
           value:          value,
           creationMethod: if op == Create2: "create2" else: "create"))
     else:
@@ -373,7 +373,7 @@ method captureOpStart*(ctx: ParityTracer, comp: Computation,
 
   if ttVmTrace in ctx.traceTypes:
     if ctx.frames[^1].vmTrace.code.len == 0 and ctx.frames[^1].vmTrace.ops.len == 0:
-      ctx.frames[^1].vmTrace.code = comp.code.bytes
+      ctx.frames[^1].vmTrace.code = @(comp.code.bytes)
     var pending = PendingOp(
       active: true,
       op:     op,
@@ -515,7 +515,7 @@ method captureEnd*(ctx: ParityTracer, comp: Computation,
       ctx.vmTrace = Opt.some(frame.vmTrace)
 
   if frame.actionKind == takCreate and comp.isSuccess:
-    let codeRef = comp.vmState.ledger.getCode(frame.createAddress)
+    let codeRef {.cursor.} = comp.vmState.ledger.getCode(frame.createAddress)
     ctx.output = if codeRef.isNil: @[] else: @(codeRef.bytes())
   else:
     ctx.output = @output
@@ -533,7 +533,7 @@ proc finalizeStateDiff*(ctx: ParityTracer, ledger: LedgerRef) =
     return
   ctx.stateDiff = StateDiff()
   for acct, snap in ctx.preState:
-    let codeRef    = ledger.getCode(acct)
+    let codeRef {.cursor.} = ledger.getCode(acct)
     let newCode    = if codeRef.isNil: @[] else: @(codeRef.bytes())
     let newBal     = ledger.getBalance(acct)
     let newNonce   = ledger.getNonce(acct)

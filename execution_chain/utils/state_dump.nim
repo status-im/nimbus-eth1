@@ -85,12 +85,13 @@ proc `%`*(x: StateDump, extra: bool = false): JsonNode =
   }
 
 proc dumpAccount(ledger: LedgerRef, acc: Address): DumpAccount =
+  let code {.cursor.} = ledger.getCode(acc)
   result = DumpAccount(
     balance : ledger.getBalance(acc),
     nonce   : ledger.getNonce(acc),
     root    : ledger.getStorageRoot(acc),
     codeHash: ledger.getCodeHash(acc),
-    code    : ledger.getCode(acc).bytes(),
+    code    : @(code.bytes()),
     key     : keccak256(acc.data)
   )
   for k, v in ledger.cachedStorage(acc):
