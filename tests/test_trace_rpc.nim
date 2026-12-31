@@ -255,6 +255,34 @@ suite "trace_* below the base":
       response{"error", "code"}.getInt == 4444
       response{"error", "message"}.getStr == "Pruned history unavailable"
 
+  test "trace_call of a blob or set code transaction without to":
+    # PUSH0 PUSH0 RETURN
+    let create = %*{"input": "0x5f5ff3", "gas": "0x493e0"}
+    check call("trace_call", %*[create, ["trace"]]
+      ){"result", "trace"}[0]{"type"}.getStr == "create"
+
+    var blobTx, codeTx, noAuthTx = create.copy()
+    noAuthTx["authorizationList"] = newJArray()
+    blobTx["blobVersionedHashes"] = %["0x01" & "00".repeat(31)]
+    codeTx["authorizationList"] = %*[{
+      "chainId": "0x0", "address": target.to0xHex, "nonce": "0x0",
+      "yParity": "0x0", "r": "0x1", "s": "0x2"}]
+    for (args, msg) in [
+        (blobTx, "blob transaction without a to address"),
+        (codeTx, "set code transaction without a to address"),
+        (noAuthTx, "set code transaction without a to address")]:
+      let
+        response = call("trace_call", %*[args, ["trace"]])
+        # Invalid calls have an empty record here
+        record = call("trace_callMany", %*[[[args, ["trace"]]]]){"result"}[0]
+      checkpoint $response & " " & $record
+      check:
+        response{"error", "code"}.getInt == -32602
+        response{"error", "message"}.getStr == msg
+        record{"output"}.getStr == "0x"
+        record{"trace"}.kind == JArray
+        record{"trace"}.len == 0
+
   test "trace_call, trace_callMany":
     for blk in [%"0x0", %"earliest", %"0x1", %blockHashes[0].to0xHex]:
       checkPruned("trace_call", %*[callArgs, ["trace"], blk])
@@ -316,18 +344,24 @@ suite "trace_* below the base":
     let
       noBlock = txHashes[0].to0xHex
       noTx = blockHashes[0].to0xHex
-    for blk in [noBlock, "0x5"]:
+    proc checkNotFound(meth: string, params: JsonNode, blk: string) =
+      let response = call(meth, params)
+      checkpoint meth & " " & $params & ": " & $response
       check:
-        call("trace_call", %*[callArgs, ["trace"], blk]){"error", "code"}.getInt notin [0, 4444]
-        call("trace_callMany", %*[[[callArgs, ["trace"]]], blk]
-          ){"error", "code"}.getInt notin [0, 4444]
+        response{"error", "code"}.getInt == -32001
+        response{"error", "message"}.getStr == "block " & blk & " not found"
+
+    for blk in [noBlock, "0x5"]:
       for (meth, params) in [
+          ("trace_call", %*[callArgs, ["trace"], blk]),
+          ("trace_callMany", %*[[[callArgs, ["trace"]]], blk]),
+          ("trace_callMany", %*[[], blk]),
           ("trace_block", %*[blk]),
           ("trace_replayBlockTransactions", %*[blk, ["trace"]]),
           ("trace_filter", %*[{"fromBlock": blk, "toBlock": "latest"}]),
           ("trace_filter", %*[{"fromBlock": "0x3", "toBlock": blk}])]:
-        check call(meth, params){"error", "code"}.getInt == -32001
-    check call("trace_filter", %*[{"blockHash": noBlock}]){"error", "code"}.getInt == -32001
+        checkNotFound(meth, params, blk)
+    checkNotFound("trace_filter", %*[{"blockHash": noBlock}], noBlock)
 
     for (meth, params) in [
         ("trace_transaction", %*[noTx]),

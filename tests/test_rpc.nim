@@ -1360,6 +1360,53 @@ proc rpcMain*() =
       check EthJson.decode(gas.string, Quantity).uint64 > 21000'u64
       check al{"error"}.isNil or al["error"].kind == JNull
 
+    test "blob and set code transactions without to are rejected":
+      # Init code that returns empty code: PUSH0 PUSH0 RETURN
+      let create = TransactionArgs(
+        `from`: Opt.some(signer),
+        gas: Opt.some(w3Qty(300000'u)),
+        input: Opt.some(@[0x5f'u8, 0x5f, 0xf3]))
+      check:
+        (await client.eth_call(create, "latest")).len == 0
+        (await client.eth_createAccessList(create, "latest")).error.isNone
+
+      var blobTx, codeTx = create
+      blobTx.blobVersionedHashes = Opt.some(@[
+        hash32"0x0100000000000000000000000000000000000000000000000000000000000001"])
+      codeTx.authorizationList = Opt.some(@[Authorization(
+        chainId: env.chainId, address: contractAddress, r: 1.u256, s: 2.u256)])
+
+      for (args, msg) in [
+          (blobTx, "blob transaction without a to address"),
+          (codeTx, "set code transaction without a to address")]:
+        try:
+          discard await client.eth_call(args, "latest")
+          check false
+        except RpcResponseError as exc:
+          check exc.code == -32000
+          check exc.msg == "rpcCallEvm error: " & msg
+        try:
+          discard await client.eth_estimateGas(args)
+          check false
+        except RpcResponseError as exc:
+          check exc.code == -32000
+          check exc.msg == msg
+        try:
+          discard await client.eth_createAccessList(args, "latest")
+          check false
+        except RpcResponseError as exc:
+          check exc.msg == msg
+        try:
+          discard await client.eth_signTransactionObject(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
+        try:
+          discard await client.eth_sendTransaction(args)
+          check false
+        except RpcResponseError as exc:
+          check msg in $exc.data
+
     test "eth_estimateGas includes EIP-7702 authorization intrinsic cost":
       let
         baseArgs = TransactionArgs(
@@ -2820,6 +2867,10 @@ proc rpcMain*() =
       check res.value.maxFeePerGas == 3.u256
       check res.value.frames[0].gasLimit == 4
       check res.value.frames[0].stateGasLimit == 5
+      # Frames have their own targets, so blobs do not require a `to` here
+      var withBlob = args
+      withBlob.blobVersionedHashes = Opt.some(@[default(VersionedHash)])
+      check toTransaction(vmState, withBlob, 0).isOk
       let outOfRange = TransactionArgs(frames: Opt.some(@[TransactionFrameObject(mode: Quantity(0x102))]))
       check toTransaction(vmState, outOfRange, 0).isErr
 

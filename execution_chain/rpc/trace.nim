@@ -246,8 +246,10 @@ func word32(v: UInt256): string =
 
 proc blockNotFound(tag: BlockTag): ref RpcResponseError =
   let name =
-    if tag.kind == bidNumber: minHex(tag.number.uint64)
-    else: $tag
+    case tag.kind
+    of bidNumber: minHex(tag.number.uint64)
+    of bidHash: tag.hash.to0xHex
+    of bidAlias: tag.alias
   (ref RpcResponseError)(code: -32001, msg: "block " & name & " not found")
 
 proc markerJson(marker: string, a, b: JsonNode): JsonNode =
@@ -401,7 +403,7 @@ proc setupTraceRpc*(
       let
         tag        = quantityTag.get(blockId("latest"))
         header     = chain.headerFromTag(tag).valueOr:
-          raise invalidParams(error)
+          raise blockNotFound(tag)
         txFrame    = chain.txFrameOrPruned(
           header.number, header.computeBlockHash).txFrameBegin()
         flags      = parseTraceTypes(traceTypes)
@@ -442,7 +444,7 @@ proc setupTraceRpc*(
       let
         tag     = quantityTag.get(blockId("latest"))
         header  = chain.headerFromTag(tag).valueOr:
-          raise invalidParams(error)
+          raise blockNotFound(tag)
         txFrame = chain.txFrameOrPruned(
           header.number, header.computeBlockHash).txFrameBegin()
       defer:
@@ -658,8 +660,7 @@ proc setupTraceRpc*(
       if filterReq.blockHash.isSome:
         let blockHash = filterReq.blockHash.get
         let blk = chain.blockOrPruned(blockTag(blockHash)).valueOr:
-          raise (ref RpcResponseError)(code: -32001,
-            msg: "block " & blockHash.to0xHex & " not found")
+          raise blockNotFound(blockTag(blockHash))
         collectBlock(blk.header, blockHash, blk)
       else:
         let
