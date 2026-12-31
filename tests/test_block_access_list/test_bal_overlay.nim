@@ -120,6 +120,7 @@ suite "Block access list overlay":
 
     block:
       let dbLedger = LedgerRef.init(coreDb.baseTxFrame())
+      defer: dbLedger.dispose()
       dbLedger.setBalance(address1, 1.u256)
       dbLedger.setNonce(address1, 1.AccountNonce)
       dbLedger.setCode(address1, code1)
@@ -130,6 +131,7 @@ suite "Block access list overlay":
 
     block:
       let ledger = ledgerWithOverlay(coreDb, bal, 1)
+      defer: ledger.dispose()
       check:
         ledger.getBalance(address1) == 1.u256
         ledger.getNonce(address1) == 1.AccountNonce
@@ -141,6 +143,7 @@ suite "Block access list overlay":
 
     block:
       let ledger = ledgerWithOverlay(coreDb, bal, 2)
+      defer: ledger.dispose()
       check:
         ledger.getBalance(address1) == 11.u256
         ledger.getNonce(address1) == 5.AccountNonce
@@ -151,6 +154,7 @@ suite "Block access list overlay":
 
     block:
       let ledger = ledgerWithOverlay(coreDb, bal, 4)
+      defer: ledger.dispose()
       check:
         ledger.getBalance(address1) == 33.u256
         ledger.getCode(address1).bytes() == code2
@@ -206,6 +210,7 @@ suite "BAL overlay ledger reads":
     let coreDb = newCoreDbRef(DefaultDbMemory)
     block:
       let dbLedger = LedgerRef.init(coreDb.baseTxFrame())
+      defer: dbLedger.dispose()
       dbLedger.setBalance(dbAddr, 1.u256)
       dbLedger.setNonce(dbAddr, 1.AccountNonce)
       dbLedger.setCode(dbAddr, codeDb)
@@ -222,6 +227,7 @@ suite "BAL overlay ledger reads":
   test "getBalance reads overlay pre-state and falls back to the database":
     block: # index 2
       let ledger = ledgerWithOverlay(coreDb, bal, 2)
+      defer: ledger.dispose()
       check:
         ledger.getBalance(dbAddr) == 1.u256        # not in BAL -> DB
         ledger.getBalance(overlayAddr) == 10.u256  # last write before 2 (@1)
@@ -230,6 +236,7 @@ suite "BAL overlay ledger reads":
         ledger.getBalance(absentAddr) == 0.u256
     block: # index 4
       let ledger = ledgerWithOverlay(coreDb, bal, 4)
+      defer: ledger.dispose()
       check:
         ledger.getBalance(dbAddr) == 1.u256
         ledger.getBalance(overlayAddr) == 30.u256  # last write before 4 (@3)
@@ -237,6 +244,7 @@ suite "BAL overlay ledger reads":
 
   test "getNonce reads overlay pre-state and falls back to the database":
     let ledger = ledgerWithOverlay(coreDb, bal, 4)
+    defer: ledger.dispose()
     check:
       ledger.getNonce(dbAddr) == 1.AccountNonce
       ledger.getNonce(overlayAddr) == 5.AccountNonce  # @1
@@ -247,12 +255,14 @@ suite "BAL overlay ledger reads":
   test "getCode / getCodeHash / getCodeSize read overlay pre-state and fall back":
     block: # index 2 - overlayAddr code is written @2, not yet visible
       let ledger = ledgerWithOverlay(coreDb, bal, 2)
+      defer: ledger.dispose()
       check:
         ledger.getCode(dbAddr).bytes() == codeDb
         ledger.getCode(overlayAddr).bytes().len == 0
         ledger.getCode(bothAddr).bytes() == codeDb     # no code in BAL -> DB
     block: # index 4 - overlayAddr code now visible
       let ledger = ledgerWithOverlay(coreDb, bal, 4)
+      defer: ledger.dispose()
       check:
         ledger.getCode(overlayAddr).bytes() == codeOverlay
         ledger.getCodeHash(overlayAddr) == keccak256(codeOverlay)
@@ -263,6 +273,7 @@ suite "BAL overlay ledger reads":
   test "getStorage / getCommittedStorage read overlay pre-state and fall back":
     block: # index 2
       let ledger = ledgerWithOverlay(coreDb, bal, 2)
+      defer: ledger.dispose()
       check:
         ledger.getStorage(dbAddr, slotA) == 11.u256        # not in BAL -> DB
         ledger.getStorage(overlayAddr, slotA) == 100.u256  # @1
@@ -275,6 +286,7 @@ suite "BAL overlay ledger reads":
         ledger.getStorage(absentAddr, slotA) == 0.u256
     block: # index 4
       let ledger = ledgerWithOverlay(coreDb, bal, 4)
+      defer: ledger.dispose()
       check:
         ledger.getStorage(overlayAddr, slotA) == 300.u256  # last write before 4 (@3)
         ledger.getCommittedStorage(overlayAddr, slotA) == 300.u256
@@ -284,6 +296,7 @@ suite "BAL overlay ledger reads":
   test "accountExists reflects overlay pre-state and database presence":
     block: # index 2
       let ledger = ledgerWithOverlay(coreDb, bal, 2)
+      defer: ledger.dispose()
       check:
         ledger.accountExists(dbAddr)        # in DB
         ledger.accountExists(overlayAddr)   # overlay balance @1
@@ -293,6 +306,7 @@ suite "BAL overlay ledger reads":
         not ledger.accountExists(absentAddr)
     block: # index 1 - overlay-only accounts have no write before index 1 yet
       let ledger = ledgerWithOverlay(coreDb, bal, 1)
+      defer: ledger.dispose()
       check:
         ledger.accountExists(dbAddr)
         ledger.accountExists(bothAddr)
@@ -302,19 +316,21 @@ suite "BAL overlay ledger reads":
 
   test "reads select the last write strictly before the block access index":
     # overlayAddr: balance @1=10 @3=30; storage slotA @1=100 @3=300.
-    check:
-      ledgerWithOverlay(coreDb, bal, 1).getBalance(overlayAddr) == 0.u256
-      ledgerWithOverlay(coreDb, bal, 2).getBalance(overlayAddr) == 10.u256
-      ledgerWithOverlay(coreDb, bal, 3).getBalance(overlayAddr) == 10.u256 # @3 not < 3
-      ledgerWithOverlay(coreDb, bal, 4).getBalance(overlayAddr) == 30.u256
-      ledgerWithOverlay(coreDb, bal, 5).getBalance(overlayAddr) == 30.u256
-      ledgerWithOverlay(coreDb, bal, 1).getStorage(overlayAddr, slotA) == 0.u256
-      ledgerWithOverlay(coreDb, bal, 2).getStorage(overlayAddr, slotA) == 100.u256
-      ledgerWithOverlay(coreDb, bal, 3).getStorage(overlayAddr, slotA) == 100.u256
-      ledgerWithOverlay(coreDb, bal, 4).getStorage(overlayAddr, slotA) == 300.u256
+    for (balIndex, balance, slotValue) in [
+        (1, 0.u256, 0.u256),
+        (2, 10.u256, 100.u256),
+        (3, 10.u256, 100.u256), # @3 not < 3
+        (4, 30.u256, 300.u256),
+        (5, 30.u256, 300.u256)]:
+      let ledger = ledgerWithOverlay(coreDb, bal, balIndex)
+      defer: ledger.dispose()
+      check:
+        ledger.getBalance(overlayAddr) == balance
+        ledger.getStorage(overlayAddr, slotA) == slotValue
 
   test "account absent from the overlay reads entirely from the database":
     let ledger = ledgerWithOverlay(coreDb, bal, 4)
+    defer: ledger.dispose()
     check:
       ledger.getBalance(dbAddr) == 1.u256
       ledger.getNonce(dbAddr) == 1.AccountNonce
@@ -327,6 +343,7 @@ suite "BAL overlay ledger reads":
     # bothAddr at index 4: overlay supplies balance and storage slotA; nonce and
     # code come from the database.
     let ledger = ledgerWithOverlay(coreDb, bal, 4)
+    defer: ledger.dispose()
     check:
       ledger.getBalance(bothAddr) == 200.u256          # overlay
       ledger.getStorage(bothAddr, slotA) == 2000.u256  # overlay
@@ -341,6 +358,7 @@ suite "BAL overlay ledger reads":
     # execution path bumps the nonce, sets code or leaves a balance), so it must
     # have been deleted by an earlier transaction and reads as non-existent.
     let ledger = ledgerWithOverlay(coreDb, bal, 2)
+    defer: ledger.dispose()
     check:
       not ledger.accountExists(storageAddr)
       ledger.getStorage(storageAddr, slotA) == 0.u256
@@ -360,12 +378,14 @@ suite "BAL overlay ledger reads":
     # stale database values.
     block: # index 1 - the deletion is not visible yet
       let ledger = ledgerWithOverlay(coreDb, bal, 1)
+      defer: ledger.dispose()
       check:
         ledger.accountExists(deletedAddr)
         ledger.getBalance(deletedAddr) == 100.u256
         ledger.getStorage(deletedAddr, slotA) == 555.u256
     block: # index 2 - deleted
       let ledger = ledgerWithOverlay(coreDb, bal, 2)
+      defer: ledger.dispose()
       check:
         not ledger.accountExists(deletedAddr)
         ledger.getBalance(deletedAddr) == 0.u256
@@ -377,11 +397,13 @@ suite "BAL overlay ledger reads":
     # account rather than by codeHash lookup.
     block: # index 2 - overlayAddr code written @2 is not visible yet
       let ledger = ledgerWithOverlay(coreDb, bal, 2)
+      defer: ledger.dispose()
       check:
         ledger.getOriginalCode(overlayAddr).bytes().len == 0
         ledger.getOriginalCode(bothAddr).bytes() == codeDb  # from the DB
     block: # index 4 - overlay code visible
       let ledger = ledgerWithOverlay(coreDb, bal, 4)
+      defer: ledger.dispose()
       check:
         ledger.getOriginalCode(overlayAddr).bytes() == codeOverlay
         ledger.getOriginalCode(bothAddr).bytes() == codeDb

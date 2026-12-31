@@ -197,6 +197,7 @@ suite "Block access list tracker":
 
   teardown:
     tracker.dispose()
+    ledger.dispose()
 
   test "Set valid block access index":
     let balIndexes = [

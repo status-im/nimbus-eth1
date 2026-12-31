@@ -169,6 +169,7 @@ proc close(env: TestEnv) =
   waitFor env.server.closeWait()
   waitFor env.beaconEngine.stop()
   waitFor env.chain.flushBaseLoop()
+  env.txPool.dispose()
 
 proc runBasicCycleTest(env: TestEnv): Result[void, string] =
   let

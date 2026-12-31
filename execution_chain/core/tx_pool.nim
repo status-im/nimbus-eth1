@@ -135,6 +135,7 @@ export
   removeTx,
   removeExpiredTxs,
   updateVmState,
+  tx_desc.dispose,
   getBlobAndProofV1,
   getBlobAndProofV2,
   getBlobCellAndProofV1

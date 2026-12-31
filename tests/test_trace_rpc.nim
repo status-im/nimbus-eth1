@@ -43,7 +43,11 @@ proc parseIoFile(path: string): seq[IoExchange] =
     elif line.startsWith("<< "):
       result.add IoExchange(request: pending, expected: line[3..^1])
 
-proc setupEnv(): (CommonRef, RpcHttpServer) =
+proc close(txPool: TxPoolRef) =
+  waitFor txPool.chain.flushBaseLoop()
+  txPool.dispose()
+
+proc setupEnv(): (TxPoolRef, RpcHttpServer) =
   let
     conf = makeConfig(@["--network:" & baseDir / "genesis.json"])
     com  = CommonRef.new(newCoreDbRef DefaultDbMemory, conf.computeNetworkParams())
@@ -56,11 +60,13 @@ proc setupEnv(): (CommonRef, RpcHttpServer) =
   let server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
     raiseAssert "Failed to create RPC server: " & error
   setupTraceRpc(com, txPool, server)
-  (com, server)
+  (txPool, server)
 
 suite "trace_* .io conformance fixtures":
-  let (com, server) = setupEnv()
-  discard com
+  let (txPool, server) = setupEnv()
+
+  suiteTeardown:
+    txPool.close()
 
   for dir in walkDirs(baseDir / "trace_*"):
     for path in walkFiles(dir / "*.io"):
@@ -71,7 +77,8 @@ suite "trace_* .io conformance fixtures":
 
 suite "trace_* calls":
   test "trace_block, trace_filter have no reward for the genesis block":
-    let (com, server) = setupEnv()
+    let (txPool, server) = setupEnv()
+    defer: txPool.close()
 
     proc call(meth: string, param: JsonNode): JsonNode =
       let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": [param]}
@@ -80,7 +87,7 @@ suite "trace_* calls":
     check:
       call("trace_block", %"0x0") == newJArray()
       call("trace_filter", %*{"fromBlock": "0x0", "toBlock": "0x0"}) == newJArray()
-      call("trace_filter", %*{"blockHash": com.genesisHash.to0xHex}) == newJArray()
+      call("trace_filter", %*{"blockHash": txPool.com.genesisHash.to0xHex}) == newJArray()
 
     # Block 1 has a reward, also when the range starts at the genesis block
     let traces = call("trace_block", %"0x1")
@@ -89,14 +96,15 @@ suite "trace_* calls":
       call("trace_filter", %*{"fromBlock": "0x0", "toBlock": "0x1"}) == traces
 
   test "trace_call, trace_callMany with a chainId":
-    let (com, server) = setupEnv()
+    let (txPool, server) = setupEnv()
+    defer: txPool.close()
 
     proc call(meth: string, params: JsonNode): JsonNode =
       let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": params}
       parseJson(waitFor server.router.route($request))
 
     let
-      nodeId = com.chainId
+      nodeId = txPool.com.chainId
       # Returns the chain id: CHAINID PUSH0 MSTORE PUSH1 32 PUSH0 RETURN
       args = %*{"input": "0x465f5260205ff3", "chainId": "0x" & nodeId.toHex}
       valid = %*[args, ["trace"]]
@@ -149,6 +157,7 @@ suite "trace_* replay":
       (chain, txPool, server) = setupPragueEnv(key.toPublicKey().to(Address))
       parentHash = chain.latestHash
       timestamp = EthTime.now()
+    defer: txPool.close()
 
     # One transaction reads the beacon root of its own block, the other one the
     # hash of the parent block, which has number 0
@@ -204,6 +213,9 @@ suite "trace_* below the base":
       key.toPublicKey().to(Address), baseDistance = 0, persistBatchSize = 1)
     # BALANCE of the target, PUSH0 MSTORE PUSH1 32 PUSH0 RETURN
     callArgs = %*{"input": "0x60aa315f5260205ff3"}
+
+  suiteTeardown:
+    txPool.close()
 
   proc call(meth: string, params: JsonNode): JsonNode =
     let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": params}
@@ -377,7 +389,11 @@ suite "trace_* on a node that starts at a block before the merge":
 
   let server = newRpcHttpServerWithParams("127.0.0.1:0").valueOr:
     raiseAssert "Failed to create RPC server: " & error
-  setupTraceRpc(com, TxPoolRef.new(ForkedChainRef.init(com)), server)
+  let txPool = TxPoolRef.new(ForkedChainRef.init(com))
+  setupTraceRpc(com, txPool, server)
+
+  suiteTeardown:
+    txPool.close()
 
   proc call(meth: string, params: JsonNode): JsonNode =
     let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": params}

@@ -132,6 +132,7 @@ proc runTest(env: TestEnv, unit: BlockchainUnitEnv, statelessEnabled = false): R
   let
     blocks = parseBlocks(unit.blocks)
     xp = TxPoolRef.new(env.chain)
+  defer: xp.dispose()
 
   var
     latestStateRoot = unit.genesisBlockHeader.stateRoot
@@ -162,7 +163,6 @@ proc runTest(env: TestEnv, unit: BlockchainUnitEnv, statelessEnabled = false): R
   if not env.chain.txFrame(headHash).rootExists(latestStateRoot):
     return err("Latest stateRoot does not exist in the database")
 
-  xp.dispose()
   ok()
 
 proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = false, skipFiles: seq[string] = @[]) =

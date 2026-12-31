@@ -39,6 +39,9 @@ procSuite "Stateless Execution Tests":
       com = CommonRef.new(db, statelessProvider = true)
       fc = ForkedChainRef.init(com)
 
+  teardown:
+    waitFor fc.flushBaseLoop()
+
   asyncTest "Stateless process block - replay mainnet ere":
     var blk: EthBlock
     for i in 1..<1000:

@@ -99,6 +99,8 @@ suite "Aristo subtries json tests":
         let
           fullTrieLedger = LedgerRef.init(txFrame.txFrameBegin())
           subtrieLedger = LedgerRef.init(subtrieTxFrame.txFrameBegin())
+        defer: fullTrieLedger.dispose()
+        defer: subtrieLedger.dispose()
         check:
           fullTrieLedger.getStateRoot() == stateRoot
           subtrieLedger.getBalance(address) == account.balance
@@ -151,6 +153,8 @@ suite "Aristo subtries json tests":
         let
           fullTrieLedger = LedgerRef.init(txFrame.txFrameBegin())
           subtrieLedger = LedgerRef.init(subtrieTxFrame.txFrameBegin())
+        defer: fullTrieLedger.dispose()
+        defer: subtrieLedger.dispose()
         check:
           fullTrieLedger.getStateRoot() == stateRoot
           subtrieLedger.getBalance(address) == account.balance
@@ -247,6 +251,7 @@ suite "Aristo subtries json tests":
       ledger = LedgerRef.init(txFrame)
       address = address"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b"
       slotValue = 1.u256
+    defer: ledger.dispose()
 
     ledger.setBalance(address, 10.u256)
 
@@ -291,6 +296,8 @@ suite "Aristo subtries json tests":
     let
       fullTrieLedger = LedgerRef.init(txFrame.txFrameBegin())
       subtrieLedger = LedgerRef.init(subtrieTxFrame.txFrameBegin())
+    defer: fullTrieLedger.dispose()
+    defer: subtrieLedger.dispose()
     check:
       fullTrieLedger.getStateRoot() == stateRoot
       subtrieLedger.getBalance(address) == 10.u256
@@ -439,6 +446,7 @@ suite "Aristo subtries json tests":
       address = address"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b"
       accPath = address.computeAccPath()
       fullLedger = LedgerRef.init(newCoreDbRef(DefaultDbMemory).baseTxFrame().txFrameBegin())
+    defer: fullLedger.dispose()
 
     # Full node: an account with one storage slot
     fullLedger.setBalance(address, 10.u256)
@@ -458,6 +466,7 @@ suite "Aristo subtries json tests":
     # Reading the slot fails, instead of returning 0
     let readLedger =
       LedgerRef.init(witnessTxFrame.txFrameBegin(), storeSlotHash = false, stateless = true)
+    defer: readLedger.dispose()
     discard readLedger.getStorage(address, 1.u256)
     check readLedger.fatalError.isSome()
 
@@ -465,6 +474,7 @@ suite "Aristo subtries json tests":
     # gives the same state root as on the full node
     let clearLedger =
       LedgerRef.init(witnessTxFrame.txFrameBegin(), storeSlotHash = false, stateless = true)
+    defer: clearLedger.dispose()
     for ledger in [fullLedger, clearLedger]:
       ledger.clearStorage(address)
       ledger.setStorage(address, 2.u256, 8.u256)

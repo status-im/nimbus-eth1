@@ -73,6 +73,7 @@ proc initEnv(): PrefetchEnv =
   # Workers read state through the parent frame, so fund the sender there
   funding.setBalance(sender, 1_000_000_000.u256)
   funding.persist(clearEmptyAccounts = false)
+  funding.dispose()
 
   let
     parent = Header(stateRoot: EMPTY_ROOT_HASH)
@@ -156,6 +157,7 @@ when defined(gcRefc):
       privateAccess(OptimisticTxEntry)
       let env = initEnv()
       defer:
+        env.vmState.dispose()
         env.com.shutdownTaskpool()
 
       var txs = @[createTx(0, env.com.chainId)]
@@ -178,6 +180,7 @@ when defined(gcRefc):
       privateAccess(OptimisticTxEntry)
       let env = initEnv()
       defer:
+        env.vmState.dispose()
         env.com.shutdownTaskpool()
 
       var
@@ -196,6 +199,7 @@ when defined(gcRefc):
     test "senders match serial recovery with and without prefetch or free workers":
       let env = initEnv()
       defer:
+        env.vmState.dispose()
         env.com.shutdownTaskpool()
 
       var txs = (0'u64 ..< 6'u64).toSeq().mapIt(createTx(it, env.com.chainId))

@@ -181,9 +181,14 @@ proc setupClient(port: Port): RpcHttpClient =
   waitFor client.connect("127.0.0.1", port, false)
   return client
 
+proc close(txPool: TxPoolRef) =
+  waitFor txPool.chain.flushBaseLoop()
+  txPool.dispose()
+
 proc close(env: TestEnv) =
   waitFor env.client.close()
   waitFor env.server.closeWait()
+  env.txPool.close()
 
 proc persistHeader(chainDB: CoreDbTxRef, header: Header) =
   let blockHash = header.computeBlockHash
@@ -212,7 +217,7 @@ proc persistBlockWithoutTxs(chainDB: CoreDbTxRef) =
     baseFeePerGas: Opt.some(0.u256),
     withdrawalsRoot: Opt.some(EMPTY_UNCLE_HASH))) # any root but the empty one
 
-proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
+proc setupFixtureNode(pruned = false): (TxPoolRef, RpcHttpServer, RpcHttpClient) =
   ## A node whose base is the fixture block, as era import leaves it. The FC
   ## serves blocks from disk only at or below base. With `pruned`, the body and
   ## receipts of that block are deleted as the background pruner does it.
@@ -234,7 +239,7 @@ proc setupFixtureNode(pruned = false): (RpcHttpServer, RpcHttpClient) =
   setupServerAPI(newServerAPI(txPool), server, new AccountsManager)
   setupDebugRpc(txPool, server)
   server.start()
-  (server, setupClient(server.localAddress[0].port))
+  (txPool, server, setupClient(server.localAddress[0].port))
 
 func makeTx(
     env: var TestEnv,
@@ -555,8 +560,8 @@ proc rpcMain*() =
       client = env.client
       node = env.node
       com = env.com
-      (fixtureServer, fixtureClient) = setupFixtureNode()
-      (prunedServer, prunedClient) = setupFixtureNode(pruned = true)
+      (fixturePool, fixtureServer, fixtureClient) = setupFixtureNode()
+      (prunedPool, prunedServer, prunedClient) = setupFixtureNode(pruned = true)
 
     test "web3_clientVersion":
       let res = await client.web3_clientVersion()
@@ -2191,8 +2196,10 @@ proc rpcMain*() =
     env.close()
     waitFor fixtureClient.close()
     waitFor fixtureServer.closeWait()
+    fixturePool.close()
     waitFor prunedClient.close()
     waitFor prunedServer.closeWait()
+    prunedPool.close()
 
   suite "Remote Procedure Calls - RPC gas cap":
     const gasCap = 100_000_000.GasInt
@@ -2409,6 +2416,7 @@ proc rpcMain*() =
 
     pragueEnv.close()
     amsterdamEnv.close()
+    waitFor londonChain.flushBaseLoop()
 
   suite "Remote Procedure Calls - uncles":
     proc checkUncle(baseDistance: uint64, onDisk: bool) {.async.} =
@@ -2424,7 +2432,8 @@ proc rpcMain*() =
       await chain.flushBaseLoop()
       doAssert (chain.baseNumber >= 3) == onDisk
 
-      setupServerAPI(newServerAPI(TxPoolRef.new(chain)), server, new AccountsManager)
+      let txPool = TxPoolRef.new(chain)
+      setupServerAPI(newServerAPI(txPool), server, new AccountsManager)
       server.start()
       let client = newRpcHttpClient()
       await client.connect("127.0.0.1", server.localAddress[0].port, false)
@@ -2468,6 +2477,7 @@ proc rpcMain*() =
 
       await client.close()
       await server.closeWait()
+      txPool.dispose()
 
     test "uncle of a block in memory":
       await checkUncle(baseDistance = 128, onDisk = false)
@@ -2805,6 +2815,7 @@ proc rpcMain*() =
           maxFee: Opt.some(3.u256),
           maxPriorityFeePerGas: Opt.some(1.u256))
         res = toTransaction(vmState, args, 0)
+      defer: vmState.dispose()
       check res.isOk
       check res.value.maxFeePerGas == 3.u256
       check res.value.frames[0].gasLimit == 4

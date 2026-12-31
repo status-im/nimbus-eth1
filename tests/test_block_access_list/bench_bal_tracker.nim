@@ -162,6 +162,7 @@ proc benchScenario(w: Workload): Stats =
   let
     coreDb = newCoreDbRef(DefaultDbMemory)
     ledger = LedgerRef.init(coreDb.baseTxFrame())
+  defer: ledger.dispose()
   for i in 0 .. w.numAccounts:
     let a = makeAddress(i)
     ledger.setBalance(a, u256(1_000_000 + i))

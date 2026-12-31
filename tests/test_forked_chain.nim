@@ -88,6 +88,7 @@ proc makeBlk(txFrame: CoreDbTxRef, number: BlockNumber, parentBlk: Block): Block
     )
 
   let ledger = LedgerRef.init(txFrame)
+  defer: ledger.dispose()
   for wd in wds:
     ledger.addBalance(wd.address, wd.weiAmount, checkEmptyAccount = false)
 
@@ -373,6 +374,8 @@ suite "ForkedChainRef tests":
     let
       eager = ForkedChainRef.init(env.newCom(), eagerStateRoot = true)
       lazy = ForkedChainRef.init(env.newCom())
+    defer: waitFor eager.flushBaseLoop()
+    defer: waitFor lazy.flushBaseLoop()
     check (waitFor eager.importBlock(badBlk, finalized = true)).isErr
     check (waitFor lazy.importBlock(badBlk, finalized = true)).isOk
 
@@ -388,6 +391,7 @@ suite "ForkedChainRef tests":
     const info = "reorg AlreadyObserved"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     checkVerdict(chain, blk1, ImportOutcome.Valid)
     checkVerdict(chain, blk2, ImportOutcome.Valid)
     checkVerdict(chain, blk3, ImportOutcome.Valid)
@@ -425,6 +429,7 @@ suite "ForkedChainRef tests":
     const info = "reorg MissingParent"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     checkVerdict(chain, blk1, ImportOutcome.Valid)
     checkVerdict(chain, blk2, ImportOutcome.Valid)
     # blk5's parent (blk4) is absent and blk5.number is above the finalized
@@ -462,6 +467,7 @@ suite "ForkedChainRef tests":
     const info = "reorg below-base AlreadyObserved"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
+    defer: waitFor chain.flushBaseLoop()
     checkVerdict(chain, blk1, ImportOutcome.Valid)
     checkVerdict(chain, blk2, ImportOutcome.Valid)
     checkVerdict(chain, blk3, ImportOutcome.Valid)
@@ -492,6 +498,7 @@ suite "ForkedChainRef tests":
     const info = "reorg full switch"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     # The lineage the syncer imported before the re-org.
     checkVerdict(chain, blk1, ImportOutcome.Valid)
     checkVerdict(chain, blk2, ImportOutcome.Valid)
@@ -677,6 +684,7 @@ suite "ForkedChainRef tests":
     const info = "base auto-forward below higher finalized marker"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com, baseDistance = 5, persistBatchSize = 1)
+    defer: waitFor chain.flushBaseLoop()
     # Canonical chain blk1..blk7
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
@@ -1036,6 +1044,7 @@ suite "ForkedChainRef tests":
       com = env.newCom()
       chain = ForkedChainRef.init(com)
       blocks = RlpBuf.encode(blk1) & RlpBuf.encode(blk2) & RlpBuf.encode(blk3)
+    defer: waitFor chain.flushBaseLoop()
     check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isOk
     checkHeadHash(chain, blk3.blockHash)
 
@@ -1045,6 +1054,7 @@ suite "ForkedChainRef tests":
       chain = ForkedChainRef.init(com)
       # `blk3` is missing, so `blk4` does not import.
       blocks = RlpBuf.encode(blk1) & RlpBuf.encode(blk2) & RlpBuf.encode(blk4)
+    defer: waitFor chain.flushBaseLoop()
     check (waitFor importRlpBlocks(blocks, chain, finalize = false)).isErr
     checkHeadHash(chain, blk2.blockHash)
 
@@ -1052,6 +1062,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     chain.setPendingForkChoice(blk3.blockHash, blk2.blockHash, blk2.blockHash)
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
@@ -1067,6 +1078,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     chain.setPendingForkChoice(blk3.blockHash, zeroHash32, zeroHash32)
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
@@ -1103,6 +1115,7 @@ suite "ForkedChainRef tests":
     const info = "newBase move forward, auto mode no forkChoice"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 2)
+    defer: waitFor chain.flushBaseLoop()
 
     check chain.tryUpdatePendingFCU(blk5.blockHash, blk5.header.number)
     checkImportBlock(chain, blk1)
@@ -1274,6 +1287,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
     chain.heads.add chain.heads[0]
@@ -1283,6 +1297,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
     chain.heads.add chain.hashToBlock.getOrDefault(blk1.blockHash)
@@ -1292,6 +1307,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
     checkImportBlock(chain, blk3)
@@ -1324,6 +1340,7 @@ suite "ForkedChainRef tests":
       chain = ForkedChainRef.init(com)
       db = chain.baseTxFrame
       backendDel = db.kvt.delKvpFn
+    defer: waitFor chain.flushBaseLoop()
     var invalidations = 0
     db.kvt.delKvpFn = proc(key: openArray[byte]): Result[void, KvtError] =
       if key == fcStateKey(0).toOpenArray:
@@ -1357,6 +1374,7 @@ suite "ForkedChainRef tests":
       db = chain.baseTxFrame
       backendGet = db.kvt.getKvpFn
       backendDel = db.kvt.delKvpFn
+    defer: waitFor chain.flushBaseLoop()
     checkImportBlock(chain, blk1)
     check chain.serialize(db).isOk
     defer:
@@ -1386,11 +1404,13 @@ suite "ForkedChainRef tests":
       com = env.newCom()
       chain = ForkedChainRef.init(com)
       db = chain.baseTxFrame
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, B4]:
       checkImportBlock(chain, blk)
     check chain.serialize(db).isOk
 
     let fc = ForkedChainRef.init(com)
+    defer: waitFor fc.flushBaseLoop()
     require fc.deserialize().isOk
     check db.invalidateFcSnapshot(keepFrames = true).isOk
     check not db.hasKey(fcStateKey(0).toOpenArray)
@@ -1404,6 +1424,7 @@ suite "ForkedChainRef tests":
       com = env.newCom()
       chain = ForkedChainRef.init(com)
       db = chain.baseTxFrame
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, B4]:
       checkImportBlock(chain, blk)
     check chain.serialize(db).isOk
@@ -1426,6 +1447,7 @@ suite "ForkedChainRef tests":
       chain = ForkedChainRef.init(com)
       db = chain.baseTxFrame
       backendDel = db.kvt.delKvpFn
+    defer: waitFor chain.flushBaseLoop()
     defer: db.kvt.delKvpFn = backendDel
     for blk in [blk1, blk2, blk3]:
       checkImportBlock(chain, blk)
@@ -1474,6 +1496,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
     checkImportBlock(chain, blk3)
@@ -1557,6 +1580,7 @@ suite "ForkedChainRef tests":
         com = env.newCom(db)
         chain = ForkedChainRef.init(com)
       defer: db.close()
+      defer: waitFor chain.flushBaseLoop()
       for b in [blk1, blk2, blk3, blk4, B4, B5]:
         checkImportBlock(chain, b)
       check chain.serialize(chain.baseTxFrame).isOk
@@ -1583,6 +1607,7 @@ suite "ForkedChainRef tests":
         com = env.newCom(db)
         chain = ForkedChainRef.init(com)
       defer: db.close()
+      defer: waitFor chain.flushBaseLoop()
       require chain.deserialize().isOk
       check chain.heads.len == 1
       check chain.latestHash == blk4.blockHash
@@ -1638,6 +1663,7 @@ suite "ForkedChainRef tests":
     const info = "vmState cache"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
 
     # Linear imports keep a reusable vmState tracking the last processed block
     check chain.vmState.isNil
@@ -1681,6 +1707,7 @@ suite "ForkedChainRef tests":
     const info = "setHead"
     let com = env.newCom()
     let chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     checkImportBlock(chain, blk1)
     checkImportBlock(chain, blk2)
     checkImportBlock(chain, blk3)
@@ -1850,6 +1877,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
       checkImportBlock(chain, blk)
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6]:
@@ -1864,6 +1892,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
       checkImportBlock(chain, blk)
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
@@ -1873,6 +1902,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
       checkImportBlock(chain, blk)
     for blk in [B4, B5, B6, B7, Fk7, blk8]:
@@ -1888,6 +1918,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
       checkImportBlock(chain, blk)
     checkForkChoice(chain, blk7, blk5)
@@ -1904,11 +1935,13 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, B4, B5]:
       checkImportBlock(chain, blk)
     check chain.serialize(chain.baseTxFrame).isOk
 
     let fc = ForkedChainRef.init(com)
+    defer: waitFor fc.flushBaseLoop()
     check fc.deserialize().isOk
     check fc.latestHash == B5.blockHash
     check fc.frameInMemory(B5)
@@ -1923,6 +1956,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, B4, blk4, B5, blk5, C5, B6, blk6, C6, B7, blk7, C7]:
       checkImportBlock(chain, blk)
     check chain.heads.len == 3
@@ -1940,6 +1974,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     com.db.mpt.maxSnapshots = 3
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7, B4]:
       checkImportBlock(chain, blk)
@@ -1958,6 +1993,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
       checkImportBlock(chain, blk)
     check not chain.frameInMemory(blk6)
@@ -1973,6 +2009,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7]:
       checkImportBlock(chain, blk)
     check chain.setHead(blk4.blockHash).isOk
@@ -1987,6 +2024,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com)
+    defer: waitFor chain.flushBaseLoop()
     com.db.mpt.maxSnapshots = 3
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7, B4, C5]:
       checkImportBlock(chain, blk)
@@ -2004,6 +2042,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
+    defer: waitFor chain.flushBaseLoop()
     for blk in [blk1, blk2, blk3, blk4, blk5, blk6, blk7, Fk7, F8, blk8]:
       checkImportBlock(chain, blk)
     check chain.heads.len == 3
@@ -2019,6 +2058,7 @@ suite "ForkedChainRef tests":
     let
       com = env.newCom()
       chain = ForkedChainRef.init(com, baseDistance = 3, persistBatchSize = 1)
+    defer: waitFor chain.flushBaseLoop()
 
     # fcuFinalized still at genesis(base)
     check com.genesisHash == chain.finalizedHeader().computeBlockHash()
@@ -2045,6 +2085,9 @@ procSuite "ForkedChain mainnet replay":
       era0 = EreDB.new(sourcePath / "replay", "mainnet", 15537394'u64).expect("Ere files present")
       com = CommonRef.new(AristoDbMemory.newCoreDbRef())
       fc {.used.}= ForkedChainRef.init(com)
+
+  teardown:
+    waitFor fc.flushBaseLoop()
 
   asyncTest "Replay mainnet era, single FCU":
     var blk: EthBlock
@@ -2093,6 +2136,8 @@ procSuite "ForkedChain mainnet replay":
         blocks[0] = blocks[1]
         blocks[1] = hash
 
+    await fc.flushBaseLoop()
+
   asyncTest "Replay mainnet era, invalid blocks":
     var
       blk1: EthBlock
@@ -2136,6 +2181,7 @@ procSuite "ForkedChain mainnet replay":
       check (await f).isErr()
 
     check (await fc.importBlock(blk2)).isOk()
+    await fc.flushBaseLoop()
 
 type
   FcTxEnv = object
@@ -2157,6 +2203,10 @@ proc setupFcTxEnv(baseDistance = 128'u64, persistBatchSize = 4'u64): FcTxEnv =
 
   xp.feeRecipient = address"0000000000000000000000000000000000000212"
   FcTxEnv(com: com, chain: chain, xp: xp, mx: mx)
+
+proc close(env: FcTxEnv) =
+  env.xp.dispose()
+  waitFor env.chain.flushBaseLoop()
 
 proc assemble(env: FcTxEnv, parent: Hash32, ts: uint64): Block =
   env.xp.timestamp = EthTime(ts)
@@ -2182,6 +2232,7 @@ suite "ForkedChain transactions shared between branches":
       env   = setupFcTxEnv()
       chain = env.chain
       xp    = env.xp
+    defer: env.close()
 
     template assemble(parent: Hash32, ts: uint64): Block =
       env.assemble(parent, ts)
@@ -2257,6 +2308,7 @@ suite "ForkedChain transactions shared between branches":
     let
       env   = setupFcTxEnv()
       chain = env.chain
+    defer: env.close()
 
     let blk1 = env.assemble(chain.latestHash, 1)
     checkImportBlock(chain, blk1)
@@ -2290,6 +2342,7 @@ suite "ForkedChain transactions shared between branches":
     let
       env   = setupFcTxEnv(baseDistance = 1, persistBatchSize = 1)
       chain = env.chain
+    defer: env.close()
 
     template diskHash(n: uint64): Result[Hash32, string] =
       # A fresh frame has no branch resolver, it reads the disk index only

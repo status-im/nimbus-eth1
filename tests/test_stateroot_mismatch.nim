@@ -64,6 +64,7 @@ suite "Stateroot Mismatch Checks":
     let txFrame0 = memDB.baseTxFrame().txFrameBegin()
     block:
       let ac0 = LedgerRef.init(txFrame0, false)
+      defer: ac0.dispose()
       ac0.setBalance(addr3, 300.u256)
       ac0.persist(clearEmptyAccounts = false, clearCache = true)
       txFrame0.checkpoint(1.BlockNumber, skipSnapshot = false)
@@ -76,6 +77,7 @@ suite "Stateroot Mismatch Checks":
       let
         ac1 = LedgerRef.init(txFrame1, false)
         preStateRoot = ac1.getStateRoot()
+      defer: ac1.dispose()
 
       ac1.addBalance(addr1, 50.u256, checkEmptyAccount = false)
       ac1.persist(clearEmptyAccounts = false, clearCache = true)
@@ -89,6 +91,7 @@ suite "Stateroot Mismatch Checks":
       let
         ac2 = LedgerRef.init(txFrame2, false)
         preStateRoot = ac2.getStateRoot()
+      defer: ac2.dispose()
 
       ac2.addBalance(addr2, 200.u256, checkEmptyAccount = false)
       ac2.persist(clearEmptyAccounts = false, clearCache = true)
@@ -105,6 +108,7 @@ suite "Stateroot Mismatch Checks":
       let
         ac3 = LedgerRef.init(txFrame3, false)
         preStateRoot = ac3.getStateRoot()
+      defer: ac3.dispose()
 
       ac3.addBalance(addr1, 50.u256, checkEmptyAccount = false)
       ac3.persist(clearEmptyAccounts = false, clearCache = true)
@@ -133,6 +137,7 @@ suite "Stateroot Mismatch Checks":
     let txFrame0 = memDB.baseTxFrame().txFrameBegin()
     block:
       let ac0 = LedgerRef.init(txFrame0, false)
+      defer: ac0.dispose()
       ac0.setBalance(addr1, 0.u256)
       ac0.setCode(addr1, code)
       ac0.setStorage(addr1, slot3, 300.u256)
@@ -147,6 +152,7 @@ suite "Stateroot Mismatch Checks":
       let
         ac1 = LedgerRef.init(txFrame1, false)
         preStateRoot = ac1.getStateRoot()
+      defer: ac1.dispose()
 
       discard ac1.getStorage(addr1, slot1)
       ac1.setStorage(addr1, slot1, 50.u256)
@@ -161,6 +167,7 @@ suite "Stateroot Mismatch Checks":
       let
         ac2 = LedgerRef.init(txFrame2, false)
         preStateRoot = ac2.getStateRoot()
+      defer: ac2.dispose()
 
       ac2.setStorage(addr1, slot2, 200.u256)
       ac2.persist(clearEmptyAccounts = false, clearCache = true)
@@ -177,6 +184,7 @@ suite "Stateroot Mismatch Checks":
       let
         ac3 = LedgerRef.init(txFrame3, false)
         preStateRoot = ac3.getStateRoot()
+      defer: ac3.dispose()
 
       let slotValue = ac3.getStorage(addr1, slot1)
       ac3.setStorage(addr1, slot1, slotValue + 50.u256)
