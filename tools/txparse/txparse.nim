@@ -27,9 +27,8 @@ proc parseTx(com: CommonRef, hexLine: string) =
       tx = decodeTx(bytes)
       sender = tx.recoverSender().expect("valid signature")
       fork = HardFork.Prague
-      intrinsic = tx.intrinsicGas(fork, sender)
 
-    validateTxBasic(com, tx, intrinsic, fork).isOkOr:
+    validateTxBasic(com, tx, sender, fork).isOkOr:
       echo "err: ", error
 
     # everything ok

@@ -27,7 +27,8 @@ import
   ../evm/evm_errors,
   ../core/eip4844,
   ../core/gaslimit,
-  ../core/pooled_txs_rlp,
+  ../core/pooled_txs,
+  ../utils/utils,
   ./oracle,
   ./rpc_types,
   ./rpc_utils,
@@ -148,12 +149,10 @@ proc frameFromTag(api: ServerAPIRef, blockTag: BlockTag): Result[CoreDbTxRef, st
 
   ok txFrame
 
-proc blockFromTag(api: ServerAPIRef, blockTag: BlockTag, noHash: bool = false): Result[Block, string] =
-  api.chain.blockFromTag(blockTag, noHash)
-
 proc getLogsForBlock*(
     chain: ForkedChainRef, header: Header, opts: FilterOptions
 ): Opt[seq[FilterLog]] =
+  ## The logs of the block matching `opts`, none when the data to tell is missing.
   if not headerBloomFilter(header, opts.address, opts.topics):
     return Opt.some(newSeq[FilterLog](0))
 
@@ -161,6 +160,12 @@ proc getLogsForBlock*(
     blkHash = header.computeBlockHash
     receipts = chain.receiptsByBlockHash(blkHash).valueOr:
       return Opt.none(seq[FilterLog])
+
+  # Receipts that are not stored read back as an empty list. The bloom tells
+  # whether that hides logs: equal receipts share one database entry, so a
+  # recent block without logs can lose its receipts to the pruner as well.
+  if receipts.len == 0 and header.logsBloom != default(Bloom):
+    return Opt.none(seq[FilterLog])
 
   var
     resLogs = newSeq[FilterLog]()
@@ -173,7 +178,7 @@ proc getLogsForBlock*(
       txHash = default(Hash32)
       txHashReady = false
 
-    for log in receipt.logs:
+    for log in receipt.txLogs:
       if log.match(opts.address, opts.topics):
         if not txHashReady:
           # Resolve the transaction hash lazily: only matching logs need it, and
@@ -188,7 +193,7 @@ proc getLogsForBlock*(
             else:
               let tx = chain.txByBlockHashAndIndex(blkHash, i.uint64).valueOr:
                 return Opt.none(seq[FilterLog])
-              tx.computeRlpHash
+              computeTxHash(tx)
           txHashReady = true
 
         resLogs.add(FilterLog(
@@ -212,28 +217,44 @@ proc getLogsForRange*(
     start: base.BlockNumber,
     finish: base.BlockNumber,
     opts: FilterOptions,
-): seq[FilterLog] =
+): Opt[seq[FilterLog]] =
+  ## The matching logs up to the head, none when any block of the range is
+  ## missing data: a partial list would look complete to the caller.
+  let last = min(finish, chain.headNumber)
   var
     logs = newSeq[FilterLog]()
     blockNum = start
 
-  while blockNum <= finish:
+  while blockNum <= last:
     let
       header = chain.headerByNumber(blockNum).valueOr:
-        return logs
-      filtered = chain.getLogsForBlock(header, opts).valueOr:
-        return logs
+        return Opt.none(seq[FilterLog])
+      filtered = ?chain.getLogsForBlock(header, opts)
     logs.add(filtered)
     blockNum = blockNum + 1
-  return logs
+  Opt.some(logs)
 
 template sign(privateKey: PrivateKey, message: string): seq[byte] =
   # message length encoded as ASCII representation of decimal
   let msgData = "\x19Ethereum Signed Message:\n" & $message.len & message
-  @(sign(privateKey, msgData.toBytes()).toRaw())
+  var signature = @(sign(privateKey, msgData.toBytes()).toRaw())
+  # ecrecover expects V as 27 or 28, not as the recovery id 0 or 1
+  signature[^1] += 27
+  signature
 
 func newGenericException(msg: sink string): ref RpcResponseError =
   new(RpcResponseError, SERVER_ERROR, msg)
+
+func newCallError(res: CallResult | OutputResult): ref RpcResponseError =
+  ## A revert is error code 3 with the revert data, "0x" when there is none.
+  if res.status != StatusCode.Revert:
+    return newGenericException(res.error)
+
+  (ref RpcResponseError)(
+    code: 3,
+    msg: res.error,
+    data: EthJson.encode(res.output.to0xHex()).JsonString,
+  )
 
 proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManager) =
   server.rpc(EthJson):
@@ -302,7 +323,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getBlockByHash(
       data: Hash32, fullTransactions: bool
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       ## Returns information about a block by hash.
       ##
       ## data: Hash of a block.
@@ -310,7 +331,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns BlockObject or nil when no block was found.
       let blockHash = data
 
-      let blk = api.chain.blockByHash(blockHash).valueOr:
+      let blk = api.chain.completeBlockOrPruned(blockTag(blockHash)).valueOr:
         return nil
 
       return populateBlockObject(
@@ -319,19 +340,48 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getBlockByNumber(
       blockTag: BlockTag, fullTransactions: bool
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       ## Returns information about a block by block number.
       ##
       ## blockTag: integer of a block number, or the string "earliest", "latest" or "pending", as in the default block parameter.
       ## fullTransactions: If true it returns the full transaction objects, if false only the hashes of the transactions.
       ## Returns BlockObject or nil when no block was found.
-      let blk = api.blockFromTag(blockTag, noHash = true).valueOr:
+      let blk = api.chain.completeBlockOrPruned(blockTag, noHash = true).valueOr:
         return nil
 
       let blockHash = blk.header.computeBlockHash
       return populateBlockObject(
         blockHash, blk, api.getTotalDifficulty(blockHash, blk.header), fullTransactions
       )
+
+    proc eth_getHeaderByHash(data: Hash32): BlockHeader =
+      ## Returns information about a block header by hash.
+      ##
+      ## data: Hash of a block.
+      ## Returns the execution header of the given block. Header fields introduced
+      ## by a fork MUST be omitted for headers that predate that fork. The result
+      ## is `null` if the block is unknown.
+      let blockHash = data
+
+      let header = api.chain.headerByHash(blockHash).valueOr:
+        return nil
+
+      return populateBlockHeader(header, blockHash)
+
+    proc eth_getHeaderByNumber(blockTag: BlockTag): BlockHeader =
+      ## Returns information about a block header by number.
+      ##
+      ## data: Hash of a block.
+      ## Returns the execution header of the given block. Header fields introduced
+      ## by a fork MUST be omitted for headers that predate that fork. The result
+      ## is `null` if the block is unknown or if the `pending` tag is requested.
+      if blockTag.kind == bidAlias and blockTag.alias.toLowerAscii == "pending":
+        return nil
+
+      let header = api.chain.headerFromTag(blockTag).valueOr:
+        return nil
+
+      return populateBlockHeader(header, header.computeBlockHash())
 
     proc eth_syncing(): SyncingStatus =
       ## Returns SyncObject or false when not syncing.
@@ -365,17 +415,17 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           header = api.chain.headerByHash(hash).valueOr:
             raise newException(ValueError, "Block not found")
           logs = getLogsForBlock(api.chain, header, filterOptions).valueOr:
-            raise newException(ValueError, "getLogsForBlock error")
+            raise prunedHistory()
         return logs
       else:
         # TODO: do something smarter with tags. It would be the best if
         # tag would be an enum (Earliest, Latest, Pending, Number), and all operations
         # would operate on this enum instead of raw strings. This change would need
         # to be done on every endpoint to be consistent.
-        let latestNumber = api.chain.latestHeader.number
+        let headNumber = api.chain.headNumber
         for tag in [filterOptions.fromBlock, filterOptions.toBlock]:
           if tag.isSome() and tag.get().kind == bidNumber and
-              base.BlockNumber(tag.get().number) > latestNumber:
+              base.BlockNumber(tag.get().number) > headNumber:
             raise invalidParams("block range extends beyond current head block")
 
         let
@@ -387,7 +437,8 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         if blockFrom.number > blockTo.number:
           raise invalidParams("invalid block range params")
 
-        return api.chain.getLogsForRange(blockFrom.number, blockTo.number, filterOptions)
+        return api.chain.getLogsForRange(blockFrom.number, blockTo.number, filterOptions).valueOr:
+          raise prunedHistory()
 
     proc eth_sendRawTransaction(txBytes: seq[byte]): Hash32 {.raises: [ValueError, RlpError].} =
       ## Creates new message call transaction or a contract creation for signed transactions.
@@ -397,7 +448,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Note: Use eth_getTransactionReceipt to get the contract address, after the transaction was mined, when you created a contract.
       let
         pooledTx = decodePooledTx(txBytes)
-        txHash = computeRlpHash(pooledTx.tx)
+        txHash = computeTxHash(pooledTx.tx)
 
       api.txPool.addTx(pooledTx).isOkOr:
         raise newException(ValueError, $error)
@@ -413,21 +464,17 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       let
         header = api.headerFromTag(blockTag.get(defaultTag)).valueOr:
           raise newGenericException("Block not found")
-        headerHash = header.computeBlockHash
-        txFrame = api.chain.txFrame(headerHash)
+        txFrame = api.frameFromHeader(header).valueOr:
+          raise newGenericException("Historical data not available")
         res = rpcCallEvm(args, header, api.com, txFrame, api.gasCap).valueOr:
           raise newGenericException("rpcCallEvm error: " & error)
       if res.isError:
-        if res.status == StatusCode.Revert and res.output.len > 0:
-          raise (ref RpcResponseError)(
-            code: 3,
-            msg: res.error,
-            data: EthJson.encode(res.output.to0xHex()).JsonString,
-          )
-        raise newGenericException(res.error)
+        raise newCallError(res)
       res.output
 
-    proc eth_getTransactionReceipt(data: Hash32): ReceiptObject =
+    proc eth_getTransactionReceipt(
+      data: Hash32
+    ): ReceiptObject {.raises: [RpcResponseError, ValueError].} =
       ## Returns the receipt of a transaction by transaction hash.
       ##
       ## data: Hash of a transaction.
@@ -438,17 +485,17 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           return nil
         header = api.chain.headerByHash(blockHash).valueOr:
           return nil
-        tx = api.chain.txByBlockHashAndIndex(blockHash, txid).valueOr:
-          return nil
-        receipts = api.chain.receiptsByBlockHash(blockHash).valueOr:
-          return nil
+        receipts = api.chain.receiptsOrPruned(header)
 
       if txid >= receipts.len.uint64:
         return nil
 
+      let tx = api.chain.txByBlockHashAndIndex(blockHash, txid).valueOr:
+        raise prunedHistory()
+
       var firstLogIndex = 0'u64
       for i in 0'u64 ..< txid:
-        firstLogIndex += receipts[i].logs.len.uint64
+        firstLogIndex += receipts[i].txLogsLen.uint64
 
       let prevGasUsed = if txid == 0: 0'u64 else: receipts[txid - 1].cumulativeGasUsed
       return populateReceipt(receipts[txid], receipts[txid].cumulativeGasUsed - prevGasUsed,
@@ -470,15 +517,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         txFrame = api.frameFromHeader(header).valueOr:
           raise newGenericException("Historical data not available")
         gasUsed = rpcEstimateGas(args, header, api.com, txFrame, api.gasCap).valueOr:
-          if error.output.len == 0:
-            raise newGenericException(error.error)
-          else:
-            let data = EthJson.encode(error.output.to0xHex()).JsonString
-            raise (ref RpcResponseError)(
-              code: 3,
-              msg: error.error,
-              data: data,
-            )
+          raise newCallError(error)
       Quantity(gasUsed)
 
     proc eth_gasPrice(): Quantity {.raises: [ValueError].} =
@@ -493,47 +532,53 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       for k in am[].addresses:
         result.add k
 
-    proc eth_getBlockTransactionCountByHash(data: Hash32): Quantity {.raises: [ValueError].} =
+    proc eth_getBlockTransactionCountByHash(
+      data: Hash32
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of transactions in a block from a block matching the given block hash.
       ##
       ## data: hash of a block
-      ## Returns integer of the number of transactions in this block.
-      let blk = api.chain.blockByHash(data).valueOr:
-        raise newException(ValueError, "Block not found")
+      ## Returns integer of the number of transactions in this block, or null when no block was found.
+      let blk = api.chain.blockOrPruned(blockTag(data)).valueOr:
+        return Opt.none(Quantity)
 
-      Quantity(blk.transactions.len)
+      Opt.some(Quantity(blk.transactions.len))
 
     proc eth_getBlockTransactionCountByNumber(
       blockTag: BlockTag
-    ): Quantity {.raises: [ValueError].} =
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of transactions in a block from a block matching the given block number.
       ##
       ## blockTag: integer of a block number, or the string "latest", "earliest" or "pending", see the default block parameter.
-      ## Returns integer of the number of transactions in this block.
-      let blk = api.blockFromTag(blockTag, noHash = true).valueOr:
-        raise newException(ValueError, "Block not found: " & error)
+      ## Returns integer of the number of transactions in this block, or null when no block was found.
+      let blk = api.chain.blockOrPruned(blockTag, noHash = true).valueOr:
+        return Opt.none(Quantity)
 
-      Quantity(blk.transactions.len)
+      Opt.some(Quantity(blk.transactions.len))
 
-    proc eth_getUncleCountByBlockHash(data: Hash32): Quantity {.raises: [ValueError].} =
+    proc eth_getUncleCountByBlockHash(
+        data: Hash32
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of uncles in a block from a block matching the given block hash.
       ##
       ## data: hash of a block.
-      ## Returns integer of the number of uncles in this block.
-      let blk = api.chain.blockByHash(data).valueOr:
-        raise newException(ValueError, "Block not found")
+      ## Returns integer of the number of uncles in this block, or null when no block was found.
+      let blk = api.chain.completeBlockOrPruned(blockTag(data)).valueOr:
+        return Opt.none(Quantity)
 
-      Quantity(blk.uncles.len)
+      Opt.some(Quantity(blk.uncles.len))
 
-    proc eth_getUncleCountByBlockNumber(blockTag: BlockTag): Quantity {.raises: [ValueError].} =
+    proc eth_getUncleCountByBlockNumber(
+        blockTag: BlockTag
+    ): Opt[Quantity] {.raises: [RpcResponseError].} =
       ## Returns the number of uncles in a block from a block matching the given block number.
       ##
       ## blockTag: integer of a block number, or the string "latest", see the default block parameter.
-      ## Returns integer of the number of uncles in this block.
-      let blk = api.blockFromTag(blockTag, noHash = true).valueOr:
-        raise newException(ValueError, "Block not found: " & error)
+      ## Returns integer of the number of uncles in this block, or null when no block was found.
+      let blk = api.chain.completeBlockOrPruned(blockTag, noHash = true).valueOr:
+        return Opt.none(Quantity)
 
-      Quantity(blk.uncles.len)
+      Opt.some(Quantity(blk.uncles.len))
 
     proc eth_sign(data: Address, message: seq[byte]): seq[byte] {.raises: [ValueError].} =
       ## The sign method calculates an Ethereum specific signature with: sign(keccak256("\x19Ethereum Signed Message:\n" + len(message) + message))).
@@ -552,9 +597,11 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         raise newException(ValueError, "Account locked, please unlock it first")
       sign(acc.privateKey, cast[string](message))
 
-    proc eth_signTransaction(data: TransactionArgs): seq[byte] {.raises: [ValueError].} =
+    proc eth_signTransaction(data: TransactionArgs): RpcSignTransactionResult {.raises: [ValueError].} =
       ## Signs a transaction that can be submitted to the network at a later time using with
       ## eth_sendRawTransaction
+      ##
+      ## Returns the encoded transaction in `raw` and its fields in `tx`.
       let
         address = data.`from`.valueOr:
           raise newException(ValueError, "Missing from address")
@@ -569,7 +616,8 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           raise newException(ValueError, error)
         eip155 = api.com.isEIP155(api.chain.latestNumber)
         signedTx = signTransaction(tx, acc.privateKey, eip155)
-      return rlp.encode(signedTx)
+      RpcSignTransactionResult(
+        raw: RlpBuf.encode(signedTx), tx: populateTransactionObject(signedTx))
 
     proc eth_sendTransaction(data: TransactionArgs): Hash32 {.raises: [ValueError].} =
       ## Creates new message call transaction or a contract creation, if the data field contains code.
@@ -599,9 +647,16 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
               raise newException(ValueError, "Incorrect number of blobs")
             if data.commitments.get.len != signedTx.versionedHashes.len:
               raise newException(ValueError, "Incorrect number of commitments")
-            if data.proofs.get.len != signedTx.versionedHashes.len:
-              raise newException(ValueError, "Incorrect number of proofs")
+            # One proof per blob before Osaka, the cell proofs of EIP-7594 from Osaka on.
+            let wrapperVersion =
+              if data.proofs.get.len == signedTx.versionedHashes.len:
+                WrapperVersionEIP4844
+              elif data.proofs.get.len == signedTx.versionedHashes.len * CELLS_PER_EXT_BLOB:
+                WrapperVersionEIP7594
+              else:
+                raise newException(ValueError, "Incorrect number of proofs")
             BlobsBundle(
+              wrapperVersion: wrapperVersion,
               blobs: data.blobs.get,
               commitments: data.commitments.get,
               proofs: data.proofs.get,
@@ -615,7 +670,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       api.txPool.addTx(pooledTx).isOkOr:
         raise newException(ValueError, $error)
 
-      let txHash = computeRlpHash(signedTx)
+      let txHash = computeTxHash(signedTx)
 
       txHash
 
@@ -626,13 +681,11 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns requested transaction information.
       let
         txHash = data
-        res = api.txPool.getItem(txHash)
-      if res.isOk:
-        return populateTransactionObject(res.get().tx, chainId = Opt.some(api.chain.com.chainId))
-
-      let
         (blockHash, txId) = api.chain.txDetailsByTxHash(txHash).valueOr:
-          return nil
+          # Not in a block of the canonical chain
+          let item = api.txPool.getItem(txHash).valueOr:
+            return nil
+          return populateTransactionObject(item.tx)
         blk = api.chain.blockByHash(blockHash).valueOr:
           return nil
 
@@ -645,20 +698,19 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         Opt.some(blk.header.number),
         Opt.some(blk.header.timestamp),
         Opt.some(txId),
-        Opt.some(api.chain.com.chainId),
         blk.header.baseFeePerGas,
       )
 
     proc eth_getTransactionByBlockHashAndIndex(
       data: Hash32, quantity: Quantity
-    ): TransactionObject =
+    ): TransactionObject {.raises: [RpcResponseError].} =
       ## Returns information about a transaction by block hash and transaction index position.
       ##
       ## data: hash of a block.
       ## quantity: integer of the transaction index position.
       ## Returns  requested transaction information.
       let index = uint64(quantity)
-      let blk = api.chain.blockByHash(data).valueOr:
+      let blk = api.chain.blockOrPruned(blockTag(data)).valueOr:
         return nil
 
       if index >= uint64(blk.transactions.len):
@@ -670,19 +722,18 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         Opt.some(blk.header.number),
         Opt.some(blk.header.timestamp),
         Opt.some(index),
-        Opt.some(api.chain.com.chainId),
         blk.header.baseFeePerGas,
       )
 
     proc eth_getTransactionByBlockNumberAndIndex(
       quantityTag: BlockTag, quantity: Quantity
-    ): TransactionObject =
+    ): TransactionObject {.raises: [RpcResponseError].} =
       ## Returns information about a transaction by block number and transaction index position.
       ##
       ## quantityTag: a block number, or the string "earliest", "latest" or "pending", as in the default block parameter.
       ## quantity: the transaction index position.
       let index = uint64(quantity)
-      let blk = api.blockFromTag(quantityTag, noHash = true).valueOr:
+      let blk = api.chain.blockOrPruned(quantityTag, noHash = true).valueOr:
         return nil
 
       if index >= uint64(blk.transactions.len):
@@ -694,7 +745,6 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
         Opt.some(blk.header.number),
         Opt.some(blk.header.timestamp),
         Opt.some(index),
-        Opt.some(api.chain.com.chainId),
         blk.header.baseFeePerGas,
       )
 
@@ -721,8 +771,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       let
         header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
           raise newException(ValueError, error)
-        txFrame = api.frameFromHeader(header).valueOr:
-          raise prunedHistory()
+        txFrame = api.chain.txFrameOrPruned(header.number, header.computeBlockHash)
 
       var
         proof = getProof(txFrame, data, keys)
@@ -742,18 +791,16 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getBlockReceipts(
       quantityTag: BlockTag
-    ): Opt[seq[ReceiptObject]] {.raises: [ValueError].} =
+    ): Opt[seq[ReceiptObject]] {.raises: [RpcResponseError, ValueError].} =
       ## Returns the receipts of a block.
       if quantityTag.kind == bidHash and quantityTag.requireCanonical:
         raise newException(ValueError,
           "requireCanonical is a pre-merge concept and is not supported")
 
       let
-        blk = api.blockFromTag(quantityTag).valueOr:
+        blk = api.chain.blockOrPruned(quantityTag).valueOr:
           return Opt.none(seq[ReceiptObject])
-        blkHash = blk.header.computeBlockHash
-        receipts = api.chain.receiptsByBlockHash(blkHash).valueOr:
-          return Opt.none(seq[ReceiptObject])
+        receipts = api.chain.receiptsOrPruned(blk.header)
 
       if blk.transactions.len == 0:
         return Opt.some(newSeq[ReceiptObject]())
@@ -771,7 +818,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
           recs.add populateReceipt(receipt, gasUsed, blk.transactions[index], index,
                                    logIndex, blk.header, api.com)
           inc index
-          logIndex += receipt.logs.len.uint64
+          logIndex += receipt.txLogsLen.uint64
         return Opt.some(recs)
       except CatchableError:
         return Opt.none(seq[ReceiptObject])
@@ -780,9 +827,12 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       args: TransactionArgs, quantityTag: Opt[BlockTag]
     ): AccessListResult {.raises: [RpcResponseError].} =
       ## Generates an access list for a transaction.
-      let header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
-        raise newGenericException("Block not found")
-      result = createAccessList(header, api.com, api.chain, args, api.gasCap).valueOr:
+      let
+        header = api.headerFromTag(quantityTag.get(defaultTag)).valueOr:
+          raise newGenericException("Block not found")
+        txFrame = api.frameFromHeader(header).valueOr:
+          raise newGenericException("Historical data not available")
+      result = createAccessList(header, api.com, txFrame, args, api.gasCap).valueOr:
         raise newGenericException(error)
 
     proc eth_baseFee(): UInt256 {.raises: [ValueError].} =
@@ -807,22 +857,22 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getUncleByBlockHashAndIndex(
       data: Hash32, quantity: Quantity
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       ## Returns information about a uncle of a block by hash and uncle index position.
       ##
       ## data: hash of block.
       ## quantity: the uncle's index position.
       ## Returns BlockObject or nil when no block was found.
       let index = uint64(quantity)
-      let blk = api.chain.blockByHash(data).valueOr:
+      let blk = api.chain.completeBlockOrPruned(blockTag(data)).valueOr:
         return nil
 
       if index < 0 or index >= blk.uncles.len.uint64:
         return nil
 
       let
-        uncle = api.chain.blockByHash(blk.uncles[index].computeBlockHash).valueOr:
-          return nil
+        # A block stores only the headers of its uncles
+        uncle = Block(header: blk.uncles[index])
         uncleHash = uncle.header.computeBlockHash
 
       return populateBlockObject(
@@ -831,22 +881,22 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_getUncleByBlockNumberAndIndex(
       quantityTag: BlockTag, quantity: Quantity
-    ): BlockObject =
+    ): BlockObject {.raises: [RpcResponseError].} =
       # Returns information about a uncle of a block by number and uncle index position.
       ##
       ## quantityTag: a block number, or the string "earliest", "latest" or "pending", as in the default block parameter.
       ## quantity: the uncle's index position.
       ## Returns BlockObject or nil when no block was found.
       let index = uint64(quantity)
-      let blk = api.blockFromTag(quantityTag).valueOr:
+      let blk = api.chain.completeBlockOrPruned(quantityTag).valueOr:
         return nil
 
       if index < 0 or index >= blk.uncles.len.uint64:
         return nil
 
       let
-        uncle = api.chain.blockByHash(blk.uncles[index].computeBlockHash).valueOr:
-          return nil
+        # A block stores only the headers of its uncles
+        uncle = Block(header: blk.uncles[index])
         uncleHash = uncle.header.computeBlockHash
 
       return populateBlockObject(
@@ -868,28 +918,33 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
       return api.com.getEthConfigObject(api.chain, currentFork, nextFork, lastFork)
 
-    proc eth_getBlockAccessList(quantityTag: BlockTag): BlockAccessList {.raises: [ValueError].} =
+    proc eth_getBlockAccessList(
+      quantityTag: BlockTag
+    ): Opt[BlockAccessList] {.raises: [RpcResponseError].} =
       ## Returns the block access list by block number, tag or block hash.
-      ##
+      ## The result is null for an unknown block or the `pending` tag.
+
+      if quantityTag.kind == bidAlias and quantityTag.alias.toLowerAscii == "pending":
+        return Opt.none(BlockAccessList)
 
       let header = api.chain.headerFromTag(quantityTag).valueOr:
-        raise newException(ValueError, error)
+        return Opt.none(BlockAccessList)
 
       if not api.com.isAmsterdamOrLater(header.timestamp):
-        raise newException(ValueError, "Resource not found")
+        raise resourceNotFound()
 
-      let bal = api.chain.getBlockAccessList(header.computeRlpHash()).valueOr:
+      let bal = api.chain.getBlockAccessList(header.computeBlockHash()).valueOr:
         if header.number <= api.chain.resolvedFinNumber:
           # This block is finalized so if the bal is missing it means it was pruned.
-          raise newException(ValueError, "Pruned history unavailable")
+          raise prunedHistory()
         else:
-          raise newException(ValueError, "Resource not found")
+          raise resourceNotFound()
 
-      bal
+      Opt.some(bal)
 
     proc eth_feeHistory(
       blockCount: Quantity, newestBlock: BlockTag, rewardPercentiles: Opt[seq[float64]]
-    ): FeeHistoryResult {.raises: [ValueError].} =
+    ): FeeHistoryResult {.raises: [RpcResponseError, ValueError].} =
       api.oracle.feeHistory(blockCount.uint64, newestBlock, rewardPercentiles.get(@[])).valueOr:
         raise newException(ValueError, error)
 
@@ -899,7 +954,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       w3Qty(maxPriorityFee.uint64)
 
     proc eth_getStorageValues(request: StorageValuesRequest, blockTag: Opt[BlockTag]): StorageValuesResponse {.raises: [RpcResponseError, ValueError].} =
-      if request.list.len == 0:
+      if request.list.allIt(it.data.len == 0):
         raise invalidParams("empty request")
       let
         txFrame = api.frameFromTag(blockTag.get(defaultTag)).valueOr:

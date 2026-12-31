@@ -21,7 +21,7 @@ import
   ../concurrency/maybe_owned,
   ../constants,
   ../block_access_list/[bal_overlay, bal_utils],
-  ./[access_list as ac_access_list, core_db, storage_types],
+  ./[access_list, core_db, storage_types],
   ./aristo/[aristo_blobify, aristo_desc]
 
 logScope:
@@ -63,7 +63,7 @@ type
 
   AccountFlags = set[AccountFlag]
 
-  AccountRef* = ref object
+  AccountRef = ref object
     accPath: Hash32
 
     statement: CoreDbAccount
@@ -208,6 +208,9 @@ type
       ## is that a separate ledger instance is used for each transaction each having
       ## its own overlay instance for the given BAL index.
 
+    accessList: LedgerAccessList
+      ## Journaled access list of address, slot and self destruct.
+
   ReadOnlyLedger* = distinct LedgerRef
 
   LedgerSpRef* = ref object
@@ -216,14 +219,15 @@ type
       ## The length of the ledger's undo journal at the moment this save point
       ## began. `rollback` pops the journal back to this index (applying the
       ## entries in reverse); `commit` leaves the entries in place.
-    selfDestruct: HashSet[Address]
-    accessList: ac_access_list.AccessList
+    accessListJournalIndex: int
+      ## Similar with journalIndex, but for LedgerAccessList
     pendingCode: Table[Hash32, CodeBytesRef]
       ## Executed initcode awaiting successful commit of all enclosing frames.
     writtenCode: Table[Hash32, CodeBytesRef]
       ## Code set in this savepoint, by code hash (stateless execution and
       ## witness collection only). Reads of that hash later in the block are
       ## served from it, so the witness omits that code.
+    pendingDelegations: Table[Address, seq[byte]]
 
 const
   EMPTY_STATEMENT = CoreDbAccount(
@@ -249,28 +253,16 @@ func borrowTxFrame*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
 template addJournal(ledger: LedgerRef, entry: JournalEntry) =
   ledger.journal.add entry
 
-template tryLookupCodeFromBAL(ledger: LedgerRef, acc: AccountRef) =
-  # If the code cannot be found in the BAL, it SHOULD be in
-  # prestate or `canAdoptCode` will fail the first place.
-  if ledger.balOverlay.isSome and acc.code.isNil:
-    let codeChange = ledger.balOverlay[].codeByHash(acc.statement.codeHash)
-    if codeChange.isNil.not:
-      acc.code = CodeBytesRef.initCopy(codeChange.newCode)
-      acc.flags.incl CodeChanged
-
 proc applyOverlay(ledger: LedgerRef, address: Address, acc: AccountRef) =
-  let overlayAcc = ledger.balOverlay.expect("bal overlay enabled").getAccount(address)
+  var overlayAcc = ledger.balOverlay.expect("bal overlay enabled").getAccount(address)
   if overlayAcc.balance.isSome():
     acc.statement.balance = overlayAcc.balance[]
   if overlayAcc.nonce.isSome():
     acc.statement.nonce = overlayAcc.nonce[]
   if overlayAcc.code.isSome():
     acc.statement.codeHash = keccak256(overlayAcc.code[])
-    acc.code = CodeBytesRef.init(overlayAcc.code[])
+    acc.code = CodeBytesRef.init(move(overlayAcc.code[]))
     acc.flags.incl CodeChanged
-  if overlayAcc.codeHash.isSome():
-    acc.statement.codeHash = overlayAcc.codeHash[]
-    tryLookupCodeFromBAL(ledger, acc)
 
 func isEmpty(statement: CoreDbAccount): bool =
   # Check nonce first since it's the fastest to compare
@@ -631,6 +623,7 @@ proc beginSavePoint*(ledger: LedgerRef): LedgerSpRef =
   let savePoint = LedgerSpRef(
     parentSavePoint: ledger.savePoint,
     journalIndex: ledger.journal.len,
+    accessListJournalIndex: ledger.accessList.snapshot(),
   )
 
   ledger.savePoint = savePoint
@@ -642,6 +635,8 @@ proc rollback*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   # Any child transaction must be committed or rolled-back before
   # its parent transactions:
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
+
+  ledger.accessList.rollback(savePoint.accessListJournalIndex)
 
   # Pop the undo journal back to this save point's index, applying the entries
   # in reverse: restore each changed field and delete the accounts that were
@@ -697,9 +692,8 @@ proc commit*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   doAssert ledger.savePoint == savePoint and not savePoint.parentSavePoint.isNil
 
   ledger.savePoint = savePoint.parentSavePoint
-  ledger.savePoint.accessList.mergeAndReset(savePoint.accessList)
-  ledger.savePoint.selfDestruct.mergeAndReset(savePoint.selfDestruct)
   ledger.savePoint.writtenCode.mergeAndReset(savePoint.writtenCode)
+  ledger.savePoint.pendingDelegations.mergeAndReset(savePoint.pendingDelegations)
 
   if ledger.savePoint.parentSavePoint.isNil:
     for codeHash, code in savePoint.pendingCode:
@@ -719,6 +713,7 @@ proc dispose*(ledger: LedgerRef, savePoint: LedgerSpRef) =
   ledger.cache.reset()
   ledger.cache2.reset()
   ledger.journal.reset()
+  ledger.accessList.clear()
 
 proc init*(x: typedesc[LedgerRef], db: CoreDbTxRef, storeSlotHash: bool, collectWitness = false, stateless = false): LedgerRef =
   new result
@@ -745,6 +740,7 @@ proc reinit*(ledger: LedgerRef, txFrame: CoreDbTxRef) =
   ledger.heldCode.reset()
   ledger.witnessKeys.clear()
   ledger.savePoint.writtenCode.clear()
+  ledger.accessList.clear()
 
 proc getCodeHash*(ledger: LedgerRef, address: Address): Hash32 =
   const noCodeHash = default(Hash32)
@@ -788,8 +784,18 @@ proc loadCode(ledger: LedgerRef, codeHash: Hash32): Result[CodeBytesRef, string]
   else:
     ok(CodeBytesRef.init(move(rc.value), persisted = true))
 
+proc getCode*(ledger: LedgerRef,
+              address: Address,
+              returnHash: static[bool] = false): auto =
+  let acc = ledger.getAccount(address, false)
+  if acc.isNil or acc.statement.codeHash == EMPTY_CODE_HASH:
+    when returnHash:
+      return (EMPTY_CODE_HASH, CodeBytesRef())
+    else:
+      return CodeBytesRef()
 
-proc optimisticLoadCode(ledger: LedgerRef, acc: AccountRef) =
+  ledger.recordCodeRead(address, acc.statement.codeHash)
+
   if acc.code.isNil:
     acc.code = ledger.cachedCode(acc.statement.codeHash).valueOr:
       let rc = ledger.loadCode(acc.statement.codeHash)
@@ -802,19 +808,6 @@ proc optimisticLoadCode(ledger: LedgerRef, acc: AccountRef) =
       else:
         ledger.code.put(acc.statement.codeHash, rc.value)
         rc.value
-
-proc getCode*(ledger: LedgerRef,
-              address: Address,
-              returnHash: static[bool] = false): auto =
-  let acc = ledger.getAccount(address, false)
-  if acc.isNil or acc.statement.codeHash == EMPTY_CODE_HASH:
-    when returnHash:
-      return (EMPTY_CODE_HASH, CodeBytesRef())
-    else:
-      return CodeBytesRef()
-
-  ledger.recordCodeRead(address, acc.statement.codeHash)
-  ledger.optimisticLoadCode(acc)
 
   when returnHash:
     (acc.statement.codeHash, acc.code)
@@ -916,6 +909,12 @@ proc originalAccountEmpty*(ledger: LedgerRef, address: Address): bool =
     return true
   acc.originalStatement.isEmpty()
 
+proc newlyCreated*(ledger: LedgerRef, address: Address): bool =
+  let acc = ledger.getAccount(address, false)
+  if acc.isNil:
+    return false
+  NewlyCreated in acc.flags
+
 proc touch*(ledger: LedgerRef, address: Address) =
   ## Force an account to be written to the database on the next `persist` even
   ## if it was not modified. Loading a pre-state (genesis alloc) must put every
@@ -927,26 +926,6 @@ proc touch*(ledger: LedgerRef, address: Address) =
   if Dirty notin acc.flags:
     ledger.dirty[address] = acc
     acc.flags.incl Dirty
-
-proc canAdoptCode*(ledger: LedgerRef, address: Address): Opt[Hash32] =
-  let acc = ledger.getAccount(address, false)
-  if acc.isNil:
-    return Opt.none(Hash32)
-  if NewlyCreated in acc.flags:
-    return Opt.none(Hash32)
-  if acc.statement.codeHash == EMPTY_CODE_HASH:
-    return Opt.none(Hash32)
-
-  ledger.recordCodeRead(address, acc.statement.codeHash)
-  ledger.optimisticLoadCode(acc)
-
-  if acc.code.len == 0:
-    # The check above for EMPTY_CODE_HASH should handle
-    # zero length. This is an extra check.
-    return Opt.none(Hash32)
-  if acc.code.bytes[0] == 0xEF:
-    return Opt.none(Hash32)
-  ok(acc.statement.codeHash)
 
 proc setBalance*(ledger: LedgerRef, address: Address, balance: UInt256) =
   let acc = ledger.getAccount(address)
@@ -1054,23 +1033,6 @@ proc setCode*(ledger: LedgerRef, address: Address, code: seq[byte]) =
     if (ledger.collectWitness or ledger.stateless):
       ledger.savePoint.writtenCode[codeHash] = acc.code
 
-proc adoptCode*(ledger: LedgerRef, address: Address, codeHash: Hash32) =
-  let acc = ledger.getAccount(address)
-  if acc.statement.codeHash != codeHash:
-    ledger.addJournal JournalEntry(
-      kind: Code,
-      address: address,
-      codeHash: acc.statement.codeHash,
-      code: acc.code,
-      flags: acc.flags,
-    )
-    let acc = ledger.makeDirty(address, acc)
-    acc.statement.codeHash = codeHash
-    acc.flags.incl StatementChanged
-    acc.flags.excl CodeChanged
-    acc.code = nil
-    tryLookupCodeFromBAL(ledger, acc)
-
 proc setStorage*(ledger: LedgerRef, address: Address, slot, value: UInt256) =
   let acc = ledger.getAccount(address)
 
@@ -1109,10 +1071,7 @@ proc clearStorage*(ledger: LedgerRef, address: Address) =
   discard ledger.makeDirty(address, acc)
   acc.flags.incl NewlyCreated
 
-proc applyBlockAccessList*(ledger: LedgerRef,
-                           bal: BlockAccessList,
-                           codeLookup: CodeLookup,
-                           txCount: int) =
+proc applyBlockAccessList*(ledger: LedgerRef, bal: BlockAccessList, txCount: int) =
   ## Set the block access list's final state for indices up to `txCount` on
   ## the ledger's accounts, for the next persist to write.
   let boundary = txCount + 1
@@ -1149,23 +1108,12 @@ proc applyBlockAccessList*(ledger: LedgerRef,
       acc = ledger.makeDirty(address, acc)
       if balancePos >= 0:
         acc.statement.balance = accChanges.balanceChanges[balancePos].postBalance
-        acc.flags.incl StatementChanged
+        acc.flags.incl {StatementChanged}
       if noncePos >= 0:
         acc.statement.nonce = accChanges.nonceChanges[noncePos].newNonce
-        acc.flags.incl StatementChanged
+        acc.flags.incl {StatementChanged}
       if codePos >= 0:
-        if accChanges.codeChanges[codePos].newCodeHash.isSome:
-          acc.statement.codeHash = accChanges.codeChanges[codePos].newCodeHash.value
-          acc.flags.incl StatementChanged
-          let codeChange = codeLookup.getOrDefault(acc.statement.codeHash)
-          # If codeChange isNil, it should available from pre state.
-          # And optimisticLoadCode can reach it.
-          # Only code adopted from other BAL account should be circulated.
-          if codeChange.isNil.not:
-            acc.flags.incl CodeChanged
-            acc.code = CodeBytesRef.initCopy(codeChange.newCode)
-        else:
-          ledger.setCode(address, accChanges.codeChanges[codePos].newCode)
+        ledger.setCode(address, accChanges.codeChanges[codePos].newCode)
 
     for slotChanges in accChanges.storageChanges:
       let changePos = slotChanges.changes.findLastWriteBefore(boundary)
@@ -1203,7 +1151,7 @@ proc selfDestruct*(ledger: LedgerRef, address: Address) =
   acc = ledger.makeDirty(address, acc)
   acc.statement.balance = 0'u256
   acc.flags.incl SelfDestructed
-  ledger.savePoint.selfDestruct.incl address
+  ledger.accessList.selfDestruct address
 
 proc selfDestruct6780*(ledger: LedgerRef, address: Address): bool =
   # EIP-6780: SELFDESTRUCT, same but only if it's a newly created contract
@@ -1218,7 +1166,7 @@ proc selfDestruct6780*(ledger: LedgerRef, address: Address): bool =
     let acc = ledger.makeDirty(address, acc)
     acc.statement.balance = 0'u256
     acc.flags.incl SelfDestructed
-    ledger.savePoint.selfDestruct.incl address
+    ledger.accessList.selfDestruct address
 
     true
   else:
@@ -1234,14 +1182,14 @@ proc selfDestruct8246*(ledger: LedgerRef, address: Address): bool =
     ledger.addJournal JournalEntry(kind: Flags, address: address, flags: acc.flags)
     let acc = ledger.makeDirty(address, acc)
     acc.flags.incl SelfDestructed8246
-    ledger.savePoint.selfDestruct.incl address
+    ledger.accessList.selfDestruct address
 
     true
   else:
     false
 
-proc selfDestructLen*(ledger: LedgerRef): int =
-  ledger.savePoint.selfDestruct.len
+template selfDestructLen*(ledger: LedgerRef): int =
+  ledger.accessList.selfDestructLen
 
 template ripemdSpecial*(ledger: LedgerRef) =
   ledger.ripemdTouched = true
@@ -1387,8 +1335,7 @@ proc persist*(
   # The top-level save point is never rolled back, so its journal entries are
   # permanent (already committed to the frame): discard them.
   ledger.journal.setLen(0)
-  ledger.savePoint.selfDestruct.clear()
-  ledger.savePoint.accessList.clear() # EIP2929
+  ledger.accessList.clear() # EIP2929
 
   if clearWitness:
     ledger.clearWitnessKeys()
@@ -1446,91 +1393,57 @@ proc getStorageRoot*(ledger: LedgerRef, address: Address): Hash32 =
   if acc.isNil: EMPTY_ROOT_HASH
   else: ledger.txFrame.fetchStorageRoot(acc.accPath).valueOr: EMPTY_ROOT_HASH
 
-proc accessList*(ledger: LedgerRef, address: Address) =
-  ledger.savePoint.accessList.add(address)
+template accessList*(ledger: LedgerRef, address: Address) =
+  ledger.accessList.add(address)
 
-proc accessList*(ledger: LedgerRef, address: Address, slot: UInt256) =
-  ledger.savePoint.accessList.add(address, slot)
+template accessList*(ledger: LedgerRef, address: Address, slot: UInt256) =
+  ledger.accessList.add(address, slot)
 
-func inAccessList*(ledger: LedgerRef, address: Address): bool =
-  var sp = ledger.savePoint
-  while sp != nil:
-    result = sp.accessList.contains(address)
-    if result:
-      return
-    sp = sp.parentSavePoint
+template inAccessList*(ledger: LedgerRef, address: Address): bool =
+  ledger.accessList.contains(address)
 
-func inAccessList*(ledger: LedgerRef, address: Address, slot: UInt256): bool =
-  var sp = ledger.savePoint
-  while sp != nil:
-    result = sp.accessList.contains(address, slot)
-    if result:
-      return
-    sp = sp.parentSavePoint
+template inAccessList*(ledger: LedgerRef, address: Address, slot: UInt256): bool =
+  ledger.accessList.contains(address, slot)
 
-func getAccessList*(ledger: LedgerRef): transactions.AccessList =
+func getAccessList*(ledger: LedgerRef): AccessList =
   # make sure all savePoint already committed
   doAssert(ledger.savePoint.parentSavePoint.isNil)
-  ledger.savePoint.accessList.getAccessList()
+  ledger.accessList.getAccessList()
 
-func copyAccessList*(ledger: LedgerRef): ac_access_list.AccessList =
-  ledger.savePoint.accessList
+template accessListSnapshot*(ledger: LedgerRef): int =
+  ledger.accessList.snapshot()
 
-func restoreAccessList*(ledger: LedgerRef, accessList: sink ac_access_list.AccessList) =
-  ledger.savePoint.accessList = move(accessList)
+template accessListRollback*(ledger: LedgerRef, index: int, noSelfDestruct = false) =
+  ledger.accessList.rollback(index, noSelfDestruct)
 
-func copySelfDestruct*(ledger: LedgerRef): HashSet[Address] =
-  ledger.savePoint.selfDestruct
+func getPendingDelegation*(ledger: LedgerRef, address: Address): Opt[seq[byte]] =
+  ## The indicator recorded for `address` by EIP-7851 and not yet written,
+  ## from the innermost savepoint that has one.
+  var sp = ledger.savePoint
+  while not sp.isNil:
+    sp.pendingDelegations.withValue(address, indicator):
+      return Opt.some(indicator[])
+    sp = sp.parentSavePoint
+  Opt.none(seq[byte])
 
-func restoreSelfDestruct*(ledger: LedgerRef, selfDestruct: sink HashSet[Address]) =
-  ledger.savePoint.selfDestruct = move(selfDestruct)
+func setPendingDelegation*(ledger: LedgerRef, address: Address, indicator: openArray[byte]) =
+  ledger.savePoint.pendingDelegations[address] = @indicator
 
-proc getLiveAccount*(ledger: LedgerRef, address: Address): AccountRef =
-  ledger.getAccount(address, shouldCreate = false)
+func clearPendingDelegation*(ledger: LedgerRef, address: Address) =
+  ## Drop the indicator recorded for `address` in the current savepoint, where
+  ## an account being created records it.
+  ledger.savePoint.pendingDelegations.del(address)
 
-proc getDirtyAccount*(ledger: LedgerRef, address: Address): AccountRef =
-  result = ledger.getAccount(address, shouldCreate = false)
-  if result.isNil.not and Dirty notin result.flags:
-    return nil
-
-iterator dirtyAccounts*(ledger: LedgerRef): (Address, AccountRef) =
-  for address, acc in ledger.dirty:
-    yield (address, acc)
-
-# ------------------------------------------------------------------------------
-# Public AccountRef read-only methods
-# ------------------------------------------------------------------------------
-
-func originalStatement*(acc: AccountRef): lent CoreDbAccount =
-  acc.originalStatement
-
-func statement*(acc: AccountRef): lent CoreDbAccount =
-  acc.statement
-
-func balanceChanged*(acc: AccountRef): bool =
-  acc.statement.balance != acc.originalStatement.balance
-
-func nonceChanged*(acc: AccountRef): bool =
-  acc.statement.nonce != acc.originalStatement.nonce
-
-func codeChanged*(acc: AccountRef): bool =
-  acc.originalStatement.codeHash != acc.statement.codeHash
-
-func storageChanged*(acc: AccountRef): bool =
-  StorageChanged in acc.flags
-
-func slots*(acc: AccountRef): seq[UInt256] =
-  for key in acc.overlayStorage.keys:
-    result.add key
-
-func storage*(acc: AccountRef, slot: UInt256): UInt256 =
-  acc.overlayStorage.getOrDefault(slot)
-
-func originalStorage*(acc: AccountRef, slot: UInt256): UInt256 =
-  acc.heldStorage.withValue(slot, v):
-    return v[]
-
-  acc.txStorage.getOrDefault(slot)
+iterator writePendingDelegations*(ledger: LedgerRef): (Address, seq[byte]) =
+  ## Write the pending EIP-7851 delegation indicators at the end of a
+  ## top-level frame, yielding each one before it is written. The frame's own
+  ## savepoint is committed by then, so its pending indicators sit in the
+  ## current savepoint (the transaction's), and the writes are journaled
+  ## there: rolling that savepoint back undoes them.
+  for address, indicator in ledger.savePoint.pendingDelegations:
+    yield (address, indicator)
+    ledger.setCode(address, indicator)
+  ledger.savePoint.pendingDelegations.clear()
 
 # ------------------------------------------------------------------------------
 # Public virtual read-only methods
@@ -1538,7 +1451,6 @@ func originalStorage*(acc: AccountRef, slot: UInt256): UInt256 =
 
 proc getStateRoot*(ledger: ReadOnlyLedger): Hash32 {.borrow.}
 proc getCodeHash*(ledger: ReadOnlyLedger, address: Address): Hash32 = getCodeHash(distinctBase ledger, address)
-proc getCodeHash2*(ledger: ReadOnlyLedger, address: Address): Hash32 = getCodeHash2(distinctBase ledger, address)
 proc getStorageRoot*(ledger: ReadOnlyLedger, address: Address): Hash32 = getStorageRoot(distinctBase ledger, address)
 proc getBalance*(ledger: ReadOnlyLedger, address: Address): UInt256 = getBalance(distinctBase ledger, address)
 proc getStorage*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): UInt256 = getStorage(distinctBase ledger, address, slot)
@@ -1551,8 +1463,6 @@ proc isAccountEmpty*(ledger: ReadOnlyLedger, address: Address): bool = isAccount
 proc getCommittedStorage*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): UInt256 = getCommittedStorage(distinctBase ledger, address, slot)
 proc inAccessList*(ledger: ReadOnlyLedger, address: Address): bool = inAccessList(distinctBase ledger, address)
 proc inAccessList*(ledger: ReadOnlyLedger, address: Address, slot: UInt256): bool = inAccessList(distinctBase ledger, address, slot)
-proc getLiveAccount*(ledger: ReadOnlyLedger, address: Address): AccountRef = getLiveAccount(distinctBase ledger, address)
-proc getDirtyAccount*(ledger: ReadOnlyLedger, address: Address): AccountRef = getDirtyAccount(distinctBase ledger, address)
 
 # ------------------------------------------------------------------------------
 # End

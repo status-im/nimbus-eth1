@@ -58,6 +58,7 @@ type
   BlockDesc* = object
     blk*: EthBlock
     badBlock*: bool
+    expectException*: string
     bal*: Opt[BlockAccessListRef]
     witness*: Opt[ExecutionWitness]
     statelessInputBytes*: Opt[seq[byte]]
@@ -94,12 +95,12 @@ type
     network*: string
     chainid*: UInt256
     blobSchedule*: array[HardFork.Cancun .. HardFork.high, Opt[BlobSchedule]]
-    zeroNonceStorageAccounts*: seq[Address]
 
   UnitEnv* = object of RootObj
     network*: string
     genesisBlockHeader*: GenesisHeader
     pre*: GenesisAlloc
+    postStateHash*: Opt[Hash32]
     lastblockhash*: Hash32
     config*: EnvConfig
 

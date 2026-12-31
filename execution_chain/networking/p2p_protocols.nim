@@ -101,3 +101,6 @@ func setEventHandlers*[Peer, Network](
 ) =
   p.onPeerConnected = onPeerConnected
   p.onPeerDisconnected = onPeerDisconnected
+
+template isRlpObject*(_: type Capability): bool =
+  true

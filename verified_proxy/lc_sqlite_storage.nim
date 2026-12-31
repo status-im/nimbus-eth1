@@ -24,16 +24,13 @@ proc getLightClientStorage*(db: LightClientDB): LightClientStorage =
       let header = db.getLatestFinalizedHeader()
       withForkyHeader(header):
         when lcDataFork > LightClientDataFork.None:
-          let syncCommittee = db.getSyncCommittee(
-            forkyHeader.beacon.slot.sync_committee_period
-          ).valueOr:
+          var checkpoint = LightClientCheckpoint(header: header)
+          db.getSyncCommittee(
+            forkyHeader.beacon.slot.sync_committee_period, checkpoint.syncCommittee
+          ).isOkOr:
             return
               err((UnavailableDataError, "LC store lacks sync committee", UNTAGGED))
-          return ok(
-            Opt.some(
-              LightClientCheckpoint(header: header, syncCommittee: syncCommittee)
-            )
-          )
+          return ok(Opt.some(checkpoint))
         else:
           return ok(Opt.none(LightClientCheckpoint))
 

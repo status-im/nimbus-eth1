@@ -293,14 +293,11 @@ proc clearStoLock*(
     return err()
   ok()
 
-proc nStoLock*(
-    db: CacheDbRef;
-    info: static[string];
-      ): Opt[uint] =
+proc nStoLock*(db: CacheDbRef): uint =
   var n = 0u
   for _ in db.walkStoLock():
     n.inc
-  ok(move n)
+  move n
 
 # -------------
 
@@ -459,11 +456,11 @@ proc clearMissingBlob*(
 proc nMissingBlob*(
     db: CacheDbRef;
     info: static[string];
-      ): Opt[uint] =
+      ): uint =
   var nCodes = 0u
   for _ in db.walkMissingBlob():
     nCodes.inc
-  ok(move nCodes)
+  move nCodes
 
 # -------------
 
@@ -522,14 +519,11 @@ proc clearCodeLock*(
     return err()
   ok()
 
-proc nCodeLock*(
-    db: CacheDbRef;
-    info: static[string];
-      ): Opt[uint] =
+proc nCodeLock*(db: CacheDbRef): uint =
   var n = 0u
   for _ in db.walkCodeLock():
     n.inc
-  ok(move n)
+  move n
 
 # -------------
 

@@ -314,6 +314,9 @@ template lsPeekSafeInt*(stack: EvmStack, i: BackwardsIndex): int =
 template lsPeekTopic*(stack: EvmStack, i: BackwardsIndex): Bytes32 =
   fromStackElem(stack[i], Bytes32)
 
+template lsPeekBytes32*(stack: EvmStack, i: BackwardsIndex): Bytes32 =
+  fromStackElem(stack[i], Bytes32)
+  
 template lsShrink*(stack: EvmStack, x: int) =
   stack.len -= x
 

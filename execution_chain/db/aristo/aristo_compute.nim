@@ -19,7 +19,7 @@ import
   ./aristo_desc/desc_backend,
   ../../concurrency/[queue, shared_types]
 
-export aristo_desc, chronicles, base_rlp, hashes_rlp, shared_types
+export aristo_desc, chronicles, base_rlp, hashes_rlp, shared_types, aristo_serialise
 
 const CACHE_LINE_SIZE = when defined(macosx) and defined(arm64): 128 else: 64
 
@@ -38,7 +38,7 @@ type
     queue: ConcurrentQueue[3, (RootedVertexID, VertexBuf)]
     pushLock: Lock
 
-  KeyWriteBuf* = SharedSeq[(RootedVertexID, HashKey, uint32)]
+  KeyWriteBuf* = SharedSeq[(RootedVertexID, NodeKey, uint32)]
 
 proc `=copy`(
     dest: var WriteBatch, src: WriteBatch
@@ -119,7 +119,7 @@ proc putVtx(
     db: AristoDbRef,
     rvid: RootedVertexID,
     vtx: VertexRef,
-    key: HashKey,
+    key: NodeKey,
 ): Result[void, AristoError] =
   if batch.writer == nil:
     batch.writer = ?db.putBegFn()
@@ -134,7 +134,7 @@ proc putKeyAtLevel(
     txRef: AristoTxRef,
     rvid: RootedVertexID,
     vtx: BranchRef,
-    key: HashKey,
+    key: NodeKey,
     level: int,
     batch: var WriteBatch,
     snapshotFrame: AristoTxRef,
@@ -170,7 +170,7 @@ proc putKeyAtLevel(
 
 func layersGetKeyOrVtx*(
     db: AristoTxRef, rvid: RootedVertexID
-): Opt[((HashKey, VertexRef), int)] =
+): Opt[((NodeKey, VertexRef), int)] =
   for w in db.rstack(stopAtSnapshot = true):
     if w.snapshot.level.isSome():
       w.snapshot.vtx.withValue(rvid, item):
@@ -180,16 +180,16 @@ func layersGetKeyOrVtx*(
     w.kMap.withValue(rvid, item):
       return ok(((item[], nil), w.level))
     w.sTab.withValue(rvid, item):
-      return Opt.some(((VOID_HASH_KEY, item[]), w.level))
+      return Opt.some(((VOID_NODE_KEY, item[]), w.level))
 
-  Opt.none(((HashKey, VertexRef), int))
+  Opt.none(((NodeKey, VertexRef), int))
 
 proc getKey(
     txRef: AristoTxRef,
     rvid: RootedVertexID,
     skipLayers: static bool,
     parallel: static bool,
-): Result[((HashKey, VertexRef), int), AristoError] =
+): Result[((NodeKey, VertexRef), int), AristoError] =
   const flags: set[GetVtxFlag] =
     when parallel or skipLayers:
       {GetVtxFlag.PeekCache}
@@ -207,7 +207,7 @@ proc getKeys(
     txRef: AristoTxRef,
     root: VertexID,
     vtx: BranchRef,
-    keyvtxs: var array[16, ((HashKey, VertexRef), int)],
+    keyvtxs: var array[16, ((NodeKey, VertexRef), int)],
     skipLayers: static bool,
     parallel: static bool,
 ): Result[void, AristoError] =
@@ -233,7 +233,7 @@ proc getKeys(
     inc nFetch
 
   if nFetch > 0:
-    var keyvtxsBe: array[16, (HashKey, VertexRef)]
+    var keyvtxsBe: array[16, (NodeKey, VertexRef)]
     ?txRef.db.getKeysBe(
       rvids.toOpenArray(0, nFetch - 1), keyvtxsBe.toOpenArray(0, nFetch - 1), flags
     )
@@ -274,7 +274,7 @@ proc computeKeyImpl(
     snapshotFrame: AristoTxRef,
     keyBuf: ptr KeyWriteBuf,
     vtxBufQueue: ptr ConcurrentVertexBufQueue,
-): Result[(HashKey, int), AristoError]
+): Result[(NodeKey, int), AristoError]
 
 when compileOption("threads"):
   when not defined(windows):
@@ -349,7 +349,7 @@ when compileOption("threads"):
       skipLayers: bool,
       keyBuf: ptr KeyWriteBuf,
       vtxBufQueue: ptr ConcurrentVertexBufQueue,
-  ): Result[(HashKey, int), AristoError] =
+  ): Result[(NodeKey, int), AristoError] =
     defer:
       if not progress.isNil:
         progress.prefix.store(uint64.high, moRelaxed)
@@ -383,7 +383,7 @@ when compileOption("threads"):
       )
 
   func allChildBranchesPending(
-      vtx: BranchRef, keyvtxs: array[16, ((HashKey, VertexRef), int)]
+      vtx: BranchRef, keyvtxs: array[16, ((NodeKey, VertexRef), int)]
   ): bool =
     for nibble in 0'u8 ..< 16:
       if not vtx.bVid(nibble).isValid or keyvtxs[nibble][0][0].isValid or
@@ -395,14 +395,14 @@ when compileOption("threads"):
       txRef: AristoTxRef,
       root: VertexID,
       vtx: BranchRef,
-      keyvtxs: var array[16, ((HashKey, VertexRef), int)],
+      keyvtxs: var array[16, ((NodeKey, VertexRef), int)],
       batch: var WriteBatch,
       skipLayers: bool,
       keyBuf: ptr KeyWriteBuf,
       vtxBufQueue: ptr ConcurrentVertexBufQueue,
   ): Result[void, AristoError] =
     var
-      futs: array[16, Flowvar[Result[(HashKey, int), AristoError]]]
+      futs: array[16, Flowvar[Result[(NodeKey, int), AristoError]]]
       keyBufs: array[16, KeyWriteBuf]
 
     for nibble in 0'u8 ..< 16:
@@ -443,7 +443,7 @@ proc computeKeyImpl(
     snapshotFrame: AristoTxRef,
     keyBuf: ptr KeyWriteBuf,
     vtxBufQueue: ptr ConcurrentVertexBufQueue,
-): Result[(HashKey, int), AristoError] =
+): Result[(NodeKey, int), AristoError] =
   # The bloom filter available used only when creating the key cache from an
   # empty state
 
@@ -479,22 +479,22 @@ proc computeKeyImpl(
           level = max(level, sl)
           skey
         else:
-          VOID_HASH_KEY
-      rlpEncodeAccLeaf(vtx.pfx, vtx.account, skey).digestTo(HashKey)
+          VOID_NODE_KEY
+      NodeKey.encodeLeaf(vtx.pfx, vtx.account, skey)
     of StoLeaf:
       let vtx = StoLeafRef(vtx)
-      rlpEncodeStoLeaf(vtx.pfx, vtx.stoData).digestTo(HashKey)
+      NodeKey.encodeLeaf(vtx.pfx, vtx.stoData)
     of BoundaryNode:
       # Boundary node from a witness (no branch): pfx and childKey (absent branch
       # hash) are sufficient to get the extension RLP. putSubtrie sets the key,
       # a branch collapse in deleteLeaf does not.
       let ev = BoundaryNodeRef(vtx)
-      rlpEncodeExt(ev.pfx, ev.childKey).digestTo(HashKey)
+      NodeKey.encodeExt(ev.pfx, ev.childKey)
     of Branches:
       # For branches, we need to load the vertices before recursing into them
       # to exploit their on-disk order
       let vtx = BranchRef(vtx)
-      var keyvtxs: array[16, ((HashKey, VertexRef), int)]
+      var keyvtxs: array[16, ((NodeKey, VertexRef), int)]
       ?txRef.getKeys(rvid.root, vtx, keyvtxs, skipLayers, parallel)
 
       when parallel and not spawnTpTasks:
@@ -505,7 +505,7 @@ proc computeKeyImpl(
 
       when spawnTpTasks:
         var
-          futs: array[16, Flowvar[Result[(HashKey, int), AristoError]]]
+          futs: array[16, Flowvar[Result[(NodeKey, int), AristoError]]]
           keyBufs: array[16, KeyWriteBuf]
           vtxBufQueues: array[16, ConcurrentVertexBufQueue]
           taskProgress: array[16, Progress]
@@ -659,18 +659,16 @@ proc computeKeyImpl(
 
         txRef.mergeKeys(keyBufs, snapshotFrame)
 
-      template branchSubKey(): untyped =
+      let brKey = NodeKey.encodeBranch(vtx):
         if subvid.isValid:
           level = max(level, keyvtxs[n][1])
           keyvtxs[n][0][0]
         else:
-          VOID_HASH_KEY
-
+          VOID_NODE_KEY
       if vtx.vType == ExtBranch:
-        let brKey = rlpEncodeBranch(vtx, branchSubKey()).digestTo(HashKey)
-        rlpEncodeExt(ExtBranchRef(vtx).pfx, brKey).digestTo(HashKey)
+        NodeKey.encodeExt(ExtBranchRef(vtx).pfx, brKey)
       else:
-        rlpEncodeBranch(vtx, branchSubKey()).digestTo(HashKey)
+        brKey
 
   # Cache the hash into the same storage layer as the the top-most value that it
   # depends on (recursively) - this could be an ephemeral in-memory layer or the
@@ -703,7 +701,7 @@ proc computeKeyImpl(
     skipLayers: static bool,
     spawnTpTasks: static bool,
     parallel: static bool,
-): Result[HashKey, AristoError] =
+): Result[NodeKey, AristoError] =
   let (keyvtx, level) =
     when skipLayers:
       (?txRef.db.getKeyBe(rvid, {GetVtxFlag.PeekCache}), dbLevel)
@@ -743,7 +741,7 @@ proc computeKey*(
     txRef: AristoTxRef, # Database, top layer
     rvid: RootedVertexID, # Vertex to convert
     skipLayers: static bool = false,
-): Result[HashKey, AristoError] =
+): Result[NodeKey, AristoError] =
   ## Compute the key for an arbitrary vertex ID. If successful, the length of
   ## the resulting key might be smaller than 32. If it is used as a root vertex
   ## state/hash, it must be converted to a `Hash32` (using (`.to(Hash32)`) as
@@ -753,11 +751,11 @@ proc computeKey*(
 
 proc computeStateRoot*(
     txRef: AristoTxRef, skipLayers: static bool = false
-): Result[HashKey, AristoError] =
+): Result[NodeKey, AristoError] =
   ## Ensure that key cache is topped up with the latest state root
   ## and return the computed value.
 
-  template computeSerial(): Result[HashKey, AristoError] =
+  template computeSerial(): Result[NodeKey, AristoError] =
     txRef.computeKeyImpl(
       (STATE_ROOT_VID, STATE_ROOT_VID),
       skipLayers,

@@ -586,9 +586,9 @@ type
               " chain supports the Amsterdam fork. If not reached yet, the" &
               " syncer will hold and wait until reached." &
               # FIXME: The following text needs to be removed in time.
-              " Currently, Amsterdam supporting networks are Sepolia, and" &
-              " soon Hoodi and Mainnet. Some specialised Devnets may support" &
-              " it, too."
+              " Currently, Amsterdam supporting networks are Sepolia, Hoodi," &
+              " and soon Mainnet. Some specialised Devnets may support" &
+              " Amsterdam, too."
         defaultValue: false
         name: "snap-sync" .}: bool
 

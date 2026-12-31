@@ -26,7 +26,7 @@ import
 proc warmChildKeys(db: AristoTxRef; root: VertexID; vtx: VertexRef) =
   var
     rvids {.noinit.}: array[MAX_KEYS_FETCH, RootedVertexID]
-    keyvtxs: array[MAX_KEYS_FETCH, (HashKey, VertexRef)]
+    keyvtxs: array[MAX_KEYS_FETCH, (NodeKey, VertexRef)]
     n = 0
   for _, subvid in vtx.pairs:
     if db.layersGetVtx((root, subvid)).isNone():

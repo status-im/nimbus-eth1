@@ -938,7 +938,7 @@ proc processFile*(filePath: string, statelessEnabled = false, parallelEnabled = 
         skip()
       else:
         let header = testUnit.genesisBlockHeader.to(Header)
-        check testUnit.genesisBlockHeader.hash == header.computeRlpHash
+        check testUnit.genesisBlockHeader.hash == header.computeBlockHash()
         let
           env = prepareReorgEnv(testUnit, header, statelessEnabled, parallelEnabled)
           steps = buildSteps(testUnit.steps).expect("no error")

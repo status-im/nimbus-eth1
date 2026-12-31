@@ -9,10 +9,13 @@
 # according to those terms.
 
 import
+  std/sequtils,
   macro_assembler, unittest2,
   stew/byteutils, ../execution_chain/common/common,
   ../execution_chain/[evm/state, constants],
-  ../execution_chain/db/ledger
+  ../execution_chain/db/ledger,
+  ../execution_chain/evm/[computation, evm_errors, interpreter_dispatch, memory, stack, types],
+  ../execution_chain/evm/interpreter/op_handlers/oph_eip8141 {.all.}
 
 proc opEnvMain*() =
   suite "Environmental Information Opcodes":
@@ -465,5 +468,205 @@ proc opEnvMain*() =
         "0x0000000000000000000000000000000000000000000000000000000000000001"
       gasused: 2
       fork: Cancun
+
+  suite "EIP-8141 frame data and claim opcodes":
+    # The assembler runs its code in a blob transaction, not a frame
+    # transaction, so these instructions must halt.
+    assembler:
+      title: "FRAMEDATALOAD halts outside a frame transaction"
+      code:
+        Push1 "0x00" # frameIndex
+        Push1 "0x00" # offset
+        FrameDataLoad
+      fork: Bogota
+      success: false
+      stack: "0x00"
+
+    assembler:
+      title: "FRAMEDATACOPY halts outside a frame transaction"
+      code:
+        Push1 "0x00" # frameIndex
+        Push1 "0x00" # length
+        Push1 "0x00" # dataOffset
+        Push1 "0x00" # memOffset
+        FrameDataCopy
+      fork: Bogota
+      success: false
+
+    assembler:
+      title: "HASCLAIM halts outside a frame transaction"
+      code:
+        Push1 "0x00" # length
+        Push1 "0x00" # offset
+        Push1 "0x00" # verifier
+        HasClaim
+      fork: Bogota
+      success: false
+      stack: "0x00"
+
+    test "frame data is readable from a non-proof frame, but not a proof frame's":
+      var tx = Transaction(
+        txType: TxEip8141,
+        frames: @[
+          TransactionFrame(mode: PROOF_MODE, data: @[1'u8, 2, 3]),
+          TransactionFrame(mode: SENDER_MODE, data: @[4'u8, 5, 6]),
+        ])
+      let vmState = initVMEnv("Bogota")
+      defer: vmState.dispose()
+      vmState.txCtx.tx = tx.addr
+      vmState.enableFrame()
+
+      # Executing the SENDER frame
+      vmState.frameCtx.snapshot.currentFrameIndex = 1
+      let frame = vmState.readableFrameData(1)
+      check frame.isOk
+      if frame.isOk:
+        check frame.value.data == @[4'u8, 5, 6]
+      check vmState.readableFrameData(0).isErr # a proof frame's data
+      check vmState.readableFrameData(2).isErr # out of range
+
+      # Executing the PROOF frame
+      vmState.frameCtx.snapshot.currentFrameIndex = 0
+      check vmState.readableFrameData(1).isErr
+
+    test "HASCLAIM tests the resolved claim in memory":
+      let
+        verifier = address"0x00000000000000000000000000000000000081a1"
+        other = address"0x00000000000000000000000000000000000081a3"
+        key = newSeqWith(32, 7'u8)
+        sigHash = block:
+          var h: array[40, byte]
+          for i in 0 ..< h.len: h[i] = byte(i + 1)
+          h
+      var tx = Transaction(
+        txType: TxEip8141,
+        frames: @[
+          TransactionFrame(mode: PROOF_MODE, target: Opt.some(verifier),
+            data: @[32'u8, 32] & key & newSeq[byte](32) & @[1'u8, 2, 3]),
+          TransactionFrame(mode: PROOF_MODE, target: Opt.some(verifier),
+            data: @[32'u8, 40] & key & newSeq[byte](40)),
+          TransactionFrame(mode: SENDER_MODE),
+        ])
+      let vmState = initVMEnv("Bogota")
+      defer: vmState.dispose()
+      vmState.txCtx.tx = tx.addr
+      vmState.enableFrame()
+      vmState.frameCtx.signatureHash = SignatureHash40(sigHash)
+      vmState.frameCtx.snapshot.currentFrameIndex = 2
+
+      proc hasClaim(verifier: Address, slice: seq[byte],
+                    length = slice.len): (UInt256, GasInt) =
+        # HASCLAIM(verifier, 0, length) on memory holding `slice`
+        let cpt = newComputation(vmState, false,
+          Message(kind: CallKind.Call, gas: 100_000), CodeBytesRef.init(@[0'u8]))
+        defer: cpt.dispose()
+        cpt.memory.extend(0, slice.len)
+        doAssert cpt.memory.write(0, slice).isOk
+        doAssert cpt.stack.push(length.u256).isOk
+        doAssert cpt.stack.push(0.u256).isOk
+        doAssert cpt.stack.push(verifier).isOk
+        doAssert hasClaimOp(cpt).isOk
+        (cpt.stack.peek().expect("result"), 100_000 - cpt.gasMeter.executionGasLeft)
+
+      let
+        zero32 = @[32'u8, 32] & key & newSeq[byte](32)
+        zero40 = @[32'u8, 40] & key & newSeq[byte](40)
+      check:
+        # A zero 32- or 40-byte msg stands for the signature hash of that
+        # length, in memory as in a proof frame.
+        hasClaim(verifier, zero32) == (1.u256, 12.GasInt)
+        hasClaim(verifier, @[32'u8, 32] & key & @(sigHash[0 ..< 32]))[0] == 1.u256
+        hasClaim(verifier, zero40) == (1.u256, 12.GasInt)
+        hasClaim(verifier, @[32'u8, 40] & key & @sigHash)[0] == 1.u256
+        hasClaim(other, zero32)[0] == 0.u256
+        hasClaim(verifier, @[32'u8, 32] & newSeqWith(32, 8'u8) & newSeq[byte](32))[0] == 0.u256
+        hasClaim(verifier, @[32'u8, 32] & key & @(sigHash[8 ..< 40]))[0] == 0.u256
+        # The slice must be exactly one claim.
+        hasClaim(verifier, zero32 & @[0'u8]) == (0.u256, 12.GasInt)
+        # A length outside 66 to 130 costs 3 gas and reads no memory.
+        hasClaim(verifier, zero32, length = 65) == (0.u256, 3.GasInt)
+        hasClaim(verifier, zero32, length = 131) == (0.u256, 3.GasInt)
+
+    test "TXPARAM 0x08 is undefined":
+      var tx = Transaction(txType: TxEip8141, frames: @[TransactionFrame(mode: SENDER_MODE)])
+      let vmState = initVMEnv("Bogota")
+      defer: vmState.dispose()
+      vmState.txCtx.tx = tx.addr
+      vmState.enableFrame()
+
+      proc txParam(param: int): bool =
+        let cpt = newComputation(vmState, false,
+          Message(kind: CallKind.Call, gas: 100_000), CodeBytesRef.init(@[0'u8]))
+        defer: cpt.dispose()
+        doAssert cpt.stack.push(param.u256).isOk
+        txParamOp(cpt).isOk
+
+      check txParam(0x07)
+      check not txParam(0x08)
+      check txParam(0x09)
+
+    test "APPROVE halts in a static context, except in a VERIFY frame":
+      const account = address"0x0000000000000000000000000000000000001234"
+
+      proc approve(mode: uint8, flags: set[MsgFlags], nonce = 0.AccountNonce): EvmResultVoid =
+        var tx = Transaction(
+          txType: TxEip8141,
+          sender: account,
+          frames: @[TransactionFrame(mode: mode, flags: APPROVE_SCOPE_MASK)])
+        let vmState = initVMEnv("Bogota")
+        defer: vmState.dispose()
+        vmState.txCtx.tx = tx.addr
+        vmState.enableFrame()
+        vmState.frameCtx.snapshot.stateGasLeft = 1_000_000
+        vmState.mutateLedger:
+          ledger.setNonce(account, nonce)
+        let cpt = newComputation(vmState, false,
+          Message(kind: CallKind.Call, gas: 100_000, currentTarget: account, flags: flags),
+          CodeBytesRef.init(@[0'u8]))
+        defer: cpt.dispose()
+        # APPROVE(0, 0, scope)
+        for word in [APPROVE_SCOPE_MASK.u256, 0.u256, 0.u256]:
+          doAssert cpt.stack.push(word).isOk
+        let res = approveOp(cpt)
+        check vmState.payer.isSome == res.isOk
+        res
+
+      check:
+        approve(VERIFY_MODE, {MsgFlags.Static}).isOk
+        approve(DEFAULT_MODE, {}).isOk
+        approve(DEFAULT_MODE, {MsgFlags.Static}).error.code == StaticContext
+        # The payment approval increments the sender's nonce.
+        approve(VERIFY_MODE, {}, high(AccountNonce) - 1).isOk
+        approve(VERIFY_MODE, {}, high(AccountNonce)).error.code == NonceOverflow
+
+  suite "EIP-4758 SENDALL":
+    test "moves the balance and keeps an account created in the same transaction":
+      const
+        target = address"0x0000000000000000000000000000000000001234"
+        beneficiary = address"0x0000000000000000000000000000000000005678"
+        # PUSH20 beneficiary, SENDALL
+        code = @[0x73'u8] & @(beneficiary.data) & @[0xff'u8]
+
+      proc run(network: string): (UInt256, UInt256, bool) =
+        let vmState = initVMEnv(network)
+        defer: vmState.dispose()
+        vmState.mutateLedger:
+          ledger.clearStorage(target) # as when creating the account
+          ledger.setCode(target, code)
+          ledger.setNonce(target, 1)
+          ledger.setBalance(target, 5.u256)
+          ledger.setBalance(beneficiary, 1.u256)
+        let cpt = newComputation(vmState, false,
+          Message(kind: CallKind.Call, gas: 100_000, currentTarget: target,
+            codeAddress: target), CodeBytesRef.init(code))
+        cpt.execCallOrCreate()
+        check cpt.isSuccess
+        vmState.ledger.persist(clearEmptyAccounts = true)
+        (vmState.ledger.getBalance(target), vmState.ledger.getBalance(beneficiary),
+          vmState.ledger.getCode(target).bytes() == code)
+
+      check:
+        run("Bogota") == (0.u256, 6.u256, true)
+        run("Amsterdam") == (0.u256, 6.u256, false)
 
 opEnvMain()

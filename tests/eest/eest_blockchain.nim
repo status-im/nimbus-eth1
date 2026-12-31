@@ -23,10 +23,13 @@ import
   ../../execution_api/execution_types,
   ../../execution_chain/db/ledger,
   ../../execution_chain/core/chain/forked_chain,
+  ../../execution_chain/core/executor/process_block,
+  ../../execution_chain/evm/[state, types],
   ../../execution_chain/common/common,
   ../../execution_chain/stateless/stateless_execution,
   ../../execution_chain/stateless/stateless_guest,
   ../../execution_chain/stateless/stateless_host,
+  ./eest_block_timing,
   ./eest_helpers,
   ./bal_parser
 
@@ -81,6 +84,7 @@ proc parseBlocks*(node: openArray[BlockDescNode], parallelEnabled: bool): seq[Bl
         blk: blk,
         bal: parseBAL(x, parallelEnabled),
         badBlock: x.expectException.len > 0,
+        expectException: x.expectException,
         witness: parseWitness(x),
         statelessInputBytes: x.statelessInputBytes,
         statelessOutputBytes: x.statelessOutputBytes,
@@ -159,19 +163,48 @@ proc compare(
 
   ok()
 
+func isTransactionException(expectException: string): bool =
+  ## Whether every exception the fixture accepts is a transaction exception.
+  for exception in expectException.split('|'):
+    if not exception.strip().startsWith("TransactionException."):
+      return false
+  expectException.len > 0
+
+proc rejectsTransaction(env: TestEnv, blk: Block): Result[void, string] =
+  ## A block that expects a transaction exception must fail in one of its
+  ## transactions, not only in the checks of its header after execution.
+  let
+    parent = ?env.chain.headerByHash(blk.header.parentHash)
+    txFrame = env.chain.txFrame(blk.header.parentHash).txFrameBegin()
+    vmState = BaseVMState.new(parent, blk.header, env.chain.com, txFrame)
+  defer:
+    vmState.dispose()
+    txFrame.dispose()
+
+  ?vmState.procBlkPreamble(blk)
+  if vmState.processTransactions(blk.header, blk.transactions, flags = {}).isOk:
+    return err("Bad block's transactions all executed without error")
+  ok()
+
 proc runTest(
     env: TestEnv,
     unit: BlockchainUnitEnv,
     parallelEnabled = false,
     statelessEnabled = false,
     strictWitness = true,
+    timings: BlockTimingsRef = nil,
 ): Future[Result[void, string]] {.async.} =
   let blocks = parseBlocks(unit.blocks, parallelEnabled)
   var latestStateRoot = unit.genesisBlockHeader.stateRoot
 
   for blk in blocks:
     # Stateful test
-    let res = await env.chain.importBlock(blk.blk, blk.bal, finalized = true)
+    let res =
+      if timings.isNil():
+        await env.chain.importBlock(blk.blk, blk.bal, finalized = true)
+      else:
+        timings.timeBlock(blk.blk.header.gasUsed, isOk):
+          await env.chain.importBlock(blk.blk, blk.bal, finalized = false)
     if res.isOk:
       if unit.lastblockhash == blk.blk.header.computeBlockHash:
         latestStateRoot = blk.blk.header.stateRoot
@@ -180,6 +213,8 @@ proc runTest(
     else:
       if not blk.badBlock:
         return err("Good block was rejected at import: " & res.error.msg)
+      if blk.expectException.isTransactionException:
+        ?env.rejectsTransaction(blk.blk)
 
     if not statelessEnabled:
       continue
@@ -221,7 +256,7 @@ proc runTest(
         # Tests that rewrite the input to another chain (e.g. a crafted parent
         # state) are only checked on the guest verdict above.
         if Hash32(statelessInput.new_payload_request.executionPayload.block_hash.data) !=
-            blk.blk.header.computeRlpHash:
+            blk.blk.header.computeBlockHash():
           continue
         ?compare(statelessInput.witness, blk.witness.get(), strict = true)
 
@@ -233,7 +268,7 @@ proc runTest(
     # import for not bad block fails early.
     if res.isOk:
       let
-        blockHash = blk.blk.header.computeRlpHash
+        blockHash = blk.blk.header.computeBlockHash()
         witnessWithKeys = env.chain.getExecutionWitness(blockHash).valueOr:
           return err("Execution witness was not found in the database")
         generatedWitness = witnessWithKeys.toExecutionWitness()
@@ -303,6 +338,10 @@ proc runTest(
   if not env.chain.txFrame(headHash).rootExists(latestStateRoot):
     return err("Latest stateRoot does not exist in the database")
 
+  if unit.postStateHash.isSome and
+      not env.chain.txFrame(headHash).rootExists(unit.postStateHash.get):
+    return err("Latest stateRoot does not match postStateHash " & $unit.postStateHash.get)
+
   ok()
 
 proc processFile*(
@@ -310,6 +349,7 @@ proc processFile*(
     statelessEnabled = false,
     parallelEnabled = false,
     skipFiles: seq[string] = @[],
+    timings: BlockTimingsRef = nil,
 ) =
   let fixture = parseFixture(filePath, BlockchainFixture)
   let fileName = filePath.splitPath().tail
@@ -323,7 +363,7 @@ proc processFile*(
         skip()
       else:
         let header = testUnit.genesisBlockHeader.to(Header)
-        check testUnit.genesisBlockHeader.hash == header.computeRlpHash
+        check testUnit.genesisBlockHeader.hash == header.computeBlockHash()
         let env = prepareEnv(
           testUnit, header, statelessEnabled, parallelEnabled
         )
@@ -332,9 +372,12 @@ proc processFile*(
           testUnit,
           parallelEnabled,
           statelessEnabled,
-          strictWitness = fileName notin mutatedWitnessFiles
+          strictWitness = fileName notin mutatedWitnessFiles,
+          timings = timings,
         )
         check testResult == Result[void, string].ok()
+        if not timings.isNil():
+          timings.endTest(testName, testResult.isOk)
 
         env.close()
 

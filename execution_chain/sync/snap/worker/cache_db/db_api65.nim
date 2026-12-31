@@ -127,6 +127,15 @@ template put65*(
     data: openArray[byte];
       ): untyped =
   db.adb.rPut(col.key65(path, key), data)
+template put65*(
+    db: CacheDbRef;
+    col: MptAsmCol;
+    path: Hash32;
+    key: Hash32;
+    value: ArrayBuf;
+      ): untyped =
+  let v = value
+  db.adb.rPut(col.key65(path, key), v.data)
 
 template del65*(
     db: CacheDbRef;
@@ -155,11 +164,10 @@ template clr65*(db: CacheDbRef, col: MptAsmCol, key1: Hash32): untyped =
   if key1Item == high(ItemKey):                     # quite unusual
     db.adb.rClear(minKey, @[(col.ord + 1).byte])    # provided for completeness
   else:
-    var limKey: array[65,byte]
+    var limKey: array[33,byte]
     let key2 = (key1Item + 1).to(Hash32)
     limKey[0] = col.ord
     (addr limKey[1]).copyMem(addr (key2.distinctBase)[0], 32)
-    # followd by zeros
 
     db.adb.rClear(minKey, limKey)
 

@@ -11,6 +11,7 @@ import
   stew/endians2,
   results,
   ../constants,
+  ../common/evmforks,
   ./interpreter/op_codes
 
 export results
@@ -26,21 +27,28 @@ type CodeBytesRef* = ref object
 template bitpos(pos: int): (int, byte) =
   (pos shr 3, 1'u8 shl (pos and 0x07))
 
-func init*(
-    T: type CodeBytesRef, bytes: sink seq[byte], persisted = false
-): CodeBytesRef =
-  CodeBytesRef(bytes: move(bytes), persisted: persisted)
+template initImpl(T: type CodeBytesRef, c: seq[byte], p: bool): CodeBytesRef =
+  CodeBytesRef(bytes: c, persisted: p)
 
-func init*(
+template initImpl(T: type CodeBytesRef, c, j: seq[byte], p: bool): CodeBytesRef =
+  let res = CodeBytesRef(bytes: c, jumpdests: j, persisted: p)
+  doAssert res.jumpdests.len == (res.bytes.len + 7) div 8
+  res
+
+template init*(
+    T: type CodeBytesRef, bytes: seq[byte], persisted = false
+): CodeBytesRef =
+  CodeBytesRef.initImpl(bytes, persisted)
+
+template init*(
     T: type CodeBytesRef,
-    bytes: sink seq[byte],
-    jumpdests: sink seq[byte],
+    bytes: seq[byte],
+    jumpdests: seq[byte],
     persisted = false,
 ): CodeBytesRef =
   ## Create a code buffer from `bytes` and the `jumpdestBitmap` of the same
   ## bytes, which is used as is
-  doAssert jumpdests.len == (bytes.len + 7) div 8
-  CodeBytesRef(bytes: move(bytes), jumpdests: move(jumpdests), persisted: persisted)
+  CodeBytesRef.initImpl(bytes, jumpdests, persisted)
 
 func initCopy*(
     T: type CodeBytesRef, bytes: seq[byte], persisted = false
@@ -151,7 +159,7 @@ func jumpdestBitmap*(bytes: openArray[byte]): seq[byte] =
       op = bytes[i]
     i += op.int - 94
 
-func isDelegation*(code: openArray[byte]): bool =
+func isExact7702Delegation*(code: openArray[byte]): bool =
   ## Returns true if `code` is a well-formed EIP-7702 delegation designator: the
   ## EIP7702_DELEGATION_PREFIX (0xef0100) followed by a 20-byte address, for
   ## EIP7702_DELEGATION_SIZE (23) bytes total.
@@ -160,15 +168,51 @@ func isDelegation*(code: openArray[byte]): bool =
     code[1] == EIP7702_DELEGATION_PREFIX[1] and
     code[2] == EIP7702_DELEGATION_PREFIX[2]
 
-template isDelegation*(code: CodeBytesRef): bool =
-  isDelegation(code.bytes())
+template isExact7702Delegation*(code: CodeBytesRef): bool =
+  isExact7702Delegation(code.bytes())
+
+func isDelegation*(code: openArray[byte], fork: EVMFork): bool =
+  ## Returns true if `code` is a well-formed delegation designator: a 3-byte
+  ## prefix followed by a 20-byte address, EIP7702_DELEGATION_SIZE (23) bytes
+  ## total. The prefix is 0xef0100 (EIP-7702) and, from Bogota, also 0xef0101
+  ## (EIP-7851).
+  if fork >= FkBogota:
+    code.len == EIP7702_DELEGATION_SIZE and
+      code[0] == EIP7702_DELEGATION_PREFIX[0] and
+      code[1] == EIP7702_DELEGATION_PREFIX[1] and
+      (code[2] == EIP7702_DELEGATION_PREFIX[2] or
+       code[2] == EIP7851_DELEGATION_PREFIX[2])
+  else:
+    isExact7702Delegation(code)
+
+template isDelegation*(code: CodeBytesRef, fork: EVMFork): bool =
+  isDelegation(code.bytes(), fork)
+
+func isEcdsaDisabledDelegation*(code: openArray[byte]): bool =
+  code.len == EIP7702_DELEGATION_SIZE and
+    code[0] == EIP7851_DELEGATION_PREFIX[0] and
+    code[1] == EIP7851_DELEGATION_PREFIX[1] and
+    code[2] == EIP7851_DELEGATION_PREFIX[2]
+
+template isEcdsaDisabledDelegation*(code: CodeBytesRef): bool =
+  isEcdsaDisabledDelegation(code.bytes())
+
+func isCommonDelegation(code: openArray[byte]): bool =
+  code.len == EIP7702_DELEGATION_SIZE and
+    code[0] == EIP7702_DELEGATION_PREFIX[0] and
+    code[1] == EIP7702_DELEGATION_PREFIX[1] and
+    (code[2] == EIP7702_DELEGATION_PREFIX[2] or
+     code[2] == EIP7851_DELEGATION_PREFIX[2])
+
+template isCommonDelegation(code: CodeBytesRef): bool =
+  isCommonDelegation(code.bytes())
 
 func storedJumpdests*(code: openArray[byte]): seq[byte] =
-  if not isDelegation(code):
+  if not isCommonDelegation(code):
     result = jumpdestBitmap(code)
 
 func storedJumpdests*(c: CodeBytesRef): lent seq[byte] =
-  if c.jumpdests.len == 0 and not isDelegation(c):
+  if c.jumpdests.len == 0 and not isCommonDelegation(c):
     c.jumpdests = jumpdestBitmap(c.bytes)
   c.jumpdests
 

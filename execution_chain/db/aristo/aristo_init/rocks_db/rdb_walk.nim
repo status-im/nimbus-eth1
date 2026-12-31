@@ -37,7 +37,7 @@ when extraTraceMessages:
 # Public iterators
 # ------------------------------------------------------------------------------
 
-iterator walkKey*(rdb: RdbInst): tuple[rvid: RootedVertexID, data: HashKey] =
+iterator walkKey*(rdb: RdbInst): tuple[rvid: RootedVertexID, data: NodeKey] =
   ## Walk over key-value pairs of the hash key column of the database.
   ##
   ## Non-decodable entries are are ignored.
@@ -51,7 +51,7 @@ iterator walkKey*(rdb: RdbInst): tuple[rvid: RootedVertexID, data: HashKey] =
 
     rit.seekToKey(AdmKeyNext)
     var key: RootedVertexID
-    var value: HashKey
+    var value: NodeKey
     var valid: bool
 
     proc readKey(data: openArray[byte]) =
@@ -60,9 +60,9 @@ iterator walkKey*(rdb: RdbInst): tuple[rvid: RootedVertexID, data: HashKey] =
         default(RootedVertexID)
 
     proc readValue(data: openArray[byte]) =
-      value = deblobify(data, HashKey).valueOr:
+      value = deblobify(data, NodeKey).valueOr:
         valid = false
-        default(HashKey)
+        default(NodeKey)
 
     while rit.isValid():
       valid = true

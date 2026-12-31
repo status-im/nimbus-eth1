@@ -19,7 +19,7 @@ import
   ../utils/utils,
   ../transaction,
   ../transaction/call_evm_rpc,
-  ../core/[eip4844, eip7691],
+  ../core/[eip4844, eip7691, eip7702, eip8141, pooled_txs],
   ../core/chain/forked_chain,
   ../evm/types,
   ../evm/state,
@@ -28,7 +28,7 @@ import
   ../evm/evm_errors,
   ../common/common,
   eth/common/transaction_utils,
-  web3/eth_api_types
+  web3/[eth_api_types, transactions_conv]
 
 func median(prices: var openArray[GasInt]): GasInt =
   if prices.len == 0:
@@ -54,6 +54,37 @@ func prunedHistory*(): ref RpcResponseError =
   (ref RpcResponseError)(
     code: 4444,
     msg: "Pruned history unavailable",
+  )
+
+proc receiptsOrPruned*(
+    chain: ForkedChainRef, header: Header
+): seq[StoredReceipt] {.raises: [RpcResponseError, ValueError].} =
+  ## The receipts of the block, or the pruned history error when they are not
+  ## stored. `header` must come from `chain`.
+  let receipts = chain.receiptsByBlockHash(header.computeBlockHash).valueOr:
+    raise newException(ValueError, error)
+
+  # Receipts that are not stored read back as an empty list.
+  if receipts.len == 0 and header.receiptsRoot != EMPTY_ROOT_HASH:
+    raise prunedHistory()
+
+  receipts
+
+proc txFrameOrPruned*(
+    chain: ForkedChainRef, number: base.BlockNumber, blockHash: Hash32
+): CoreDbTxRef {.raises: [RpcResponseError].} =
+  ## The state after the block, or the pruned history error when it is below the
+  ## base and not kept. `ForkedChainRef.txFrame` returns the state of the base
+  ## for such a block.
+  if number < chain.baseNumber:
+    raise prunedHistory()
+
+  chain.txFrame(blockHash)
+
+func resourceNotFound*(): ref RpcResponseError =
+  (ref RpcResponseError)(
+    code: -32001,
+    msg: "Resource not found",
   )
 
 proc calculateMedianGasPrice*(chain: ForkedChainRef): Result[GasInt, string] =
@@ -82,33 +113,28 @@ proc unsignedTx*(tx: TransactionArgs,
                  chain: ForkedChainRef,
                  defaultNonce: AccountNonce,
                  chainId: ChainId): Result[Transaction, string] =
-  var res: Transaction
+  if tx.frames.isSome:
+    # Frame transactions carry their sender explicitly and are not signed
+    # with the traditional mechanism (see `signTransaction`).
+    return err("frame transactions are not supported by this method")
 
-  if tx.to.isSome:
-    res.to = Opt.some(tx.to.get)
+  ? tx.checkChainId(chainId)
+  ? tx.checkRecipient()
 
-  if tx.gas.isSome:
-    res.gasLimit = tx.gas.get.GasInt
-  else:
-    res.gasLimit = 90000.GasInt
+  var res = to(tx, Transaction)
 
-  if tx.gasPrice.isSome:
-    res.gasPrice = tx.gasPrice.get
-  else:
-    res.gasPrice = (?calculateMedianGasPrice(chain)).u256
+  res.chainId = chainId
 
-  if tx.value.isSome:
-    res.value = tx.value.get
-  else:
-    res.value = 0.u256
-
-  if tx.nonce.isSome:
-    res.nonce = tx.nonce.get.AccountNonce
-  else:
+  if tx.nonce.isNone:
     res.nonce = defaultNonce
 
-  res.payload = tx.payload
-  res.chainId = chainId
+  if tx.gas.isNone:
+    res.gasLimit = 90000.GasInt
+
+  # Legacy and access-list transactions encode `gasPrice`; fall back to the
+  # median of recent block gas prices when the caller did not provide one.
+  if tx.gasPrice.isNone and res.txType < TxEip1559:
+    res.gasPrice = (?calculateMedianGasPrice(chain)).u256
 
   ok(res)
 
@@ -117,7 +143,6 @@ proc populateTransactionObject*(tx: Transaction,
                                 optionalNumber: Opt[uint64] = Opt.none(uint64),
                                 optionalTimestamp: Opt[EthTime] = Opt.none(EthTime),
                                 txIndex: Opt[uint64] = Opt.none(uint64),
-                                chainId: Opt[UInt256] = Opt.none(UInt256),
                                 baseFeePerGas: Opt[UInt256] = Opt.none(UInt256)): TransactionObject =
   result = TransactionObject()
   result.`type` = Opt.some Quantity(tx.txType)
@@ -137,7 +162,7 @@ proc populateTransactionObject*(tx: Transaction,
       tx.maxFeePerGas
     else:
       tx.effectiveGasPrice(baseFee.truncate(GasInt))
-  result.hash = tx.computeRlpHash
+  result.hash = computeTxHash(tx)
   result.input = tx.payload
   result.nonce = Quantity(tx.nonce)
   result.to = tx.to
@@ -152,9 +177,9 @@ proc populateTransactionObject*(tx: Transaction,
     result.chainId = Opt.some(tx.chainId)
     result.accessList = Opt.some(tx.accessList)
     result.yParity = Opt.some(Quantity(tx.V))
-  else:
-    if chainId.isSome:
-      result.chainId = chainId
+  elif tx.isEip155 and not tx.chainId.isZero:
+    # A legacy transaction carries a chain id only in an EIP-155 signature.
+    result.chainId = Opt.some(tx.chainId)
 
   if tx.txType >= TxEip1559:
     result.maxFeePerGas = Opt.some tx.maxFeePerGas
@@ -168,9 +193,11 @@ proc populateTransactionObject*(tx: Transaction,
     result.authorizationList = Opt.some(tx.authorizationList)
 
   if tx.txType == TxEip8141:
-    result.frames = Opt.some(tx.frames)
-    result.signatures = Opt.some(tx.signatures)
+    result.frames = Opt.some(tx.frames.mapIt(it.w3Frame))
     result.nonceKeys = Opt.some(tx.nonceKeys)
+    result.maxFee = Opt.some(tx.maxFeePerGas)
+    if tx.versionedHashes.len > 0:
+      result.blobVersionedHashes = Opt.some(tx.versionedHashes)
 
 proc populateBlockObject*(blockHash: Hash32,
                           blk: Block,
@@ -194,7 +221,7 @@ proc populateBlockObject*(blockHash: Hash32,
   result.extraData = HistoricExtraData(@(header.extraData.data()))
   result.mixHash = Hash32 header.mixHash
 
-  result.size = Quantity(rlp.getEncodedLength(blk))
+  result.size = Quantity(RlpBuf.len(blk))
 
   result.gasLimit  = Quantity(header.gasLimit)
   result.gasUsed   = Quantity(header.gasUsed)
@@ -216,7 +243,7 @@ proc populateBlockObject*(blockHash: Hash32,
       result.transactions.add txOrHash(txObj)
   else:
     for i, tx in blk.transactions:
-      let txHash = computeRlpHash(tx)
+      let txHash = computeTxHash(tx)
       result.transactions.add txOrHash(txHash)
 
   result.withdrawalsRoot = header.withdrawalsRoot
@@ -228,15 +255,70 @@ proc populateBlockObject*(blockHash: Hash32,
   result.blockAccessListHash = header.blockAccessListHash
   result.slotNumber = header.slotNumber
 
+func populateBlockHeader*(header: Header, blockHash: Hash32): BlockHeader =
+  BlockHeader(
+    number: w3Qty(header.number),
+    hash: blockHash,
+    parentHash: header.parentHash,
+    sha3Uncles: header.ommersHash,
+    logsBloom: header.logsBloom,
+    transactionsRoot: header.transactionsRoot,
+    stateRoot: header.stateRoot,
+    receiptsRoot: header.receiptsRoot,
+    miner: header.coinbase,
+    difficulty: header.difficulty,
+    extraData: HistoricExtraData(@(header.extraData.data)),
+    gasLimit: w3Qty(header.gasLimit),
+    gasUsed: w3Qty(header.gasUsed),
+    timestamp: w3Qty(header.timestamp),
+    nonce: header.nonce,
+    mixHash: Hash32(header.mixHash.data),
+    baseFeePerGas: header.baseFeePerGas,
+    withdrawalsRoot: header.withdrawalsRoot,
+    blobGasUsed: w3Qty(header.blobGasUsed),
+    excessBlobGas: w3Qty(header.excessBlobGas),
+    parentBeaconBlockRoot: header.parentBeaconBlockRoot,
+    requestsHash: header.requestsHash,
+    blockAccessListHash: header.blockAccessListHash,
+    slotNumber: header.slotNumber,
+  )
+
+func txStatus(rec: StoredReceipt): bool =
+  ## EIP-8141: a frame transaction's receipt has no status of its own, its
+  ## status is 1 only if every frame has status 1.
+  if rec.receiptType != Eip8141Receipt:
+    return rec.status
+  for frame in rec.frameReceipts:
+    if frame.status != FRAME_STATUS_SUCCESS:
+      return false
+  true
+
+func frameGasPrice(tx: Transaction, fork: HardFork, baseFee, blobBaseFee: UInt256): UInt256 =
+  ## EIP-8141 `GASPRICE`: the base fee plus the fee budget's priority fee,
+  ## spread over the transaction's worst-case gas `max_gas`.
+  let intrinsic = tx.intrinsicGas(fork, tx.sender)
+  var
+    frameGas = 0.GasInt
+    frameStateGas = 0.GasInt
+  for frame in tx.frames:
+    frameGas += frame.gasLimit + frame.stateGasLimit
+    frameStateGas += frame.stateGasLimit
+  let
+    maxGas = max(intrinsic.execution + frameGas,
+                 intrinsic.floorDataGas + frameStateGas).u256
+    requiredMaxFee = maxGas * baseFee +
+      getTotalBlobGas(tx.versionedHashes.len).u256 * blobBaseFee
+    maxPriorityFee = mulCapped(
+      tx.maxPriorityFeePerGas, maxGas, tx.maxFeePerGas - requiredMaxFee)
+  baseFee + maxPriorityFee div maxGas
+
 proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
                       txIndex, firstLogIndex: uint64, header: Header,
                       com: CommonRef): ReceiptObject =
   ## `firstLogIndex` is the number of logs in the receipts before `rec`
-  let
-    sender = tx.recoverSenderCached()
-    receipt = rec.to(Receipt)
+  let sender = tx.recoverSenderCached()
   var res = ReceiptObject()
-  res.transactionHash = tx.computeRlpHash
+  res.transactionHash = computeTxHash(tx)
   res.transactionIndex = Quantity(txIndex)
   res.blockHash = header.computeBlockHash
   res.blockNumber = Quantity(header.number)
@@ -244,14 +326,15 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
     res.`from` = sender.get()
   if tx.to.isSome:
     res.to = Opt.some(tx.destination)
-  res.cumulativeGasUsed = Quantity(receipt.cumulativeGasUsed)
+  res.cumulativeGasUsed = Quantity(rec.cumulativeGasUsed)
   res.gasUsed = Quantity(gasUsed)
-  res.`type` = Opt.some Quantity(receipt.receiptType)
+  res.`type` = Opt.some Quantity(rec.receiptType)
 
   if tx.contractCreation and sender.isSome:
     res.contractAddress = Opt.some(tx.creationAddress(sender[]))
 
-  for i, log in receipt.logs:
+  var logIndex = firstLogIndex
+  for log in rec.txLogs:
     # TODO: Work everywhere with either `Hash32` as topic or `array[32, byte]`
     var topics: seq[Bytes32]
     for topic in log.topics:
@@ -259,7 +342,7 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
 
     let logObject = FilterLog(
       removed: false,
-      logIndex: Opt.some(Quantity(firstLogIndex + i.uint64)),
+      logIndex: Opt.some(Quantity(logIndex)),
       # Note: the next 4 fields cause a lot of duplication of data, but the spec
       # is what it is. Not sure if other clients actually add this.
       transactionIndex: Opt.some(res.transactionIndex),
@@ -273,46 +356,71 @@ proc populateReceipt*(rec: StoredReceipt, gasUsed: GasInt, tx: Transaction,
       topics: topics
     )
     res.logs.add(logObject)
+    inc logIndex
 
-  res.logsBloom = FixedBytes[256] receipt.logsBloom
+  res.logsBloom = FixedBytes[256] rec.txLogsBloom
 
   # post-transaction stateroot (pre Byzantium).
-  if receipt.hasStateRoot:
-    res.root = Opt.some(receipt.stateRoot)
+  if rec.isHash:
+    res.root = Opt.some(rec.hash)
   else:
     # 1 = success, 0 = failure.
-    res.status = Opt.some(Quantity(receipt.status.uint64))
+    res.status = Opt.some(Quantity(rec.txStatus.uint64))
 
   let baseFeePerGas = header.baseFeePerGas.get(0.u256)
-  res.effectiveGasPrice = effectiveGasPrice(tx, baseFeePerGas.truncate(GasInt))
+  template blobBaseFee(): UInt256 =
+    getBlobBaseFee(header.excessBlobGas.get(0'u64), com, com.toHardFork(header))
 
-  if tx.txType == TxEip4844:
+  res.effectiveGasPrice =
+    if tx.txType == TxEip8141:
+      frameGasPrice(tx, com.toHardFork(header), baseFeePerGas, blobBaseFee)
+    else:
+      effectiveGasPrice(tx, baseFeePerGas.truncate(GasInt))
+
+  if tx.isBlobCarrying:
     res.blobGasUsed = Opt.some(Quantity(tx.versionedHashes.len.uint64 * GAS_PER_BLOB.uint64))
-    res.blobGasPrice = Opt.some(getBlobBaseFee(header.excessBlobGas.get(0'u64), com, com.toHardFork(header)))
+    res.blobGasPrice = Opt.some(blobBaseFee)
 
-  if receipt.receiptType == Eip8141Receipt:
-    res.payer = Opt.some(receipt.payer)
-    res.frameReceipts = Opt.some(receipt.frameReceipts)
+  if rec.receiptType == Eip8141Receipt:
+    # The receipt's logs are its frames' logs in frame order, so each frame
+    # takes the next slice of them.
+    var
+      frameReceipts = newSeqOfCap[FrameReceiptObject](rec.frameReceipts.len)
+      firstLog = 0
+    for frame in rec.frameReceipts:
+      frameReceipts.add FrameReceiptObject(
+        status: Quantity(frame.status.uint64),
+        gasUsed: Quantity(frame.gasUsed + frame.stateGasUsed),
+        executionGasUsed: Quantity(frame.gasUsed),
+        stateGasUsed: Quantity(frame.stateGasUsed),
+        logs: res.logs[firstLog ..< firstLog + frame.logs.len])
+      firstLog += frame.logs.len
+    res.payer = Opt.some(rec.payer)
+    res.frameReceipts = Opt.some(frameReceipts)
 
   return res
 
+func validAuthorities(args: TransactionArgs, chainId: ChainId): seq[Address] =
+  ## The EIP-7702 authorities that are warm when the call starts, so an access
+  ## list entry for them only costs gas.
+  for auth in args.authorizationList.get(@[]):
+    let authority = auth.validAuthority(chainId).valueOr:
+      continue
+    result.add authority
+
 proc createAccessList*(header: Header,
                        com: CommonRef,
-                       chain: ForkedChainRef,
+                       txFrame: CoreDbTxRef,
                        args: TransactionArgs,
                        gasCap: GasInt): Result[AccessListResult, string] =
-
-  template handleError(msg: string) =
-    return ok(AccessListResult(
-      error: Opt.some(msg),
-    ))
+  ## The access list of the call. A call that fails still has one, next to the
+  ## `error` it failed with.
+  ? args.checkChainId(com.chainId)
 
   var args = args
 
   let
-    txFrame = chain.txFrame(header.computeBlockHash)
-    parent  = ? txFrame.getBlockHeader(header.parentHash)
-    vmState = BaseVMState.new(parent, header, com, txFrame)
+    vmState = callVMState(args, header, com, txFrame)
     fork    = com.toEVMFork(forkDeterminationInfo(header.number, header.timestamp))
     sender  = args.sender
     # TODO: nonce should be retrieved from txPool
@@ -320,6 +428,7 @@ proc createAccessList*(header: Header,
     to      = if args.to.isSome: args.to.get
               else: generateAddress(sender, nonce)
     precompiles = activePrecompilesList(fork)
+    authorities = validAuthorities(args, com.chainId)
 
   defer:
     vmState.dispose()
@@ -329,7 +438,8 @@ proc createAccessList*(header: Header,
       args.accessList.get(@[]),
       sender,
       to,
-      precompiles)
+      precompiles,
+      authorities)
 
   while true:
     # Retrieve the current access list to expand
@@ -342,8 +452,8 @@ proc createAccessList*(header: Header,
     # Apply the transaction with the access list tracer
     let
       txFrame = txFrame.txFrameBegin()
-      tracer  = AccessListTracer.new(accessList, sender, to, precompiles)
-      vmState = BaseVMState.new(parent, header, com, txFrame, tracer)
+      tracer  = AccessListTracer.new(accessList, sender, to, precompiles, authorities)
+      vmState = callVMState(args, header, com, txFrame, tracer)
       callRes = rpcCallEvm(args, header, vmState, gasCap, skipExecutionGasCap = false)
 
     vmState.dispose()
@@ -352,12 +462,10 @@ proc createAccessList*(header: Header,
     let res = callRes.valueOr:
       return err(error)
 
-    if res.isError:
-      handleError("failed to apply transaction: " & res.error)
-
     if tracer.equal(prevTracer):
       return ok(AccessListResult(
         accessList: move accessList,
+        error: if res.isError: Opt.some(res.error) else: Opt.none(string),
         gasUsed: Quantity res.gasUsed,
       ))
 
@@ -379,6 +487,16 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
       SystemContractPair(
         address: BUILDER_EXIT_CONTRACT_ADDRESS,
         name: "BUILDER_EXIT_CONTRACT_ADDRESS"
+      )
+    ]
+    bogotaSystemContracts = [
+      SystemContractPair(
+        address: BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        name: "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
+      ),
+      SystemContractPair(
+        address: VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+        name: "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
       )
     ]
 
@@ -433,6 +551,9 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
 
   if fork >= Amsterdam:
     configObject.systemContracts.add amsterdamSystemContracts
+
+  if fork >= Bogota:
+    configObject.systemContracts.add bogotaSystemContracts
 
   return configObject
 
@@ -514,3 +635,35 @@ proc blockFromTag*(chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = fal
     if noHash:
       return err("query by hash not supported for this function")
     chain.blockByHash(blockTag.hash)
+
+func blockTag*(hash: Hash32): BlockTag =
+  BlockTag(kind: bidHash, hash: hash)
+
+proc blockOrPruned*(
+    chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = false
+): Result[Block, string] {.raises: [RpcResponseError].} =
+  ## The block, an error when it is unknown, or the pruned history error when
+  ## its header is known but its transactions are not stored.
+  let blk = chain.blockFromTag(blockTag, noHash).valueOr:
+    if noHash and blockTag.kind == bidHash:
+      return err(error)
+    # Without a header the block is unknown, not pruned
+    chain.headerFromTag(blockTag).isOkOr:
+      return err(error)
+    raise prunedHistory()
+
+  ok(blk)
+
+proc completeBlockOrPruned*(
+    chain: ForkedChainRef, blockTag: BlockTag, noHash: bool = false
+): Result[Block, string] {.raises: [RpcResponseError].} =
+  ## Like `blockOrPruned`, for callers that also return the uncles or the
+  ## withdrawals. These read back as empty lists when they are not stored.
+  let blk = ?chain.blockOrPruned(blockTag, noHash)
+
+  if (blk.uncles.len == 0 and blk.header.ommersHash != EMPTY_UNCLE_HASH) or
+      (blk.withdrawals.get(@[]).len == 0 and
+      blk.header.withdrawalsRoot.get(EMPTY_ROOT_HASH) != EMPTY_ROOT_HASH):
+    raise prunedHistory()
+
+  ok(blk)

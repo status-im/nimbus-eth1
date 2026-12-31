@@ -10,7 +10,7 @@
 import
   results,
   stew/io2,
-  eth/common/[headers_rlp],
+  eth/common/[addresses_rlp, hashes_rlp, headers_rlp],
   ssz_serialization,
   ssz_serialization/[proofs, merkleization],
   ../../../portal/common/common_types
@@ -89,7 +89,7 @@ func updateAccumulator*(a: var HistoricalHashesAccumulator, header: Header) =
     a.currentEpoch = EpochRecord.init(@[])
 
   let headerRecord = HeaderRecord(
-    blockHash: header.computeRlpHash(),
+    blockHash: header.computeBlockHash(),
     totalDifficulty: lastTotalDifficulty + header.difficulty,
   )
 

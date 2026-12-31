@@ -150,7 +150,7 @@ suite "TxFrame blobify round-trip":
     # only its snapshot, which holds the changes since base: blk1's ---
     var preKMapLen = 0
     for item in txFrame1.aTx.snapshot.vtx.values:
-      if item[1] != VOID_HASH_KEY:
+      if item[1] != VOID_NODE_KEY:
         inc preKMapLen
     let
       preSTabLen          = txFrame1.aTx.snapshot.vtx.len
@@ -180,7 +180,7 @@ suite "TxFrame blobify round-trip":
     # --- Round-trip equality assertions ---
     var restoredKMapLen = 0
     for item in restored.aTx.snapshot.vtx.values:
-      if item[1] != VOID_HASH_KEY:
+      if item[1] != VOID_NODE_KEY:
         inc restoredKMapLen
     check restored.aTx.snapshot.vtx.len == preSTabLen
     check restoredKMapLen == preKMapLen
@@ -396,8 +396,8 @@ suite "TxFrame blobify round-trip":
     check db.getReceipts(canonical.header.receiptsRoot).get.len == 1
     check db.getTransactionByIndex(exclusive.header.txRoot, 0).isErr
     check not db.hasKey(transactionHashToBlockKey(
-      exclusive.transactions[0].computeRlpHash).toOpenArray)
-    check chain.txDetailsByTxHash(canonical.transactions[0].computeRlpHash).
+      computeTxHash(exclusive.transactions[0])).toOpenArray)
+    check chain.txDetailsByTxHash(computeTxHash(canonical.transactions[0])).
       get == (hash, 0'u64)
     check not db.hasKey(genericHashKey(shared.header.computeBlockHash).toOpenArray)
     check not db.hasKey(genericHashKey(exclusive.header.computeBlockHash).toOpenArray)
@@ -426,9 +426,12 @@ suite "TxFrame blobify round-trip":
     check (waitFor chain.importBlock(dead)).isOk
     check (chain.forkChoice(canonicalHash, canonicalHash)).isOk
 
-    let hash = survivor.transactions[0].computeRlpHash
+    let hash = computeTxHash(survivor.transactions[0])
     # Above base, the tx lookup is in memory only
     check chain.baseTxFrame.getTransactionKey(hash).get.blockNumber == 0
+    # The survivor is above the head: found once the head moves to it
+    check chain.txDetailsByTxHash(hash).isErr
+    check (chain.forkChoice(survivor.header.computeBlockHash, canonicalHash)).isOk
     check chain.txDetailsByTxHash(hash).get ==
       (survivor.header.computeBlockHash, 0'u64)
     check chain.baseTxFrame.getEthBlock(survivor.header.computeBlockHash).
@@ -537,8 +540,8 @@ suite "TxFrame blobify round-trip":
     let
       older = coreDb.txFrameBegin()
       newer = coreDb.txFrameBegin()
-      k1 = HashKey.fromBytes(Hash32.fromHex("0x" & "11".repeat(32)).data).expect("key")
-      k4 = HashKey.fromBytes(Hash32.fromHex("0x" & "44".repeat(32)).data).expect("key")
+      k1 = Hash32.fromHex("0x" & "11".repeat(32)).to(NodeKey)
+      k4 = Hash32.fromHex("0x" & "44".repeat(32)).to(NodeKey)
       p1 = Hash32.fromHex("0x" & "a1".repeat(32))
       p2 = Hash32.fromHex("0x" & "a2".repeat(32))
       hOld = Hash32.fromHex("0x" & "41".repeat(32))
@@ -577,7 +580,7 @@ suite "TxFrame blobify round-trip":
     check frame.aTx.blockNumber == Opt.some(2'u64)
     check frame.aTx.level == 2
     check BranchRef(vtx(2)[0]).startVid == VertexID(21)
-    check vtx(2)[1] == VOID_HASH_KEY
+    check vtx(2)[1] == VOID_NODE_KEY
     check vtx(2)[2] == 2
     check vtx(3)[0].isNil
     check vtx(3)[2] == 2

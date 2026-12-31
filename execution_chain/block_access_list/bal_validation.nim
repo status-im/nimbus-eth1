@@ -16,6 +16,7 @@ import
   results,
   ../constants,
   ../core/eip7702,
+  ../common/evmforks,
   ./bal_utils
 
 export block_access_lists, hashes, results
@@ -28,16 +29,22 @@ export block_access_lists, hashes, results
 # Where:
 # - bal_items = addresses + storage_keys
 # - ITEM_COST = 2000
+#
+# EIP-8483: "From the fork that activates this EIP, the EIP-7928 block access
+# list size constraint becomes:
+# bal_items <= block_gas_limit // ITEM_COST + BAL_SYSTEM_ITEMS"
 
-const BAL_ITEM_COST = 2000.GasInt
+const
+  BAL_ITEM_COST = 2000.GasInt
+  BAL_SYSTEM_ITEMS = 12000.GasInt
 
-func checkCodeChange(newCode: openArray[byte]): Result[void, string] =
+func checkCodeChange(newCode: openArray[byte], fork: EVMFork): Result[void, string] =
   if newCode.len > EIP7954_MAX_CODE_SIZE:
     return err("Code change exceeds the maximum contract code size")
 
   # EIP-3541 forbids new contract code starting with the 0xEF byte. The only
   # valid code beginning with 0xEF is an EIP-7702 delegation designator.
-  if newCode.len > 0 and newCode[0] == 0xEF.byte and not newCode.isDelegation():
+  if newCode.len > 0 and newCode[0] == 0xEF.byte and not newCode.isDelegation(fork):
     return err(
       "Code change starting with 0xEF must be a valid EIP-7702 delegation (EIP-3541)"
     )
@@ -45,7 +52,7 @@ func checkCodeChange(newCode: openArray[byte]): Result[void, string] =
   ok()
 
 func checkBalSize*(
-    bal: BlockAccessListRef, blockGasLimit: GasInt
+    bal: BlockAccessListRef, blockGasLimit: GasInt, fork: EVMFork
 ): Result[void, string] =
   # We assume there are no duplicate addresses, storageChanges or storageReads
   # when doing this size check. If there are duplicates then the duplicated
@@ -57,8 +64,14 @@ func checkBalSize*(
   for changes in bal[]:
     storageKeysCount += changes.storageChanges.len() + changes.storageReads.len()
 
-  let balItemCount = bal[].len() + storageKeysCount
-  if balItemCount.GasInt <= blockGasLimit div BAL_ITEM_COST:
+  let
+    balItemCount = bal[].len() + storageKeysCount
+    maxItems =
+      if fork >= FkBogota:
+        blockGasLimit div BAL_ITEM_COST + BAL_SYSTEM_ITEMS
+      else:
+        blockGasLimit div BAL_ITEM_COST
+  if balItemCount.GasInt <= maxItems:
     ok()
   else:
     err("BAL exceeds max items cap")
@@ -66,7 +79,7 @@ func checkBalSize*(
 func validate*(
     bal: BlockAccessListRef,
     expectedHash: Hash32,
-    adoptCodeActive: bool = false,
+    fork: EVMFork,
     blockGasLimit: GasInt = DEFAULT_GAS_LIMIT,
 ): Result[void, string] =
   ## Validate that a block access list is structurally correct and matches the
@@ -74,7 +87,7 @@ func validate*(
 
   # Check the size of the BAL to protect against DOS attacks. Do this first
   # because it is more efficient than the rest of the validations below.
-  ?bal.checkBalSize(blockGasLimit)
+  ?bal.checkBalSize(blockGasLimit, fork)
 
   # The custom cmpTreatEqualAsGreater compare functions below enable validating
   # that each list contains no duplicates in each call to isSorted.
@@ -121,13 +134,7 @@ func validate*(
 
     # Validate the bytecode recorded by each code change.
     for codeChange in accountChanges.codeChanges:
-      if not adoptCodeActive and codeChange.newCodeHash.isSome:
-        return err("newCodeHash should not be present before Bogota")
-      if adoptCodeActive and codeChange.newCodeHash.isSome:
-        if codeChange.newCode.len != 0:
-          return err("newCode should be empty when newCodeHash is present")
-      else:
-        ?checkCodeChange(codeChange.newCode)
+      ?checkCodeChange(codeChange.newCode, fork)
 
   # Check that the block access list matches the expected hash.
   if bal[].computeBlockAccessListHash() != expectedHash:

@@ -19,21 +19,24 @@ import
   ./call_common,
   ./call_evm,
   web3/eth_api_types,
-  ../common/common
+  ../common/common,
+  ../core/eip8141
 
 export call_common
 
-proc callVMState(
+proc callVMState*(
     args: TransactionArgs,
     header: Header,
     com: CommonRef,
     txFrame: CoreDbTxRef,
+    tracer: TracerRef = nil,
 ): BaseVMState =
   ## State after `header` with the block environment of `header`. Only the
   ## parent block number is consumed, so no parent header lookup is needed.
   # At genesis the parent number wraps to high(BlockNumber), so the block
   # number (parent number + 1) is 0, as for any other block.
-  let vmState = BaseVMState.new(Header(number: header.number - 1), header, com, txFrame)
+  let vmState = BaseVMState.new(
+    Header(number: header.number - 1), header, com, txFrame, tracer)
 
   # A call without fees runs with a zero base fee, like geth with NoBaseFee.
   if args.gasPrice.get(0.u256).isZero and
@@ -49,6 +52,13 @@ func checkGasLimit(tx: Transaction, intrinsic: IntrinsicGas): Result[void, strin
       $tx.gasLimit & ", want " & $intrinsic.minGasLimit)
   ok()
 
+func callIntrinsicGas(
+    tx: Transaction, fork: HardFork, sender: Address): Result[IntrinsicGas, string] =
+  if tx.txType == TxEip8141:
+    validateTxEip8141(tx, fork, sender)
+  else:
+    ok(tx.intrinsicGas(fork, sender))
+
 proc rpcCallEvm*(
     args: TransactionArgs,
     header: Header,
@@ -56,6 +66,8 @@ proc rpcCallEvm*(
     parentFrame: CoreDbTxRef,
     globalGasCap: GasInt,
 ): Result[CallResult, string] =
+  ? args.checkChainId(com.chainId)
+
   let txFrame = parentFrame.txFrameBegin()
   defer:
     txFrame.dispose() # always dispose state changes
@@ -66,7 +78,7 @@ proc rpcCallEvm*(
 
   let
     tx = ? toTransaction(vmState, args, globalGasCap)
-    intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
+    intrinsic = ? tx.callIntrinsicGas(vmState.hardFork, args.sender)
   ? tx.checkGasLimit(intrinsic)
   var params = tx.callParams(args.sender, vmState, intrinsic)
   params.skipExecutionGasCap = true
@@ -82,7 +94,7 @@ proc rpcCallEvm*(
 ): Result[CallResult, string] =
   let
     tx = ? toTransaction(vmState, args, globalGasCap)
-    intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
+    intrinsic = ? tx.callIntrinsicGas(vmState.hardFork, args.sender)
   ? tx.checkGasLimit(intrinsic)
   var params = tx.callParams(args.sender, vmState, intrinsic)
   params.skipExecutionGasCap = skipExecutionGasCap
@@ -96,7 +108,8 @@ proc rpcEstimateGas*(
     fork = vmState.fork
     tx = toTransaction(vmState, args, gasCap).valueOr:
       return err(OutputResult(error: error))
-    intrinsic = tx.intrinsicGas(vmState.hardFork, args.sender)
+    intrinsic = tx.callIntrinsicGas(vmState.hardFork, args.sender).valueOr:
+      return err(OutputResult(error: error))
     params = tx.callParams(args.sender, vmState, intrinsic)
     txBaseCost = if fork >= FkAmsterdam: TX_BASE_COST_2780.GasInt
                  else: TX_BASE_COST.GasInt
@@ -168,7 +181,7 @@ proc rpcEstimateGas*(
     let res = runComputation(params, CallResult)
     vmState.ledger.rollback(savePoint)
     if res.error.len > 0:
-      err(OutputResult(error: res.error, output: res.output))
+      err(OutputResult(error: res.error, status: res.status, output: res.output))
     else:
       ok(res)
 
@@ -211,6 +224,9 @@ proc rpcEstimateGas*(
     parentFrame: CoreDbTxRef,
     gasCap: GasInt,
 ): Result[GasInt, OutputResult] =
+  args.checkChainId(com.chainId).isOkOr:
+    return err(OutputResult(error: error))
+
   # Binary search the gas requirement, as it may be higher than the amount used
   let txFrame = parentFrame.txFrameBegin()
   defer:

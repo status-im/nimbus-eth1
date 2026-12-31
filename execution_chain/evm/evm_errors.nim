@@ -38,8 +38,11 @@ type
     InvalidJumpDest
     OutOfBounds
     InitCodeSizeExceeded
-    CodeChangedInSystemContract
     EvmInvalidParam
+    InvalidInpureContext
+    CallToProtocolVerifier
+    SelfDelegateToInvalidDelegate
+    SelfDelegateWithoutDelegation
 
   EvmErrorObj* = object
     code*: EvmErrorCode

@@ -14,7 +14,6 @@ import
   std/[sequtils, typetraits],
   pkg/[chronicles, chronos],
   ../../[helpers, cache_db, worker_desc],
-  ../delete_account,
   ./code_fetch
 
 logScope:
@@ -64,16 +63,10 @@ proc storeValidatedCodes(
 
     # Store contract code
     if 0 < code.len:
-      # Need to fetch account now for updating latest record
-      var accData = adb.getFlatAcc(cdeItem.accPath, info).valueOr:
-        return err(ECacheError)                     # cannot do much, here
-      adb.putFlatAcc(cdeItem.accPath, accData, info).isOkOr:
-        return err(ECacheError)                     # cannot do much, here
-
       # Save contract code and unlock
-      adb.delCodeLock(cdeItem.accPath,info).isOkOr: # sub-MPT not in-use anymore
-        return err(ECacheError)                     # cannot do much, here
       adb.putFlatCode(cdeItem.accPath,code, info).isOkOr:
+        return err(ECacheError)                     # cannot do much, here
+      adb.delCodeLock(cdeItem.accPath,info).isOkOr: # sub-MPT not in-use anymore
         return err(ECacheError)                     # cannot do much, here
 
     cdeItem.processed = true
@@ -101,7 +94,7 @@ proc fetchAndLockCodeList(
     # Check whether the code request for this account was cached at a
     # previous session and the corresponding data record for this account
     # has not been updated, yet.
-    if buddy.ctx.accUnproc.covered accPath.to(ItemKey):
+    if buddy.ctx.pool.sharedDownload.accUnproc.covered accPath.to(ItemKey):
       continue                                      # come back later
 
     cdeQ.add (accPath, accData.account.codeHash, false)
@@ -152,7 +145,6 @@ proc commitCodeUpdates(
 template downloadImpl(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     cdeQ: var seq[AccCodeItem];
     info: static[string];                           # Log message prefix
       ): auto =
@@ -195,7 +187,6 @@ template downloadImpl(
 template queueAndDownload(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -205,18 +196,19 @@ template queueAndDownload(
     let
       peer {.inject,used.} = $buddy.peer            # logging only
       root {.inject,used.} = stateRoot.toStr        # logging only
+      pivot  {.inject,used.} = buddy.ctx.pool.pivotNum
 
     # Collect some missing contract code addresses from cache DB
     var cdeQ = buddy.fetchAndLockCodeList(info).valueOr:
       bodyRc = typeof(bodyRc).err(error)
       break body
 
-    trace info & ": Requesting contract codes", peer, root, pivot=number,
+    trace info & ": Requesting contract codes", peer, root, pivot,
       nCode=cdeQ.len
 
     # Fetch data from network, validate and store it. The  `downloadImpl()`
     # directive will store any success in the `cdeQ[]` list.
-    buddy.downloadImpl(stateRoot, number, cdeQ, info).isOkOr:
+    buddy.downloadImpl(stateRoot, cdeQ, info).isOkOr:
       buddy.commitCodeUpdates(cdeQ, info).isOkOr:   # restore by `stoQ[]`
         bodyRc = typeof(bodyRc).err(ECacheError)
         break body                                  # oops, serious error
@@ -225,11 +217,11 @@ template queueAndDownload(
 
     let nLeft = buddy.commitCodeUpdates(cdeQ, info).valueOr:
       trace info & ": Contract code processing failed", peer, root,
-        pivot=number, syncState=($buddy.syncState), `error`=bodyRc.error
+        pivot, syncState=($buddy.syncState), `error`=bodyRc.error
       bodyRc = typeof(bodyRc).err(error)
       break body
 
-    debug info & ": Contract codes saved", peer, root, pivot=number,
+    debug info & ": Contract codes saved", peer, root, pivot,
       nCodes=(cdeQ.len-nLeft), nUnprocessed=nLeft, syncState=($buddy.syncState)
 
     bodyRc = typeof(bodyRc).ok()
@@ -256,40 +248,36 @@ template codeDownloadCommit*(
   ##
   var bodyRc = Result[void,ErrorType].err(EGeneric)
   block body:
-    if not ctx.accUnproc.synced():
-      error info & ": Cannot commit unsynced accounts ranges"
-      bodyRc = typeof(bodyRc).err(ENoDataAvailable)
+    if not ctx.pool.sharedDownload.accUnproc.synced():
+      error info & ": Cannot commit while unsynced accounts ranges"
+      bodyRc = typeof(bodyRc).err(EAccountUnsynced)
       break body
-    if ctx.accUnproc.borrowed.chunks != 0:          # clean accounts registry?
-      error info & ": Cannot update dirty unprocessed ranges",
-        nBorrowedChunks=ctx.accUnproc.borrowed.chunks
-      bodyRc = typeof(bodyRc).err(ENoDataAvailable)
+    # Check for clean accounts registry
+    if ctx.pool.sharedDownload.accUnproc.borrowed.chunks() != 0:
+      error info & ": Cannot update while processing account ranges",
+        nLockedAccountRanges=ctx.pool.sharedDownload.accUnproc.borrowed.chunks
+      bodyRc = typeof(bodyRc).err(EAccountLock)
       break body                                    # failed
 
-    let adb = ctx.pool.cacheDB
+    let
+      adb = ctx.pool.cacheDB
+      nCodeLock {.inject.} = adb.nCodeLock()
+    if 0 < nCodeLock:
+      error info & ": Cannot update while processing contract codes", nCodeLock
+      bodyRc = typeof(bodyRc).err(ECodeLock)
+      break body                                    # failed
 
     # Process missing contract codes.
     var nMissCode {.inject,used.} = 0
     for accPath in adb.walkMissingBlob():
       # Mark account deleted while leaving the record in the database.
-      discard ctx.accUnproc.unprocessed.merge(accPath.to(ItemKey))
+      discard ctx.pool.sharedDownload.accUnproc.unprocessed.merge(
+                                                      accPath.to(ItemKey))
       nMissCode.inc
       timer.yieldThread()
 
-    # Delete all accounts for contract code storage locks which should
-    # never happen in the first place.
-    let accPaths = adb.walkCodeLock.toSeq()
-    for accPath in accPaths:
-      ctx.deleteAccount(accPath, info).isOkOr:
-        bodyRc = typeof(bodyRc).err(ECacheError)
-        break body
-
-    if 0 < accPaths.len:
-      warn info & ": Cleared locked contract code accounts",
-        nMissCode, nCodeLock=accPaths.len
-    elif 0 < nMissCode:
-      debug info & ": Updated contract code accounts for re-fetch",
-        nMissCode, nCodeLock=accPaths.len
+    if 0 < nMissCode:
+      debug info & ": Updated contract code accounts for re-fetch", nMissCode
 
     bodyRc = typeof(bodyRc).ok()
     # End `block body`
@@ -299,7 +287,6 @@ template codeDownloadCommit*(
 template codeDownload*(
     buddy: SnapPeerRef;                             # Snap peer
     stateRoot: StateRoot;
-    number: BlockNumber;                            # for logging only
     info: static[string];                           # Log message prefix
       ): auto =
   ## Async/template
@@ -308,7 +295,7 @@ template codeDownload*(
   block body:
 
     while not buddy.ctrl.stopped:
-      buddy.queueAndDownload(stateRoot, number, info).isOkOr:
+      buddy.queueAndDownload(stateRoot, info).isOkOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # return error
 

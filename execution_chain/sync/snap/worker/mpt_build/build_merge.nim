@@ -21,16 +21,12 @@ import
 func encodeAccount(acc: AccBody): seq[byte] =
   ## Encode with `Account` type mode rather than `AccBody` packed
   ## transport mode used with `snap`.
-  var w = initRlpWriter()
-  w.startList 4
-  w.append acc.nonce
-  w.append acc.balance
-  w.append acc.storageRoot.Hash32
-  w.append acc.codeHash.Hash32
-  w.finish()
+  RlpBuf.encode(
+    (acc.nonce, acc.balance, acc.storageRoot.Hash32, acc.codeHash.Hash32), seq[byte]
+  )
 
 template encodeAccount(acc: Account): seq[byte] =
-  rlp.encode acc
+  RlpBuf.encode(acc, seq[byte])
 
 # ------------------------------------------------------------------------------
 # Private functions: non-recursive merge helpers
@@ -41,10 +37,10 @@ template encodeAccount(acc: Account): seq[byte] =
 proc findSubTree(
     db: NodeTrieRef;
     path: Hash32;
-      ): Result[(StopNodeRef,NibblesBuf),NibblesBuf] =
-  ## Find the start of a sub-tree relative to the `path` argument. If a leaf
-  ## node is encountered, it will be marked `mergedOk` and an a `nil` leaf
-  ## node will be returned.
+      ): Result[(NodeBaseRef,NibblesBuf),NibblesBuf] =
+  ## Find the start of a sub-tree relative to the `path` argument. This is
+  ## either a `Stop` node with the remaining path, or a `Leaf` node from the
+  ## proof nodes with the full `path`.
   ##
   var
     node = db.root
@@ -79,10 +75,10 @@ proc findSubTree(
       let w = LeafNodeRef(node)
       if w.lfPfx != pfx:
         return err(pfx)
-      return ok((nil,EmptyPath))
+      return ok((node,EmptyPath))
 
     of Stop:
-      return ok((StopNodeRef(node),pfx))
+      return ok((node,pfx))
 
   # NOTREACHED
 
@@ -175,21 +171,26 @@ proc mergeSubTree(
 
   # NOTREACHED
 
-proc makeOrGetLeaf(db: NodeTrieRef; path: Hash32): Opt[LeafNodeRef] =
-  ## Unless done jet, make a leaf on the tree with the argument path `path`.
+proc mergeLeaf(db: NodeTrieRef; path: Hash32; payload: seq[byte]): Opt[void] =
+  ## Unless done yet, make a leaf on the tree with the argument path `path`
+  ## and set its payload. A leaf node from the proof nodes at this path must
+  ## have the same payload.
   ##
   # Find sub-tree
-  let (tree,pfx) = db.findSubTree(path).valueOr:
+  let (node,pfx) = db.findSubTree(path).valueOr:
     return err()
 
-  if pfx.len == 0:
-    return ok(LeafNodeRef nil)
+  if node.kind == Leaf:                             # leaf from proof nodes
+    if LeafNodeRef(node).lfPayload != payload:
+      return err()
+    return ok()
 
-  let leaf = tree.mergeSubTree(pfx).valueOr:
+  let leaf = StopNodeRef(node).mergeSubTree(pfx).valueOr:
     return err()
 
   db.leafs.add (path, leaf)
-  ok(leaf)
+  leaf.lfPayload = payload
+  ok()
 
 {.pop.}
 
@@ -205,34 +206,22 @@ proc merge*(db: NodeTrieRef, acc: SnapAccount): Opt[void] =
   ##
   ## The function returns `true` if the account `acc` could be merged.
   ##
-  let leaf = ?db.makeOrGetLeaf(acc.accHash)
-  if not leaf.isNil:
-    leaf.lfPayload = acc.accBody.encodeAccount()
-  ok()
+  db.mergeLeaf(acc.accHash, acc.accBody.encodeAccount())
 
 proc merge*(db: NodeTrieRef, accPath: Hash32, data: Account): Opt[void] =
   ## Variant of previous `merge()`
   ##
-  let leaf = ?db.makeOrGetLeaf(accPath)
-  if not leaf.isNil:
-    leaf.lfPayload = data.encodeAccount()
-  ok()
+  db.mergeLeaf(accPath, data.encodeAccount())
 
 proc merge*(db: NodeTrieRef, sto: StorageItem): Opt[void] =
   ## Ditto for storage slots.
   ##
-  let leaf = ?db.makeOrGetLeaf(sto.slotHash)
-  if not leaf.isNil:
-    leaf.lfPayload = sto.slotData
-  ok()
+  db.mergeLeaf(sto.slotHash, sto.slotData)
 
 proc merge*(db: NodeTrieRef, key: Hash32, data: UInt256): Opt[void] =
   ## Another variant for storage slots.
   ##
-  let leaf = ?db.makeOrGetLeaf(key)
-  if not leaf.isNil:
-    leaf.lfPayload = rlp.encode(data)
-  ok()
+  db.mergeLeaf(key, RlpBuf.encode(data, seq[byte]))
 
 proc merge*(db: NodeTrieRef, key, pyl: openArray[byte]): Opt[void] =
   ## Variant of `merge()` for generic `key` and `payload` leaf argument for

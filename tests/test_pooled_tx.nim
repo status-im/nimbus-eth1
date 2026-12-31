@@ -10,6 +10,7 @@
 {.used.}
 
 import
+  std/strutils,
   stew/byteutils,
   unittest2,
   eth/common/transaction_utils,
@@ -23,6 +24,7 @@ const
   accesses  = @[AccessPair(address: source, storageKeys: @[storageKey])]
   blob      = default(KzgBlob)
   abcdef    = hexToSeqByte("abcdef")
+  digest    = hash32"010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014"
   authList  = @[Authorization(
     chainID: chainId(1),
     address: source,
@@ -153,7 +155,69 @@ proc tx8(i: int): PooledTransaction =
       versionedHashes:     @[digest],
       maxFeePerBlobGas:    10000000.u256))
 
-proc txEip7702(i: int): PooledTransaction =
+func txLegacy(i: int): Transaction =
+  Transaction(
+    txType: TxLegacy,
+    nonce: i.AccountNonce,
+    to: Opt.some recipient,
+    gasLimit: 1.GasInt,
+    gasPrice: 2.u256,
+    payload: abcdef,
+    V: 27,
+    R: 1234567890.u256,
+    S: 9876543210.u256,
+  )
+
+func tx2930(i: int): Transaction =
+  Transaction(
+    txType: TxEip2930,
+    chainId: chainId(1),
+    nonce: i.AccountNonce,
+    to: Opt.some recipient,
+    gasLimit: 123457.GasInt,
+    gasPrice: 10.u256,
+    accessList: accesses,
+    payload: abcdef,
+    V: 28,
+    R: 1234567890.u256,
+    S: 9876543210.u256,
+  )
+
+func tx1559(i: int): Transaction =
+  Transaction(
+    txType: TxEip1559,
+    chainId: chainId(1),
+    nonce: i.AccountNonce,
+    to: Opt.some recipient,
+    gasLimit: 123457.GasInt,
+    maxPriorityFeePerGas: 42.u256,
+    maxFeePerGas: 10.u256,
+    accessList: accesses,
+    payload: abcdef,
+    V: 28,
+    R: 1234567890.u256,
+    S: 9876543210.u256,
+  )
+
+func tx4844(i: int): Transaction =
+  Transaction(
+    txType: TxEip4844,
+    chainId: chainId(1),
+    nonce: i.AccountNonce,
+    to: Opt.some recipient,
+    gasLimit: 123457.GasInt,
+    maxPriorityFeePerGas: 42.u256,
+    maxFeePerGas: 10.u256,
+    accessList: accesses,
+    payload: abcdef,
+    maxFeePerBlobGas: 10000000.u256,
+    versionedHashes: @[digest],
+    V: 28,
+    R: 1234567890.u256,
+    S: 9876543210.u256,
+  )
+
+proc tx7702(i: int): PooledTransaction =
   PooledTransaction(
     tx: Transaction(
       txType:   TxEip7702,
@@ -170,12 +234,43 @@ proc txEip7702(i: int): PooledTransaction =
     )
   )
 
-template roundTrip(txFunc: untyped, i: int) =
+func tx8141(i: int): Transaction =
+  Transaction(
+    txType: TxEip8141,
+    chainId: chainId(1),
+    nonceKeys: @[],
+    nonce: 7'u64,
+    sender: source,
+    frames: @[
+      TransactionFrame(
+        mode: 1,
+        flags: 2,
+        target: Opt.some recipient,
+        gasLimit: 100.GasInt,
+        stateGasLimit: 200.GasInt,
+        value: 5.u256,
+        data: abcdef,
+      )
+    ],
+    maxFeePerGas: 10.u256,
+    maxPriorityFeePerGas: 42.u256,
+    versionedHashes: @[digest],
+  )
+
+template roundTrip(txFunc: untyped, i: int, checkTrailing: static[bool] = false) =
   let tx = txFunc(i)
-  let bytes = rlp.encode(tx)
+  let bytes = RlpBuf.encode(tx)
   let tx2 = rlp.decode(bytes, PooledTransaction)
-  let bytes2 = rlp.encode(tx2)
+  let bytes2 = RlpBuf.encode(tx2)
   check bytes == bytes2
+  when checkTrailing:
+    let bytesWithTrailing = bytes & @[1.byte, 0, 0]
+    try:
+      let txp = rlp.decode(bytesWithTrailing, PooledTransaction)
+      discard txp
+      check false
+    except MalformedRlpError as exc:
+      check "has trailing bytes" in exc.msg
 
 const
   rlpBytes0 = hexToSeqByte(slurp("pooled_tx/ptx0.rlp"))
@@ -215,11 +310,11 @@ suite "Pooled Transactions":
     roundTrip(tx7, 8)
 
   test "EIP 7702":
-    roundTrip(txEip7702, 9)
+    roundTrip(tx7702, 9)
 
   test "Network payload survive encode decode":
     let tx = tx6(10)
-    let bytes = rlp.encode(tx)
+    let bytes = RlpBuf.encode(tx)
     let zz = rlp.decode(bytes, PooledTransaction)
     check not zz.blobsBundle.isNil
     check zz.blobsBundle.proofs == tx.blobsBundle.proofs
@@ -228,13 +323,13 @@ suite "Pooled Transactions":
 
   test "No Network payload still no network payload":
     let tx = tx7(11)
-    let bytes = rlp.encode(tx)
+    let bytes = RlpBuf.encode(tx)
     let zz = rlp.decode(bytes, PooledTransaction)
     check zz.blobsBundle.isNil
 
   test "Minimal Blob tx recipient survive encode decode":
     let tx = tx8(12)
-    let bytes = rlp.encode(tx)
+    let bytes = RlpBuf.encode(tx)
     let zz = rlp.decode(bytes, PooledTransaction)
     check zz.tx.to.isSome
 
@@ -242,27 +337,27 @@ suite "Pooled Transactions":
     let txs = @[tx0(3), tx1(3), tx2(3), tx3(3), tx4(3),
                 tx5(3), tx6(3), tx7(3), tx8(3)]
 
-    let bytes = rlp.encode(txs)
+    let bytes = RlpBuf.encode(txs)
     let zz = rlp.decode(bytes, seq[PooledTransaction])
-    let bytes2 = rlp.encode(zz)
+    let bytes2 = RlpBuf.encode(zz)
     check bytes2 == bytes
 
   test "Tx List 8,7,6,5,4,3,2,1,0":
     let txs = @[tx8(3), tx7(3) , tx6(3), tx5(3), tx4(3),
                 tx3(3), tx2(3), tx1(3), tx0(3)]
 
-    let bytes = rlp.encode(txs)
+    let bytes = RlpBuf.encode(txs)
     let zz = rlp.decode(bytes, seq[PooledTransaction])
-    let bytes2 = rlp.encode(zz)
+    let bytes2 = RlpBuf.encode(zz)
     check bytes2 == bytes
 
   test "Tx List 0,5,8,7,6,4,3,2,1":
     let txs = @[tx0(3), tx5(3), tx8(3), tx7(3), tx6(3),
                 tx4(3), tx3(3), tx2(3), tx1(3)]
 
-    let bytes = rlp.encode(txs)
+    let bytes = RlpBuf.encode(txs)
     let zz = rlp.decode(bytes, seq[PooledTransaction])
-    let bytes2 = rlp.encode(zz)
+    let bytes2 = RlpBuf.encode(zz)
     check bytes2 == bytes
 
   test "EIP-155 signature":
@@ -298,7 +393,7 @@ suite "Pooled Transactions":
     let
       txs = @[
         tx0(3).tx, tx1(3).tx, tx2(3).tx, tx3(3).tx, tx4(3).tx,
-        tx5(3).tx, tx6(3).tx, tx7(3).tx, tx8(3).tx, txEip7702(3).tx]
+        tx5(3).tx, tx6(3).tx, tx7(3).tx, tx8(3).tx, tx7702(3).tx]
 
       privKey = PrivateKey.fromHex("63b508a03c3b5937ceb903af8b1b0c191012ef6eb7e9c3fb7afa94e5d214d376").expect("valid key")
       sender = privKey.toPublicKey().to(Address)
@@ -322,22 +417,22 @@ suite "Pooled Transactions":
       ptx7 = tx7(4)
       ptx8 = tx8(4)
 
-    check rlp.encode(ptx0) == rlpBytes0
-    check rlp.encode(ptx1) == rlpBytes1
-    check rlp.encode(ptx2) == rlpBytes2
-    check rlp.encode(ptx3) == rlpBytes3
-    check rlp.encode(ptx4) == rlpBytes4
-    check rlp.encode(ptx5) == rlpBytes5
-    check rlp.encode(ptx6) == rlpBytes6
-    check rlp.encode(ptx7) == rlpBytes7
-    check rlp.encode(ptx8) == rlpBytes8
+    check RlpBuf.encode(ptx0) == rlpBytes0
+    check RlpBuf.encode(ptx1) == rlpBytes1
+    check RlpBuf.encode(ptx2) == rlpBytes2
+    check RlpBuf.encode(ptx3) == rlpBytes3
+    check RlpBuf.encode(ptx4) == rlpBytes4
+    check RlpBuf.encode(ptx5) == rlpBytes5
+    check RlpBuf.encode(ptx6) == rlpBytes6
+    check RlpBuf.encode(ptx7) == rlpBytes7
+    check RlpBuf.encode(ptx8) == rlpBytes8
 
   test "PooledTransaction types":
     var ptx = rlp.decode(rlpBytes6, PooledTransaction)
-    check rlp.encode(ptx) == rlpBytes6
+    check RlpBuf.encode(ptx) == rlpBytes6
 
     ptx.blobsBundle.wrapperVersion = WrapperVersionEIP7594
-    let rlpBytes = rlp.encode(ptx)
+    let rlpBytes = RlpBuf.encode(ptx)
     let tx = rlp.decode(rlpBytes, PooledTransaction)
     check tx.tx == ptx.tx
     check tx.blobsBundle.wrapperVersion == WrapperVersionEIP7594
@@ -350,3 +445,10 @@ suite "Pooled Transactions":
       let ptx = rlp.decode(rlpBytesInvalid, PooledTransaction)
       discard ptx
 
+  test "PooledTransaction trailing bytes":
+    roundTrip(txLegacy, 1, checkTrailing = true)
+    roundTrip(tx2930, 2, checkTrailing = true)
+    roundTrip(tx1559, 3, checkTrailing = true)
+    roundTrip(tx4844, 4, checkTrailing = true)
+    roundTrip(tx7702, 5, checkTrailing = true)
+    roundTrip(tx8141, 6, checkTrailing = true)

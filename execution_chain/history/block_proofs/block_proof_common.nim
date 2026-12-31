@@ -96,7 +96,7 @@ func buildProof*(
 func buildProof*(
     beaconBlock:
       gloas.TrustedBeaconBlock | gloas.BeaconBlock | heze.TrustedBeaconBlock |
-      heze.BeaconBlock
+      heze.BeaconBlock | izar.TrustedBeaconBlock | izar.BeaconBlock
 ): Result[ExecutionBlockProofGloas, string] =
   var proof: ExecutionBlockProofGloas
   ?beaconBlock.build_proof(EXECUTION_PARENT_BLOCK_HASH_GINDEX_GLOAS, proof)

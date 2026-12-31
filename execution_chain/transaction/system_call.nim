@@ -11,10 +11,12 @@
 
 import
   ../evm/[types, state, computation, interpreter_dispatch, code_stream],
+  ../evm/protocol_verifiers,
   ../db/ledger,
   ../core/[eip8037, eip7702]
 
 from ./call_types import OutputResult
+from ../evm/message import getDelegatedCode
 
 export
   OutputResult
@@ -45,11 +47,24 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       if code.len <= 0:
         return err("No code found for builder deposit or exit requests contract")
 
-    msg.delegateTo = parseDelegationAddress(code).valueOr:
+    if vmState.fork >= FkBogota and (
+      msg.currentTarget == VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS or
+      msg.currentTarget == BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS
+    ):
+      # EIP-8483 dictates that the code must be present, or else block is invalid
+      if code.len <= 0:
+        return err("No code found for validator or builder PQ registration requests contract")
+
+    if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
+      return ok(code)
+
+    msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
       return ok(code)
 
     msg.flags.incl MsgFlags.Delegated
-    code = vmState.ledger.getCode(msg.delegateTo)
+    if vmState.balTrackerEnabled:
+      vmState.balTracker.trackAddressAccess(msg.delegateTo)
+    code = vmState.getDelegatedCode(msg.delegateTo)
 
   ok(code)
 
@@ -84,6 +99,7 @@ proc setupComputation(params: SysCallParams): Result[Computation, string] =
   # EVM called for a new transaction
   vmState.refundCounter = 0
   vmState.transientStorage.dispose()
+  vmState.vouchStorage.dispose()
   vmState.captureStart(computation, params.sender, params.to,
                        false, params.input,
                        params.gasLimit, 0.u256)
@@ -102,6 +118,7 @@ proc finishRunningComputation(c: Computation, T: type): T =
   when T is OutputResult:
     if c.isError:
       result.error = c.error.info
+      result.status = c.error.status
     result.output = move(c.output)
   elif T is void:
     discard
@@ -122,6 +139,8 @@ proc systemCall*(params: SysCallParams, T: type): T =
 
   if c.isSuccess:
     c.execCallOrCreate()
+    if c.isSuccess and c.fork >= FkBogota:
+      vmState.commitPendingDelegations()
     vmState.ledger.persist(c.fork.clearEmptyAccounts(), hold = true)
   else:
     # execCallOrCreate normally disposes the computation, dispose here too

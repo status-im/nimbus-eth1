@@ -8,7 +8,7 @@
  * at your option. This file may not be copied, modified, or distributed except according to those terms.
  */
 
-library 'status-jenkins-lib@v1.10.0'
+library 'status-jenkins-lib@v1.10.5'
 
 def failedStages = []
 
@@ -132,8 +132,14 @@ pipeline {
   }
 
   post {
+    success {
+      script {
+        if (utils.isPRBuild()) { github.notifyPR(true, uploadLog: true) }
+      }
+    }
     failure {
       script {
+        if (utils.isPRBuild()) { github.notifyPR(false, uploadLog: true) }
         if (!env.CHANGE_ID) { return }
         withCredentials([string(credentialsId: 'discord-hive-webhook', variable: 'DISCORD_WEBHOOK_URL')]) {
           withEnv([

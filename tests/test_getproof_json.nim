@@ -41,8 +41,8 @@ proc checkProofsForExistingLeafs(
 
     check:
       proofResponse.balance == account.balance
-      proofResponse.codeHash.toHash32() == db.fetchAccount(accPath)[].codeHash
-      proofResponse.storageHash.toHash32() == db.fetchStorageRoot(accPath)[]
+      proofResponse.codeHash == db.fetchAccount(accPath)[].codeHash
+      proofResponse.storageHash == db.fetchStorageRoot(accPath)[]
       verifyAccountLeafExists(stateRoot, proofResponse)
       slotProofs.len() == account.storage.len()
 
@@ -50,7 +50,7 @@ proc checkProofsForExistingLeafs(
       check:
         slotProof.key == slots[i]
         slotProof.value == account.storage[slotProof.key]
-        verifySlotLeafExists(proofResponse.storageHash.toHash32(), slotProof)
+        verifySlotLeafExists(proofResponse.storageHash, slotProof)
 
 proc checkProofsForMissingLeafs(
     genAccounts: GenesisAlloc, db: CoreDbTxRef, stateRoot: Hash32
@@ -68,7 +68,7 @@ proc checkProofsForMissingLeafs(
 
     check slotProofs.len() == 1
     if account.storage.len() > 0:
-      check verifySlotLeafMissing(proofResponse2.storageHash.toHash32(), slotProofs[0])
+      check verifySlotLeafMissing(proofResponse2.storageHash, slotProofs[0])
 
 suite "Get proof json tests":
 

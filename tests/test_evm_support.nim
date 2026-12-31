@@ -420,6 +420,55 @@ proc runCodeStreamTests() =
       check(not code.hasPrefix([0x60'u8, 0x01, 0x5b, 0x00, 0x00]))
       check(slice[2](code, 1, 2) == [0x01'u8, 0x5b])
 
+    test "readVmWord reads a full-length immediate":
+      var codeStream = CodeStream.init(@[0x61'u8, 0x12, 0x34, 0x00])
+      check(codeStream.next == Op.PUSH2)
+      check(codeStream.readVmWord(2) == 0x1234.u256)
+      check(codeStream.pc == 3)
+
+      codeStream = CodeStream.init(@[0x68'u8] & repeat(0xaa'u8, 9))
+      check(codeStream.next == Op.PUSH9)
+      check(codeStream.readVmWord(9) == UInt256.fromHex("0xaaaaaaaaaaaaaaaaaa"))
+      check(codeStream.pc == 10)
+
+    test "readVmWord pads a truncated immediate with zeros on the right":
+      # PUSH2 with one byte left: the missing byte reads as zero
+      var codeStream = CodeStream.init(@[0x61'u8, 0x12])
+      check(codeStream.next == Op.PUSH2)
+      check(codeStream.readVmWord(2) == 0x1200.u256)
+      check(codeStream.pc == 2)
+
+      # PUSH8 with three bytes left
+      codeStream = CodeStream.init(@[0x67'u8, 0x01, 0x02, 0x03])
+      check(codeStream.next == Op.PUSH8)
+      check(codeStream.readVmWord(8) == 0x0102030000000000'u64.u256)
+      check(codeStream.pc == 4)
+
+      # PUSH2 with no bytes left
+      codeStream = CodeStream.init(@[0x61'u8])
+      check(codeStream.next == Op.PUSH2)
+      check(codeStream.readVmWord(2) == 0.u256)
+      check(codeStream.pc == 1)
+
+      # PUSH9 with five bytes left
+      codeStream = CodeStream.init(@[0x68'u8, 0x11, 0x22, 0x33, 0x44, 0x55])
+      check(codeStream.next == Op.PUSH9)
+      check(codeStream.readVmWord(9) == UInt256.fromHex("0x112233445500000000"))
+      check(codeStream.pc == 6)
+
+      # PUSH32 with 31 bytes left
+      codeStream = CodeStream.init(@[0x7f'u8] & repeat(0xaa'u8, 31))
+      check(codeStream.next == Op.PUSH32)
+      check(codeStream.readVmWord(32) == UInt256.fromHex(
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00"))
+      check(codeStream.pc == 32)
+
+      # PUSH32 with no bytes left
+      codeStream = CodeStream.init(@[0x7f'u8])
+      check(codeStream.next == Op.PUSH32)
+      check(codeStream.readVmWord(32) == 0.u256)
+      check(codeStream.pc == 1)
+
 
 proc initGasMeter(startGas: GasInt): GasMeter = result.init(startGas, 0)
 

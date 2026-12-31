@@ -241,9 +241,7 @@ proc mergeLeaf[LeafType, T](
           # Remaining prefix: create new BoundaryNode pointing to the same child.
           # A collapsed branch at the end of the prefix stays collapsed.
           let newExt = BoundaryNodeRef.init(pfx, evtx.childKey, evtx.unprovenCollapse)
-          db.layersPutKey(
-            (root, local), newExt,
-            rlpEncodeExt(pfx, evtx.childKey).digestTo(HashKey))
+          db.layersPutKey((root, local), newExt, NodeKey.encodeExt(pfx, evtx.childKey))
           if evtx.unprovenCollapse:
             db.unprovenCollapses.add((root, local))
         else:

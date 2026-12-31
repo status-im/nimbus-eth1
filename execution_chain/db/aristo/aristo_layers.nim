@@ -36,7 +36,7 @@ func layersGetVtx*(db: AristoTxRef; rvid: RootedVertexID): Opt[(VertexRef, int)]
 
   Opt.none((VertexRef, int))
 
-func layersGetKey*(db: AristoTxRef; rvid: RootedVertexID): Opt[(HashKey, int)] =
+func layersGetKey*(db: AristoTxRef; rvid: RootedVertexID): Opt[(NodeKey, int)] =
   ## Find a hash key on the cache layers. An `ok()` result might contain a void
   ## hash key if it is stored on the cache that way.
   ##
@@ -50,13 +50,13 @@ func layersGetKey*(db: AristoTxRef; rvid: RootedVertexID): Opt[(HashKey, int)] =
     w.kMap.withValue(rvid, item):
       return ok((item[], w.level))
     if rvid in w.sTab:
-      return Opt.some((VOID_HASH_KEY, w.level))
+      return Opt.some((VOID_NODE_KEY, w.level))
 
-  Opt.none((HashKey, int))
+  Opt.none((NodeKey, int))
 
-func layersGetKeyOrVoid*(db: AristoTxRef; rvid: RootedVertexID): HashKey =
+func layersGetKeyOrVoid*(db: AristoTxRef; rvid: RootedVertexID): NodeKey =
   ## Simplified version of `layersGetKey()`
-  (db.layersGetKey(rvid).valueOr (VOID_HASH_KEY, 0))[0]
+  (db.layersGetKey(rvid).valueOr (VOID_NODE_KEY, 0))[0]
 
 func layersGetAccLeaf*(db: AristoTxRef; accPath: Hash32): Opt[AccLeafRef] =
   for w in db.rstack(stopAtSnapshot = true):
@@ -96,7 +96,7 @@ func layersPutVtx*(
   db.kMap.del(rvid)
 
   if db.snapshot.level.isSome():
-    db.snapshot.vtx[rvid] = (vtx, VOID_HASH_KEY, db.level)
+    db.snapshot.vtx[rvid] = (vtx, VOID_NODE_KEY, db.level)
 
 func layersPrepareUpdate[T: VertexRef](db: AristoTxRef, rvid: RootedVertexID, vtx: T): T =
   if rvid in db.sTab:
@@ -121,7 +121,7 @@ func layersUpdate*[T: BranchRef | LeafRef](
     db.kMap.del(rvid)
 
   if db.snapshot.level.isSome():
-    db.snapshot.vtx[rvid] = (VertexRef(vtx), VOID_HASH_KEY, db.level)
+    db.snapshot.vtx[rvid] = (VertexRef(vtx), VOID_NODE_KEY, db.level)
   vtx
 
 func layersResVtx*(
@@ -136,7 +136,7 @@ func layersPutKey*(
     db: AristoTxRef;
     rvid: RootedVertexID;
     vtx: BranchRef,
-    key: HashKey;
+    key: NodeKey;
       ) =
   ## Store a (potentally void) hash key on the top layer - we don't store keys
   ## for leaves since these are trivial to compute
@@ -150,7 +150,7 @@ func layersPutKey*(
     db: AristoTxRef;
     rvid: RootedVertexID;
     vtx: BoundaryNodeRef,
-    key: HashKey;
+    key: NodeKey;
       ) =
   ## Stores the live vertex so mergePayloadImpl can read pfx/childKey on split.
   let vtx = db.layersPrepareUpdate(rvid, vtx)
@@ -161,9 +161,9 @@ func layersPutKey*(
 
 func layersReserveKeys*(db: AristoTxRef, extra: int) =
   if db.kMap.len == 0 and extra > 0:
-    db.kMap = initTable[RootedVertexID, HashKey](extra)
+    db.kMap = initTable[RootedVertexID, NodeKey](extra)
 
-template layersMergeKeyInSnapshot*(db: AristoTxRef; rvid: RootedVertexID; key: HashKey) =
+template layersMergeKeyInSnapshot*(db: AristoTxRef; rvid: RootedVertexID; key: NodeKey) =
   if db.snapshot.level.isSome():
     db.snapshot.vtx.withValue(rvid, entry):
       entry[1] = key
@@ -171,7 +171,7 @@ template layersMergeKeyInSnapshot*(db: AristoTxRef; rvid: RootedVertexID; key: H
 func layersMergeKey*(
     db: AristoTxRef;
     rvid: RootedVertexID;
-    key: HashKey;
+    key: NodeKey;
       ) =
   ## Store a (potentally void) hash key on the top layer - we don't store keys
   ## for leaves since these are trivial to compute
@@ -180,7 +180,7 @@ func layersMergeKey*(
   db.layersMergeKeyInSnapshot(rvid, key)
 
 func layersResKey*(db: AristoTxRef; rvid: RootedVertexID, vtx: BranchRef) =
-  ## Shortcut for `db.layersPutKey(vid, VOID_HASH_KEY)` which resets the hash
+  ## Shortcut for `db.layersPutKey(vid, VOID_NODE_KEY)` which resets the hash
   ## key cache for the given rvid / vtx
   discard db.layersUpdate(rvid, vtx)
 
@@ -222,7 +222,7 @@ proc copyFrom*(snapshot: var Snapshot, tx: AristoTxRef) =
     tx.kMap.withValue(rvid, key):
       snapshot.vtx[rvid] = (vtx, key[], tx.level)
     do:
-      snapshot.vtx[rvid] = (vtx, VOID_HASH_KEY, tx.level)
+      snapshot.vtx[rvid] = (vtx, VOID_NODE_KEY, tx.level)
 
   for rvid, key in tx.kMap:
     snapshot.vtx.withValue(rvid, v):
@@ -248,13 +248,13 @@ proc copyUnder*(snapshot: var Snapshot, tx: AristoTxRef) =
 
     for rvid, vtx in w.sTab:
       discard snapshot.vtx.hasKeyOrPut(
-        rvid, (vtx, w.kMap.getOrDefault(rvid, VOID_HASH_KEY), w.level))
+        rvid, (vtx, w.kMap.getOrDefault(rvid, VOID_NODE_KEY), w.level))
     for k, v in w.accLeaves:
       discard snapshot.acc.hasKeyOrPut(k, (v, w.level))
     for k, v in w.stoLeaves:
       discard snapshot.sto.hasKeyOrPut(k, (v, w.level))
 
-proc mergeAndDiscard*(trg, src: var HashKey) =
+proc mergeAndDiscard*(trg, src: var NodeKey) =
   trg = src
 
 proc mergeAndReset*(trg, src: AristoTxRef) =
@@ -315,8 +315,8 @@ iterator layersWalkVtx*(
 
 iterator layersWalkKey*(
     db: AristoTxRef;
-      ): tuple[rvid: RootedVertexID, key: HashKey] =
-  ## Walk over all `(VertexID,HashKey)` pairs on the cache layers. Note that
+      ): tuple[rvid: RootedVertexID, key: NodeKey] =
+  ## Walk over all `(VertexID,NodeKey)` pairs on the cache layers. Note that
   ## entries are unsorted.
   var seen: HashSet[RootedVertexID]
   for w in db.rstack:

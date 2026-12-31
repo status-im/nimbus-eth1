@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2024-2025 Status Research & Development GmbH
+# Copyright (c) 2024-2026 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
 #    http://www.apache.org/licenses/LICENSE-2.0)
@@ -24,7 +24,7 @@ suite "Aristo blobify":
       branch = BranchRef.init(VertexID(0x334452), 0x43'u16)
       extension = ExtBranchRef.init(NibblesBuf.nibble(2), VertexID(0x55), 0x12'u16)
 
-      key = HashKey.fromBytes(repeat(0x34'u8, 32))[]
+      key = Hash32.copyFrom(repeat(0x34'u8, 32)).to(NodeKey)
 
     check:
       deblobify(blobify(leafAccount, key), VertexRef)[] == leafAccount
@@ -32,8 +32,8 @@ suite "Aristo blobify":
       deblobify(blobify(branch, key), VertexRef)[] == branch
       deblobify(blobify(extension, key), VertexRef)[] == extension
 
-      deblobify(blobify(branch, key), HashKey)[] == key
-      deblobify(blobify(extension, key), HashKey)[] == key
+      deblobify(blobify(branch, key), NodeKey)[] == key
+      deblobify(blobify(extension, key), NodeKey)[] == key
 
       deblobifyType(blobify(leafAccount, key), VertexRef)[] == AccLeaf
       deblobifyType(blobify(leafStoData, key), VertexRef)[] == StoLeaf

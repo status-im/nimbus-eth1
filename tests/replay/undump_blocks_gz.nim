@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2021-2025 Status Research & Development GmbH
+# Copyright (c) 2021-2026 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
 #    http://www.apache.org/licenses/LICENSE-2.0)
@@ -13,7 +13,7 @@ import
   eth/[common, rlp],
   nimcrypto/utils,
   ../../execution_chain/db/core_db,
-  "."/[gunzip, undump_helpers]
+  ./[gunzip, undump_helpers]
 
 # ------------------------------------------------------------------------------
 # Private helpers
@@ -31,7 +31,7 @@ proc dumpBlocksBegin*(headers: openArray[Header]): string =
   & "transaction #{headers[0].number} {headers.len}"
 
 proc dumpBlocksList*(header: Header; body: BlockBody): string =
-  & "block {rlp.encode(header).toHex} {rlp.encode(body).toHex}"
+  & "block {RlpBuf.encode(header).data().toHex} {RlpBuf.encode(body).toHex}"
 
 proc dumpBlocksEnd*: string =
   "commit"

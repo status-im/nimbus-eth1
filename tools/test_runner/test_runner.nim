@@ -165,10 +165,10 @@ proc reportExecution(
 
 proc genesisHeader(unit: UnitEnv): Result[Header, string] =
   let header = unit.genesisBlockHeader.to(Header)
-  if header.computeRlpHash != unit.genesisBlockHeader.hash:
+  if header.computeBlockHash() != unit.genesisBlockHeader.hash:
     return err(
       "genesis hash mismatch, fixture: " & $unit.genesisBlockHeader.hash &
-        ", computed: " & $header.computeRlpHash
+        ", computed: " & $header.computeBlockHash()
     )
   ok(header)
 

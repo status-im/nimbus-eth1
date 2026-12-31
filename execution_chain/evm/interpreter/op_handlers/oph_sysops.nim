@@ -16,7 +16,7 @@
 
 import
   stew/assign2,
-    ../../../core/eip8037,
+    ../../../core/[eip8037, eip7702],
   ../../evm_errors,
   ../../computation,
   ../../memory,
@@ -28,8 +28,7 @@ import
   ./oph_defs,
   ./oph_helpers,
   ../../state,
-  ../../../db/ledger,
-  ../../../constants
+  ../../../db/ledger
 
 # ------------------------------------------------------------------------------
 # Private
@@ -156,7 +155,8 @@ proc selfDestructEIP2929Op(cpt: VmCpt): EvmResultVoid =
   ok()
 
 proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
-  ## selfDestructEIP2929 (auto generated comment)
+  ## 0xff, sends the balance to the beneficiary and halts. From Bogota on it
+  ## is the `SENDALL` of EIP-4758, which never deletes the account.
   ? cpt.checkInStaticContext()
 
   let beneficiary = ? cpt.stack.popAddress()
@@ -197,66 +197,54 @@ proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
   cpt.selfDestruct(beneficiary)
   ok()
 
-proc setCodeFromOp(cpt: VmCpt): EvmResultVoid =
-  ## 0xA7, EIP8298: Code Reuse Instruction
+func isBeingCreated(cpt: VmCpt, authority: Address): bool =
+  # EIP-7851: "An account is being created from the start of its initcode,
+  # run by a `CREATE`, `CREATE2`, or contract-creation transaction, until
+  # that creation completes. Its code is then empty, so only its initcode
+  # frame and the frames reached from that frame through `DELEGATECALL` or
+  # `CALLCODE` execute with it as the current execution-context address."
+  var c = cpt
+  while c.msg.kind in {CallKind.DelegateCall, CallKind.CallCode}:
+    if c.parent.isNil:
+      return false
+    c = c.parent
+  c.msg.kind in {CallKind.Create, CallKind.Create2} and
+    c.msg.currentTarget == authority
+
+proc setSelfDelegateOp(cpt: VmCpt): EvmResultVoid =
+  ## 0xa7, EIP-7851: records an ECDSA-disabled delegation of the executing
+  ## account, written when the top-level frame ends, and exits the call
+  ## frame like `RETURN` with empty return data.
+  ? cpt.opcodeGasCost(SetSelfDelegate,
+      SETSELFDELEGATE_ACCESS_GAS,
+      reason = "EIP-7851: SetSelfDelegate")
   ? cpt.checkInStaticContext()
 
-  if cpt.msg.currentTarget in SYSTEM_CONTRACTS:
-    return err(opErr(CodeChangedInSystemContract))
+  let
+    delegateAddress = ? cpt.stack.popAddress()
+    authority = cpt.msg.currentTarget
+    beingCreated = cpt.isBeingCreated(authority)
+    code = cpt.getCode(authority)
 
-  ? cpt.stack.lsCheck(1)
+  if not beingCreated and code.parseDelegationAddress(cpt.fork).isNone:
+    return err(opErr(SelfDelegateWithoutDelegation))
+  if delegateAddress == zeroAddress:
+    return err(opErr(SelfDelegateToInvalidDelegate))
 
   let
-    source = cpt.stack.lsPeekAddress(^1)
     ledger = cpt.vmState.ledger
-    isColdAccess = not ledger.inAccessList(source)
+    indicator = @(addressToDisabledDelegation(delegateAddress))
 
-  var
-    accessGasCost = WARM_ACCESS.GasInt
+  # The creation deposits the indicator of an account being created, and
+  # charges it as a code deposit.
+  if not beingCreated:
+    let current = ledger.getPendingDelegation(authority).valueOr:
+      code.bytes()
+    if current != indicator:
+      ? cpt.gasMeter.consumeGas(SETSELFDELEGATE_WRITE_GAS,
+          "EIP-7851: SetSelfDelegate write")
 
-  if isColdAccess:
-    accessGasCost += COLD_ACCOUNT_ACCESS_8038
-  else:
-    accessGasCost += WARM_ACCESS
-
-  ? cpt.gasMeter.checkGas(accessGasCost)
-
-  if isColdAccess:
-    ledger.accessList(source)
-
-  if cpt.balTrackerEnabled:
-    cpt.vmState.balTracker.trackAddressAccess(source)
-
-  let
-    sourceCodeHash = ledger.canAdoptCode(source).valueOr:
-      ? cpt.opcodeGasCost(SetCodeFrom,
-          accessGasCost, reason = "SetCodeFrom EIP-8298")
-      cpt.stack.lsTop 0.u256
-      return ok()
-
-  accessGasCost += WARM_ACCESS
-  ? cpt.gasMeter.checkGas(accessGasCost)
-
-  let
-    currentCodeHash = ledger.getCodeHash2(cpt.msg.currentTarget)
-
-  var
-    newCodeHash = false
-
-  if currentCodeHash != sourceCodeHash:
-    accessGasCost += ACCOUNT_WRITE_8038
-    ? cpt.gasMeter.checkGas(accessGasCost)
-    newCodeHash = true
-
-  ? cpt.opcodeGasCost(SetCodeFrom,
-    accessGasCost, reason = "SetCodeFrom EIP-8298")
-
-  if newCodeHash:
-    if cpt.balTrackerEnabled:
-      cpt.vmState.balTracker.trackAdoptCode(cpt.msg.currentTarget, sourceCodeHash)
-    ledger.adoptCode(cpt.msg.currentTarget, sourceCodeHash)
-
-  cpt.stack.lsTop 1.u256
+  ledger.setPendingDelegation(authority, indicator)
   ok()
 
 # ------------------------------------------------------------------------------
@@ -315,19 +303,17 @@ const
      info: "EIP2929: Halt execution and register account for later deletion",
      exec: selfDestructEIP2929Op),
 
-
     (opCode: SelfDestruct, ## 0xff, EIP2929: self destruct, Berlin and later
      forks: VmOpAmsterdamAndLater,
      name: "selfDestructEIP8037",
-     info: "EIP8037: Halt execution and register account for later deletion",
+     info: "EIP8037: Halt execution and send the balance to the beneficiary",
      exec: selfDestructEIP8037Op),
 
-
-    (opCode: SetCodeFrom,  ## 0xA7, EIP8298: Code Reuse Instruction
+    (opCode: SetSelfDelegate, ## 0xa7, EIP-7851 The opcode updates only authority
      forks: VmOpBogotaAndLater,
-     name: "setCodeFrom",
-     info: "EIP8298: Code Reuse Instruction",
-     exec: setCodeFromOp)]
+     name: "SetSelfDelegate",
+     info: "EIP-7851: The opcode updates only authority",
+     exec: setSelfDelegateOp)]
 
 # ------------------------------------------------------------------------------
 # End

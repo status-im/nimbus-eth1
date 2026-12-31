@@ -15,7 +15,9 @@ import
   stew/byteutils,
   eth/common/[base, eth_types_rlp],
   ../engine/types,
+  ../engine/engine,
   ../engine/header_store,
+  ../op/op_frontend,
   ../../execution_api/engine_client,
   ./test_utils,
   ./test_api_backend
@@ -45,6 +47,9 @@ suite "test state verification":
         ),
       )
 
+      txSameChain =
+        TransactionArgs(to: tx.to, input: tx.input, chainId: Opt.some(1.u256))
+
       latestTag = BlockTag(kind: BlockIdentifierKind.bidAlias, alias: "latest")
 
     # load proof also loads the block
@@ -54,6 +59,7 @@ suite "test state verification":
     ts.loadCode(address, blk, contractCode)
     # this is for optimistic state fetch
     ts.loadAccessList(tx, blk, accessList)
+    ts.loadAccessList(txSameChain, blk, accessList)
 
     engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Optimistic)
     engine.setAnchor(toBlockHeader(blk).tryGet(), blk.hash, Finalized)
@@ -64,6 +70,7 @@ suite "test state verification":
       verifiedCode = waitFor frontend.eth_getCode(address, latestTag)
       verifiedSlot = waitFor frontend.eth_getStorageAt(address, slot, latestTag)
       verifiedCall = waitFor frontend.eth_call(tx, latestTag)
+      verifiedCallSameChain = waitFor frontend.eth_call(txSameChain, latestTag)
       verifiedAccessList = waitFor frontend.eth_createAccessList(tx, latestTag)
       verifiedEstimate = waitFor frontend.eth_estimateGas(tx, latestTag)
 
@@ -86,6 +93,59 @@ suite "test state verification":
         "000000000000000000000000000000000000000000000000288a82d13c3d1600".hexToSeqByte()
       verifiedAccessList.get() == accessList
       verifiedEstimate.get() <= Quantity(30000)
+      verifiedCallSameChain == verifiedCall
 
     ts.clear()
     engine.headerStore.clear()
+
+  test "calls for another chain are refused before they reach a backend":
+    let
+      address = address"0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+      latestTag = BlockTag(kind: BlockIdentifierKind.bidAlias, alias: "latest")
+
+    for chainId in [0.u256, 2.u256]:
+      let
+        tx = TransactionArgs(to: Opt.some(address), chainId: Opt.some(chainId))
+        expected = (
+          FrontendError,
+          "chainId does not match node's (have=" & $chainId & ", want=1)",
+          UNTAGGED,
+        )
+        call = waitFor frontend.eth_call(tx, latestTag)
+        accessList = waitFor frontend.eth_createAccessList(tx, latestTag)
+        estimate = waitFor frontend.eth_estimateGas(tx, latestTag)
+
+      check:
+        call.isErr() and call.error == expected
+        accessList.isErr() and accessList.error == expected
+        estimate.isErr() and estimate.error == expected
+
+  test "calls to an OP chain are checked against the chain id of the L2":
+    let
+      opEngine = RpcVerificationEngine
+        .initCore(
+          chainId = 10.u256,
+          networkId = 1.u256,
+          maxBlockWalk = 1,
+          maxWindowJumps = 1,
+          parallelBlockDownloads = 1,
+          headerStoreLen = 1,
+          accountCacheLen = 1,
+          codeCacheLen = 1,
+          storageCacheLen = 1,
+        )
+        .expect("initCore should succeed")
+      opFrontend = getOpExecutionApiFrontend(opEngine, engine)
+      latestTag = BlockTag(kind: BlockIdentifierKind.bidAlias, alias: "latest")
+      address = address"0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+      l1Tx = TransactionArgs(to: Opt.some(address), chainId: Opt.some(1.u256))
+      l2Tx = TransactionArgs(to: Opt.some(address), chainId: Opt.some(10.u256))
+      l1Call = waitFor opFrontend.eth_call(l1Tx, latestTag)
+      l2Call = waitFor opFrontend.eth_call(l2Tx, latestTag)
+
+    check:
+      l1Call.isErr()
+      l1Call.error.errMsg == "chainId does not match node's (have=1, want=10)"
+      # not refused, but this engine has no block to run the call on
+      l2Call.isErr()
+      l2Call.error.errType != FrontendError

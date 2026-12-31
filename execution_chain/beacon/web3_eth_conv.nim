@@ -13,6 +13,7 @@ import
   web3/primitives as web3types,
   web3/eth_api_types,
   web3/engine_api_types,
+  web3/transactions_conv,
   eth/common/eth_types_rlp,
   stew/byteutils,
   ../../execution_api/execution_types,
@@ -22,7 +23,8 @@ import eth/common/eth_types as common
 
 export
   primitives,
-  execution_types
+  execution_types,
+  transactions_conv
 
 type
   Web3Quantity*      = web3types.Quantity
@@ -85,6 +87,23 @@ func ethWithdrawals*(x: Opt[seq[WithdrawalV1]]):
   if x.isNone: Opt.none(seq[Withdrawal])
   else: Opt.some(ethWithdrawals x.get)
 
+func ethFrame*(x: TransactionFrameObject): common.TransactionFrame =
+  ## `mode` and `flags` must fit in a byte.
+  common.TransactionFrame(
+    mode         : uint8(x.mode.uint64),
+    flags        : uint8(x.flags.uint64),
+    target       : x.target,
+    gasLimit     : GasInt(x.executionGas),
+    stateGasLimit: GasInt(x.stateGas),
+    value        : x.value,
+    data         : x.data)
+
+func ethFrames*(x: Opt[seq[TransactionFrameObject]]): seq[common.TransactionFrame] =
+  var frames: seq[common.TransactionFrame]
+  for frame in x.get(@[]):
+    frames.add ethFrame(frame)
+  frames
+
 func ethTx*(x: Web3Tx): common.Transaction {.gcsafe, raises: [RlpError].} =
   result = rlp.decode(distinctBase x, common.Transaction)
 
@@ -97,7 +116,10 @@ func ethTxs*(list: openArray[Web3Tx]):
 func ethBlockAccessList*(
     balRlpBytes: openArray[byte]): BlockAccessListRef {.gcsafe, raises: [RlpError].} =
   let bal: BlockAccessListRef = new BlockAccessList
-  bal[] = rlp.decode(balRlpBytes, BlockAccessList)
+  var rlp = rlpFromBytes(balRlpBytes)
+  rlp.read(bal[])
+  if rlp.hasData:
+    raise newException(MalformedRlpError, "BlockAccessList has trailing bytes")
   bal
 
 func ethBlockAccessList*(
@@ -164,8 +186,18 @@ func w3Withdrawals*(x: Opt[seq[common.Withdrawal]]):
   if x.isNone: Opt.none(seq[WithdrawalV1])
   else: Opt.some(w3Withdrawals x.get)
 
+func w3Frame*(x: common.TransactionFrame): TransactionFrameObject =
+  TransactionFrameObject(
+    mode        : Web3Quantity(x.mode),
+    flags       : Web3Quantity(x.flags),
+    target      : x.target,
+    executionGas: Web3Quantity(x.gasLimit),
+    stateGas    : Web3Quantity(x.stateGasLimit),
+    value       : x.value,
+    data        : x.data)
+
 func w3Tx*(tx: common.Transaction): Web3Tx =
-  Web3Tx rlp.encode(tx)
+  Web3Tx RlpBuf.encode(tx)
 
 func w3Txs*(list: openArray[common.Transaction]): seq[Web3Tx] =
   result = newSeqOfCap[Web3Tx](list.len)

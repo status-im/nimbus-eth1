@@ -37,6 +37,7 @@ type
     firstBlockHash = 18
     blockDataRefs = 19
     contractCode = 20
+    beaconHash = 21
 
   DbKey* = object
     # The first byte stores the key type. The rest are key-specific values
@@ -157,6 +158,11 @@ func blockHashToBlockAccessListKey*(h: Hash32): DbKey {.inline.} =
 func firstBlockHashKey*(): DbKey {.inline.} =
   result.data[0] = byte ord(firstBlockHash)
   result.dataEndPos = 1
+
+func beaconHashKey*(h: Hash32): DbKey =
+  result.data[0] = byte ord(beaconHash)
+  result.data[1 .. 32] = h.data
+  result.dataEndPos = uint8 32
 
 template toOpenArray*(k: DbKey): openArray[byte] =
   k.data.toOpenArray(0, int(k.dataEndPos))

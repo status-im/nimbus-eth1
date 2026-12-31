@@ -41,7 +41,7 @@
 ##     <same layout as accLeaf entries>
 ##
 ## The kMap is implicitly embedded: `blobifyTo(vtx, key, data)` encodes the
-## HashKey inside the blob when it is valid; `deblobify(record, HashKey)`
+## NodeKey inside the blob when it is valid; `deblobify(record, NodeKey)`
 ## recovers it.  No separate kMap section is needed.
 ##
 ##  ### rvid_blob
@@ -59,13 +59,13 @@
 ## 
 ##  ### vtx_blob
 ## 
-##  Vertices are encoded using the existing `blobifyTo(vtx: VertexRef, key: HashKey, data: var VertexBuf)` 
+##  Vertices are encoded using the existing `blobifyTo(vtx: VertexRef, key: NodeKey, data: var VertexBuf)` 
 ##  from `aristo_blobify.nim`. This format is shared with the Aristo RocksDB backend.
 ## 
-##  The `HashKey` for a vertex is looked up in `kMap`; if absent, `VOID_HASH_KEY` is used. 
+##  The `NodeKey` for a vertex is looked up in `kMap`; if absent, `VOID_NODE_KEY` is used.
 ##  The key is embedded inside `vtx_blob` for branch nodes (indicated by a bit in the last byte), 
 ##  so **no separate `kMap` section is needed** — `kMap` is implicitly reconstructed on decode 
-##  via `deblobify(blob, HashKey)`.
+##  via `deblobify(blob, NodeKey)`.
 ## 
 ##  Vertex type encoding (last byte of vtx_blob):
 ## 
@@ -85,7 +85,7 @@
 ##  ### leaf_blob (accLeaves / stoLeaves)
 ## 
 ##  Account and storage leaves stored in the `accLeaves` / `stoLeaves` caches are serialized 
-##  as full `VertexRef` values using the same `blobifyTo(vtx, VOID_HASH_KEY, data)` call 
+##  as full `VertexRef` values using the same `blobifyTo(vtx, VOID_NODE_KEY, data)` call
 ##  (no embedded hash key since these are cache entries, not trie nodes requiring a key). 
 ##  On decode, `deblobify(blob, VertexRef)` reconstructs the `AccLeafRef` or `StoLeafRef` 
 ##  including the `pfx` (path prefix) field.
@@ -175,7 +175,7 @@ proc blobifyTxFrame*(tx: AristoTxRef): seq[byte] =
       buf.add 0x00'u8
     else:
       buf.add 0x01'u8
-      let key = tx.kMap.getOrDefault(rvid, VOID_HASH_KEY)
+      let key = tx.kMap.getOrDefault(rvid, VOID_NODE_KEY)
       var vtxBuf: VertexBuf
       vtx.blobifyTo(key, vtxBuf)
       buf.add vtxBuf.len.uint16.toBytesBE
@@ -189,7 +189,7 @@ proc blobifyTxFrame*(tx: AristoTxRef): seq[byte] =
     else:
       buf.add 0x01'u8
       var vtxBuf: VertexBuf
-      VertexRef(leaf).blobifyTo(VOID_HASH_KEY, vtxBuf)
+      VertexRef(leaf).blobifyTo(VOID_NODE_KEY, vtxBuf)
       buf.add vtxBuf.len.uint16.toBytesBE
       buf.add vtxBuf.data()
 
@@ -201,7 +201,7 @@ proc blobifyTxFrame*(tx: AristoTxRef): seq[byte] =
     else:
       buf.add 0x01'u8
       var vtxBuf: VertexBuf
-      VertexRef(leaf).blobifyTo(VOID_HASH_KEY, vtxBuf)
+      VertexRef(leaf).blobifyTo(VOID_NODE_KEY, vtxBuf)
       buf.add vtxBuf.len.uint16.toBytesBE
       buf.add vtxBuf.data()
 
@@ -247,7 +247,7 @@ proc deblobifyTxFrameInto*(
     pos += rvidLen
 
     if readU8(data, pos) == 0x00:
-      discard txFrame.snapshot.vtx.hasKeyOrPut(rvid, (VertexRef(nil), VOID_HASH_KEY, level))
+      discard txFrame.snapshot.vtx.hasKeyOrPut(rvid, (VertexRef(nil), VOID_NODE_KEY, level))
     else:
       let blobLen = int(readU16BE(data, pos))
       if pos + blobLen - 1 >= data.len:
@@ -255,8 +255,8 @@ proc deblobifyTxFrameInto*(
       let blobEnd = pos + blobLen - 1
       if rvid notin txFrame.snapshot.vtx:
         let vtx = ?deblobify(data.toOpenArray(pos, blobEnd), VertexRef)
-        let key = deblobify(data.toOpenArray(pos, blobEnd), HashKey)
-        txFrame.snapshot.vtx[rvid] = (vtx, key.valueOr(VOID_HASH_KEY), level)
+        let key = deblobify(data.toOpenArray(pos, blobEnd), NodeKey)
+        txFrame.snapshot.vtx[rvid] = (vtx, key.valueOr(VOID_NODE_KEY), level)
       pos += blobLen
 
   let accCount = readU32BE(data, pos)

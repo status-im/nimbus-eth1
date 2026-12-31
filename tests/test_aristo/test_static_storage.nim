@@ -241,7 +241,7 @@ suite "Aristo static storage vids":
   test "hint survives the leaf blob and a persisted reopen on RocksDB":
     let leaf = AccLeafRef.init(NibblesBuf.fromBytes(accA.data), account(1), (true, VertexID(99)), 3)
     var buf: VertexBuf
-    leaf.blobifyTo(VOID_HASH_KEY, buf)
+    leaf.blobifyTo(VOID_NODE_KEY, buf)
     let back = AccLeafRef(buf.data().deblobify(VertexRef).expect("leaf"))
     check:
       back.stoHint == 3

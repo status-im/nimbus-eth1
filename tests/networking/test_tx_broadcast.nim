@@ -7,14 +7,13 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-## Tests for tx broadcast queue behavior.
-## Verifies that a full action queue does not deadlock the per-peer
-## message dispatch loop.
+## Tests for tx gossip: receiving, fetching and relaying transactions, and
+## its limits.
 
 {.used.}
 
 import
-  std/[json, os, strutils, times],
+  std/[json, os, sequtils, strutils, times],
   unittest2,
   chronos,
   chronos/ratelimit,
@@ -26,9 +25,11 @@ import
   ../../execution_chain/core/chain/forked_chain,
   ../../execution_chain/core/tx_pool,
   ../../execution_chain/core/pooled_txs,
+  ../../execution_chain/core/pooled_txs_rlp,
   ../../execution_chain/sync/wire_protocol,
-  ../../execution_chain/conf,
-  ../transaction/tx_sender,
+  ../../execution_chain/sync/wire_protocol/eth/eth_handler,
+  ../../execution_chain/[conf, constants],
+  ../transaction/[frame_proofs, tx_sender],
   ./stubloglevel
 
 # No explicit kzg trusted-setup load here: the kzg binding lazy-loads a
@@ -42,6 +43,11 @@ const
   # A genesis template with cancun enabled and a placeholder timestamp.
   # The actual timestamp is injected at test time so syncerRunning returns false.
   baseGenesisFile = "tests/customgenesis/cancun123.json"
+
+  # Pays for the frame transactions of `makeFrameTx`.
+  framePayer = address"0x0000000000000000000000000000000000008142"
+  # PUSH1 3 PUSH1 0 PUSH1 0 APPROVE: approves payment and execution
+  framePayerCode = [0x60'u8, 0x03, 0x60, 0x00, 0x60, 0x00, 0xaa]
 
 var nextTestPort = 31000
 
@@ -80,11 +86,13 @@ type
     wire: EthWireRef
     sender: TxSender
 
-proc newBroadcastTestEnv(genesisPath = ""): BroadcastTestEnv =
+proc newBroadcastTestEnv(
+    genesisPath = "", frameTxs = false): BroadcastTestEnv =
   ## `genesisPath` lets two-node tests share the exact same genesis file
   ## (the eth handshake rejects peers with a different genesis hash).
   ## TxSender accounts are derived deterministically, so both envs fund
   ## the same accounts and keep identical genesis state.
+  ## `frameTxs` enables the fork of EIP-8141 and funds `framePayer`.
   let
     path = if genesisPath.len > 0: genesisPath
            else: writeRecentGenesis()
@@ -95,6 +103,16 @@ proc newBroadcastTestEnv(genesisPath = ""): BroadcastTestEnv =
     params = config.computeNetworkParams()
     # Create the sender first, because it funds accounts in networkParams
     sender = TxSender.new(params, 10)
+  if frameTxs:
+    params.config.pragueTime = Opt.some(0.EthTime)
+    params.config.osakaTime = Opt.some(0.EthTime)
+    params.config.amsterdamTime = Opt.some(0.EthTime)
+    params.config.bogotaTime = Opt.some(0.EthTime)
+    params.genesis.alloc[framePayer] = GenesisAccount(
+      balance: 1_000_000_000_000_000_000.u256,
+      nonce: 1,
+      code: @framePayerCode)
+  let
     com = CommonRef.new(
       newCoreDbRef DefaultDbMemory,
       params
@@ -127,167 +145,17 @@ template setupEnvPair(env1, env2: untyped) =
   var env1 = newBroadcastTestEnv(genesisPath)
   var env2 = newBroadcastTestEnv(genesisPath)
 
-const
-  MAX_ACTION_HANDLER = 512
+proc fetchDone(
+    wire: EthWireRef, peerId: NodeId, tries = 500
+): Future[bool] {.async.} =
+  ## Wait for the pooled transactions fetch of `peerId` to finish.
+  var n = 0
+  while peerId in wire.peerFetches and n < tries:
+    await sleepAsync(chronos.milliseconds(10))
+    inc n
+  peerId notin wire.peerFetches
 
-suite "Tx broadcast queue":
-
-  test "AsyncQueue.addLast blocks when full — demonstrates the deadlock pattern":
-    ## The per-peer dispatch loop in rlpx.nim awaits each message handler.
-    ## If handleTxHashesBroadcast awaits actionQueue.addLast on a full queue,
-    ## it blocks the dispatch loop, preventing PooledTransactions responses
-    ## from being read — causing universal 10-second timeouts.
-    proc runTest() {.async.} =
-      let queue = newAsyncQueue[ActionHandler](maxsize = 2)
-
-      # Fill queue with handlers that never complete
-      for i in 0 ..< 2:
-        proc blockingHandler(): Future[void] {.async: (raises: [CancelledError]).} =
-          await sleepAsync(chronos.hours(1))
-        await queue.addLast(blockingHandler)
-
-      check queue.full
-
-      # Demonstrate: addLast blocks when queue is full
-      var addCompleted = false
-      proc tryAdd() {.async: (raises: [CancelledError]).} =
-        proc handler(): Future[void] {.async: (raises: [CancelledError]).} =
-          discard
-        await queue.addLast(handler)
-        addCompleted = true
-
-      let addFut = tryAdd()
-      # Give the event loop a chance to run
-      await sleepAsync(chronos.milliseconds(50))
-      check not addCompleted  # Confirms: addLast blocks indefinitely
-
-      await addFut.cancelAndWait()
-
-    waitFor runTest()
-
-  test "Queue-full guard prevents blocking — the fix pattern":
-    ## The fix: check queue.full before calling addLast.
-    ## If full, drop the announcement instead of blocking.
-    proc runTest() {.async.} =
-      let queue = newAsyncQueue[ActionHandler](maxsize = 2)
-
-      for i in 0 ..< 2:
-        proc blockingHandler(): Future[void] {.async: (raises: [CancelledError]).} =
-          await sleepAsync(chronos.hours(1))
-        await queue.addLast(blockingHandler)
-
-      check queue.full
-
-      # The fix: check full() before addLast
-      var dropped = false
-      if queue.full:
-        dropped = true
-      else:
-        proc handler(): Future[void] {.async: (raises: [CancelledError]).} =
-          discard
-        await queue.addLast(handler)
-
-      check dropped
-
-    waitFor runTest()
-
-  test "handleTxHashesBroadcast returns immediately when action queue is full":
-    ## Integration test: with a synced chain and full action queue,
-    ## handleTxHashesBroadcast should return immediately (not block).
-    proc runTest() {.async.} =
-      setupEnvPair(env1, env2)
-
-      env2.node.startListening()
-      let connRes = await env1.node.rlpxConnect(newNode(env2.node.toENode()))
-      check connRes.isOk()
-      let peer = connRes.get()
-
-      # Verify chain appears synced (syncerRunning returns false)
-      check not env1.wire.syncerRunning()
-
-      # Stop the action loop so it doesn't consume items from the queue
-      for fut in env1.wire.actionHeartbeat:
-        await fut.cancelAndWait()
-
-      # Fill the action queue to capacity
-      for i in 0 ..< MAX_ACTION_HANDLER:
-        proc blockingHandler(): Future[void] {.async: (raises: [CancelledError]).} =
-          await sleepAsync(chronos.hours(1))
-        await env1.wire.actionQueue.addLast(blockingHandler)
-
-      check env1.wire.actionQueue.full
-
-      let queueLenBefore = env1.wire.actionQueue.len
-
-      # Create a valid tx hash announcement
-      let packet = NewPooledTransactionHashesPacket(
-        txTypes: @[2.byte],
-        txSizes: @[100.uint64],
-        txHashes: @[default(Hash32)],
-      )
-
-      # handleTxHashesBroadcast must complete within the timeout.
-      # Without the fix, it blocks on addLast indefinitely.
-      let completed = await withTimeout(
-        env1.wire.handleTxHashesBroadcast(packet, peer),
-        chronos.seconds(3)
-      )
-      check completed
-
-      # Queue should remain unchanged (handler dropped the announcement)
-      check env1.wire.actionQueue.len == queueLenBefore
-
-      await env2.close()
-      await env1.close()
-
-    waitFor runTest()
-
-  test "handleTransactionsBroadcast returns immediately when action queue is full":
-    ## Same as above but for direct transaction broadcasts.
-    proc runTest() {.async.} =
-      setupEnvPair(env1, env2)
-
-      env2.node.startListening()
-      let connRes = await env1.node.rlpxConnect(newNode(env2.node.toENode()))
-      check connRes.isOk()
-      let peer = connRes.get()
-
-      check not env1.wire.syncerRunning()
-
-      # Stop the action loop so it doesn't consume items from the queue
-      for fut in env1.wire.actionHeartbeat:
-        await fut.cancelAndWait()
-
-      for i in 0 ..< MAX_ACTION_HANDLER:
-        proc blockingHandler(): Future[void] {.async: (raises: [CancelledError]).} =
-          await sleepAsync(chronos.hours(1))
-        await env1.wire.actionQueue.addLast(blockingHandler)
-
-      check env1.wire.actionQueue.full
-
-      let queueLenBefore = env1.wire.actionQueue.len
-
-      let packet = TransactionsPacket(
-        transactions: @[],
-      )
-
-      # For TransactionsPacket, the handler returns early if len == 0
-      # even before the queue check. Use a non-empty packet to test queue path.
-      # Note: We can't easily construct a valid Transaction without signing,
-      # so we test with an empty packet which exercises the early-return path.
-      # The queue-full test for handleTransactionsBroadcast follows the
-      # same pattern as handleTxHashesBroadcast.
-      let completed = await withTimeout(
-        env1.wire.handleTransactionsBroadcast(packet, peer),
-        chronos.seconds(3)
-      )
-      check completed
-      check env1.wire.actionQueue.len == queueLenBefore
-
-      await env2.close()
-      await env1.close()
-
-    waitFor runTest()
+suite "Tx broadcast":
 
   test "repeated announcements from one peer do not grow the announcer list":
     ## `SeenObject.peers` is a `seq`, not a `HashSet` — one of these exists per
@@ -305,10 +173,9 @@ suite "Tx broadcast queue":
 
       check not env1.wire.syncerRunning()
 
-      # Keep the fetch action queued but never run: its failure paths delete
-      # the seenTransactions entry we are about to inspect.
-      for fut in env1.wire.actionHeartbeat:
-        await fut.cancelAndWait()
+      # The handler calls complete without waiting, so the fetch they start
+      # has not answered yet: its failure paths delete the seenTransactions
+      # entry we are about to inspect.
 
       let
         txHash = default(Hash32)
@@ -322,7 +189,7 @@ suite "Tx broadcast queue":
         await env1.wire.handleTxHashesBroadcast(packet, peer)
 
       check txHash in env1.wire.seenTransactions
-      check env1.wire.seenTransactions[txHash].peers == @[peer.id]
+      check env1.wire.seenTransactions.peek(txHash).get().peers == @[peer.id]
 
       await env2.close()
       await env1.close()
@@ -350,10 +217,6 @@ suite "Tx broadcast queue":
 
       check not env1.wire.syncerRunning()
 
-      # Run the fetch action by hand so we know when it has completed.
-      for fut in env1.wire.actionHeartbeat:
-        await fut.cancelAndWait()
-
       let
         txHash = default(Hash32)
         packet = NewPooledTransactionHashesPacket(
@@ -363,14 +226,11 @@ suite "Tx broadcast queue":
         )
 
       await env1.wire.handleTxHashesBroadcast(packet, peer)
-      check env1.wire.actionQueue.len == 1
       # The announcement claimed the dedupe slot.
       check txHash in env1.wire.seenTransactions
 
       # env2 holds no such transaction, so it answers with an empty list.
-      let action = await env1.wire.actionQueue.popFirst()
-      let completed = await withTimeout(action(), chronos.seconds(5))
-      check completed
+      check await env1.wire.fetchDone(peer.id)
 
       # Slot released, so a later announcement can retrigger the fetch.
       check txHash notin env1.wire.seenTransactions
@@ -380,10 +240,9 @@ suite "Tx broadcast queue":
 
     waitFor runTest()
 
-  test "tx hashes action exits early when peer is disconnecting":
-    ## Fix: the queued action checks peer.connectionState at the start
-    ## of its body. If the peer moved to Disconnecting before the action
-    ## ran (stale work for a dying peer), we must not call
+  test "fetch from a disconnecting peer exits early":
+    ## Fix: the fetch checks peer.connectionState before requesting. If the
+    ## peer is Disconnecting (stale work for a dying peer), we must not call
     ## getPooledTransactions — return immediately instead of burning the
     ## 10s request timeout.
     proc runTest() {.async.} =
@@ -396,28 +255,19 @@ suite "Tx broadcast queue":
 
       check not env1.wire.syncerRunning()
 
-      # Stop the action loop so we can inspect the queued action ourselves.
-      for fut in env1.wire.actionHeartbeat:
-        await fut.cancelAndWait()
-
       let packet = NewPooledTransactionHashesPacket(
         txTypes: @[2.byte],
         txSizes: @[100.uint64],
         txHashes: @[default(Hash32)],
       )
 
-      # Handler enqueues an action while peer is Connected.
-      await env1.wire.handleTxHashesBroadcast(packet, peer)
-      check env1.wire.actionQueue.len == 1
-
-      # Simulate the peer dying before the action runs.
+      # The peer is dying when its announcement arrives.
       peer.connectionState = Disconnecting
+      await env1.wire.handleTxHashesBroadcast(packet, peer)
 
-      # Run the queued action. Without Fix 4 it would call
-      # peer.getPooledTransactions on a dying peer and wait up to 10s.
-      let action = await env1.wire.actionQueue.popFirst()
-      let completed = await withTimeout(action(), chronos.seconds(2))
-      check completed
+      # Without the check it would call peer.getPooledTransactions on a dying
+      # peer and wait up to 10s.
+      check await env1.wire.fetchDone(peer.id, tries = 200)
 
       await env2.close()
       await env1.close()
@@ -443,11 +293,6 @@ suite "Tx broadcast queue":
 
       check not env1.wire.syncerRunning()
 
-      # Stop the action loop so we can inspect and run the queued action
-      # ourselves under a timeout.
-      for fut in env1.wire.actionHeartbeat:
-        await fut.cancelAndWait()
-
       # A single announced hash whose claimed size alone exceeds
       # SOFT_RESPONSE_LIMIT -- the batching loop can never fit it alongside
       # anything else.
@@ -457,72 +302,28 @@ suite "Tx broadcast queue":
         txHashes: @[default(Hash32)],
       )
 
+      # Pre-fix the fetch never reaches an await point, freezing the event
+      # loop. Post-fix, `i` always advances and the fetch completes quickly.
       await env1.wire.handleTxHashesBroadcast(packet, peer)
-      check env1.wire.actionQueue.len == 1
-
-      # Pre-fix: this hangs forever (no await point is ever reached), so
-      # withTimeout itself never gets a chance to fire either -- the bug is
-      # a full event-loop freeze, not a slow response. Post-fix, `i` always
-      # advances and this completes quickly.
-      let action = await env1.wire.actionQueue.popFirst()
-      let completed = await withTimeout(action(), chronos.seconds(5))
-      check completed
+      check await env1.wire.fetchDone(peer.id)
 
       await env2.close()
       await env1.close()
 
     waitFor runTest()
 
-  test "multiple action workers drain queue in parallel":
-    ## Fix 5: NUM_ACTION_WORKERS > 1 means one slow action cannot starve
-    ## subsequent actions. With a single worker, the fast action would
-    ## wait for the slow one to complete.
+  test "seen transactions cleanup works while entries are inserted":
+    ## The cleanup must not await while it iterates `seenTransactions`, as
+    ## announcement handlers insert entries meanwhile. Checks that expired
+    ## entries are removed and the inserted ones kept.
     proc runTest() {.async.} =
       let env = newBroadcastTestEnv()
 
-      var fastDone = false
-
-      proc slow(): Future[void] {.async: (raises: [CancelledError]).} =
-        await sleepAsync(chronos.seconds(2))
-      proc fast(): Future[void] {.async: (raises: [CancelledError]).} =
-        fastDone = true
-
-      await env.wire.actionQueue.addLast(slow)
-      await env.wire.actionQueue.addLast(fast)
-
-      await sleepAsync(chronos.milliseconds(200))
-      check fastDone
-
-      await env.close()
-
-    waitFor runTest()
-
-  test "periodic cleanup survives concurrent seenTransactions mutation":
-    ## Regression for the production crash:
-    ##   `len(t) == L` the length of the table changed while iterating over it
-    ##   [AssertionDefect]
-    ##
-    ## Black-box: drives the real "Periodical cleanup" action that tickerLoop
-    ## enqueues (the only cleanup entry point that exists in BOTH the buggy and
-    ## fixed trees), then runs it while another task mutates seenTransactions —
-    ## exactly as a concurrently-dispatched handleTxHashesBroadcast would.
-    ##
-    ## FAILS on the buggy code: the cleanup awaits (awaitQuota) *inside* its
-    ## `for key, seen in wire.seenTransactions` scan, so the concurrent insert
-    ## changes the table length mid-iteration and trips the pairs-iterator
-    ## assertion. PASSES after the fix: the scan is fully synchronous.
-    proc runTest() {.async.} =
-      let env = newBroadcastTestEnv()
-
-      # Take over scheduling: stop the auto-started ticker/action loops so we
-      # can enqueue exactly one cleanup action and run it ourselves.
+      # Take over scheduling: stop the auto-started ticker.
       await env.wire.tickerHeartbeat.cancelAndWait()
-      for fut in env.wire.actionHeartbeat:
-        await fut.cancelAndWait()
 
-      # Force awaitQuota to actually suspend: a capacity-1 bucket that
-      # replenishes slowly means every throttled consume yields to the event
-      # loop. On the buggy code that yield happens *inside* the table scan.
+      # A bucket of one token, refilled every 5 ms: each awaitQuota of the
+      # cleanup suspends, and the inserts below run meanwhile.
       env.wire.quota = TokenBucket.new(1, chronos.milliseconds(5))
 
       proc mkHash(i: int): Hash32 =
@@ -534,8 +335,8 @@ suite "Tx broadcast queue":
       # Populate with expired entries so the cleanup scan/deletion does work.
       let expiredAt = getTime() - initDuration(minutes = 25)
       for i in 0 ..< 32:
-        env.wire.seenTransactions[mkHash(i)] =
-          SeenObject(lastSeen: expiredAt, peers: @[])
+        env.wire.seenTransactions.put(mkHash(i),
+          SeenObject(firstSeen: expiredAt, peers: @[]))
 
       # Make tickerLoop take its cleanup branch promptly: a short (but not-yet-
       # finished) cleanupTimer is kept and fires quickly; a long brUpdateTimer
@@ -544,32 +345,30 @@ suite "Tx broadcast queue":
       env.wire.cleanupTimer = sleepAsync(chronos.milliseconds(50))
       env.wire.brUpdateTimer = sleepAsync(chronos.hours(1))
 
-      let tl = tickerLoop(env.wire)
-
-      # Wait for the cleanup action to be enqueued, then stop the ticker.
-      var waited = 0
-      while env.wire.actionQueue.len == 0 and waited < 200:
-        await sleepAsync(chronos.milliseconds(10))
-        inc waited
-      await tl.cancelAndWait()
-      check env.wire.actionQueue.len == 1
-
-      # Concurrently insert fresh entries while the cleanup action runs,
-      # mimicking a handleTxHashesBroadcast dispatch landing during a yield.
+      # Concurrently insert fresh entries while the cleanup runs, mimicking a
+      # handleTxHashesBroadcast dispatch landing during a yield.
       proc mutator() {.async: (raises: [CancelledError]).} =
         for i in 0 ..< 40:
-          await sleepAsync(chronos.milliseconds(1))
-          env.wire.seenTransactions[mkHash(1000 + i)] =
-            SeenObject(lastSeen: getTime(), peers: @[])
+          await sleepAsync(chronos.milliseconds(5))
+          env.wire.seenTransactions.put(mkHash(1000 + i),
+            SeenObject(firstSeen: getTime(), peers: @[]))
 
-      let mutatorFut = mutator()
-      let action = await env.wire.actionQueue.popFirst()
+      let
+        mutatorFut = mutator()
+        tl = tickerLoop(env.wire)
 
-      # On the buggy code this raises the AssertionDefect and the test fails.
-      # On the fixed code it completes cleanly.
-      let completed = await withTimeout(action(), chronos.seconds(5))
-      check completed
-      await mutatorFut.cancelAndWait()
+      # Wait for the cleanup to remove the last expired entry.
+      var waited = 0
+      while mkHash(31) in env.wire.seenTransactions and waited < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc waited
+      await mutatorFut
+      await tl.cancelAndWait()
+
+      for i in 0 ..< 32:
+        check mkHash(i) notin env.wire.seenTransactions
+      for i in 0 ..< 40:
+        check mkHash(1000 + i) in env.wire.seenTransactions
 
       await env.close()
 
@@ -604,6 +403,23 @@ proc makeSignedBlobTx(env: BroadcastTestEnv, nonce: AccountNonce,
     blobID: 1,
   ))
 
+proc makeFrameTx(env: BroadcastTestEnv, variant: byte): Transaction =
+  ## A frame transaction of `framePayer` with a secp256k1 proof. Those made with
+  ## another `variant` have another valid proof, and the same transaction hash.
+  Transaction(
+    txType: TxEip8141,
+    chainId: env.chain.com.chainId,
+    nonce: 1,
+    maxFeePerGas: 10_000_000_000.u256,
+    maxPriorityFeePerGas: 1_000_000_000.u256,
+    sender: framePayer,
+    frames: @[TransactionFrame(
+      mode: VERIFY_MODE,
+      flags: APPROVE_PAYMENT_FLAG + APPROVE_EXECUTION_FLAG,
+      target: Opt.some(framePayer),
+      gasLimit: 50_000)]
+  ).withSecp256k1Proofs([env.sender.getAccount(0).key], variant)
+
 proc waitForPooled(env: BroadcastTestEnv, txHash: Hash32,
                    tries = 300): Future[bool] {.async.} =
   var waited = 0
@@ -611,6 +427,15 @@ proc waitForPooled(env: BroadcastTestEnv, txHash: Hash32,
     await sleepAsync(chronos.milliseconds(10))
     inc waited
   env.txPool.contains(txHash)
+
+proc announcement(first, n: int): NewPooledTransactionHashesPacket =
+  ## `n` type 2 announcements of distinct hashes, from `first` on.
+  func hash(i: int): Hash32 =
+    keccak256([byte(i and 0xff), byte((i shr 8) and 0xff), byte(i shr 16)])
+  NewPooledTransactionHashesPacket(
+    txTypes: newSeqWith(n, 2'u8),
+    txSizes: newSeqWith(n, 100'u64),
+    txHashes: toSeq(first ..< first + n).mapIt(hash(it)))
 
 proc connectPair(env1, env2: BroadcastTestEnv): Future[Peer] {.async.} =
   ## Connect through the peer pool (like production) so the peer is
@@ -696,13 +521,295 @@ suite "Tx propagation":
       # Simulate eth_sendRawTransaction: just add to the pool.
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       # With a single peer the sqrt subset is that peer: full 0x02 send.
       check await env2.waitForPooled(txHash)
       check txHash in env1.wire.seenTransactions
-      check peer.id in env1.wire.seenTransactions[txHash].peers
+      check peer.id in env1.wire.seenTransactions.peek(txHash).get().peers
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "known transactions record the sender, new ones are imported":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      let
+        known = env1.makeSignedTx(0)
+        knownHash = computeTxHash(known.tx)
+        fresh = env1.makeSignedTx(1).tx
+      check env1.txPool.addTx(known).isOk
+
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[known.tx, fresh]), peer)
+      check:
+        # Not sent back to the peer it came from.
+        peer.id in env1.wire.seenTransactions.peek(knownHash).get().peers
+        computeTxHash(fresh) in env1.txPool
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "announcements during a running fetch are requested together after it":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # env2 serves the transactions but must not push them itself.
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      var packets: seq[NewPooledTransactionHashesPacket]
+      for nonce in 0 ..< 3:
+        let ptx = env2.makeSignedTx(AccountNonce(nonce))
+        check env2.txPool.addTx(ptx).isOk
+        packets.add NewPooledTransactionHashesPacket(
+          txTypes: @[ptx.tx.txType.byte],
+          txSizes: @[uint64(RlpBuf.len(ptx))],
+          txHashes: @[computeTxHash(ptx.tx)])
+
+      await env1.wire.handleTxHashesBroadcast(packets[0], peer)
+      let fetch = env1.wire.peerFetches.getOrDefault(peer.id)
+      check:
+        not fetch.isNil
+        fetch.pending.txHashes.len == 0  # requested
+
+      await env1.wire.handleTxHashesBroadcast(packets[1], peer)
+      await env1.wire.handleTxHashesBroadcast(packets[2], peer)
+      check fetch.pending.txHashes.len == 2  # wait for the running request
+
+      check await env1.wire.fetchDone(peer.id)
+      for packet in packets:
+        check packet.txHashes[0] in env1.txPool
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "pending announced hashes are limited per peer":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var
+        env1 = newBroadcastTestEnv(genesisPath)
+        env2 = newBroadcastTestEnv(genesisPath)
+        env3 = newBroadcastTestEnv(genesisPath)
+      let peerA = await connectPair(env1, env2)
+      env3.node.startListening()
+      await env1.node.connectToNode(newNode(env3.node.toENode()))
+      var peerB: Peer
+      for p in env1.node.peers():
+        if p != peerA:
+          peerB = p
+      check:
+        not peerA.isNil
+        not peerB.isNil
+
+      await env1.wire.handleTxHashesBroadcast(
+        announcement(0, MAX_PENDING_ANNOUNCED_PER_PEER - 1), peerA)
+
+      # One more hash of peerA fits, the second one is ignored.
+      let next = announcement(MAX_PENDING_ANNOUNCED_PER_PEER, 2)
+      await env1.wire.handleTxHashesBroadcast(next, peerA)
+      check:
+        next.txHashes[0] in env1.wire.seenTransactions
+        next.txHashes[1] notin env1.wire.seenTransactions
+
+      # Other peers are not affected.
+      await env1.wire.handleTxHashesBroadcast(next, peerB)
+      check next.txHashes[1] in env1.wire.seenTransactions
+
+      # The fetches find nothing and complete, freeing the slots.
+      check:
+        await env1.wire.fetchDone(peerA.id)
+        await env1.wire.fetchDone(peerB.id)
+
+      let later = announcement(2 * MAX_PENDING_ANNOUNCED_PER_PEER, 1)
+      await env1.wire.handleTxHashesBroadcast(later, peerA)
+      check later.txHashes[0] in env1.wire.seenTransactions
+
+      await env3.close()
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "recently rejected transactions are not imported or fetched again":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      let
+        tx = Transaction(nonce: 1)  # unsigned, so rejected
+        txHash = computeTxHash(tx)
+        packet = TransactionsPacket(transactions: @[tx])
+      await env1.wire.handleTransactionsBroadcast(packet, peer)
+      check:
+        txHash notin env1.txPool
+        txHash in env1.wire.rejectedTxs
+
+      # Skipped: a new rejection would update when it was rejected.
+      let rejectedAt = Moment.now() - chronos.minutes(1)
+      env1.wire.rejectedTxs.put(txHash, rejectedAt)
+      await env1.wire.handleTransactionsBroadcast(packet, peer)
+      check env1.wire.rejectedTxs.peek(txHash).get() == rejectedAt
+
+      # Not fetched when announced either, also once no longer seen.
+      env1.wire.seenTransactions.del(txHash)
+      await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+        txTypes: @[0'u8], txSizes: @[uint64(RlpBuf.len(tx))],
+        txHashes: @[txHash]), peer)
+      check peer.id notin env1.wire.peerFetches
+
+      # Imported, and rejected, again once rejected long enough ago.
+      env1.wire.rejectedTxs.put(txHash, Moment.now() - chronos.minutes(6))
+      await env1.wire.handleTransactionsBroadcast(packet, peer)
+      check env1.wire.rejectedTxs.peek(txHash).get() > rejectedAt
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "a frame transaction is requested and served by its payload hash":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var
+        env1 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+        env2 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # env2 serves the transaction but must not push it itself.
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        tx = env2.makeFrameTx(variant = 1)
+        txHash = computeTxHash(tx)
+        payloadHash = tx.computeWireHash
+      check:
+        payloadHash != txHash
+        env2.txPool.addTx(tx).isOk
+
+      template announce(hash: Hash32) =
+        await env1.wire.handleTxHashesBroadcast(
+          NewPooledTransactionHashesPacket(
+            txTypes: @[tx.txType.byte],
+            txSizes: @[uint64(RlpBuf.len(tx))],
+            txHashes: @[hash]), peer)
+        check await env1.wire.fetchDone(peer.id)
+
+      # The transaction hash does not identify it to peers, as the variants
+      # with other proofs share it: nothing is served for it.
+      announce(txHash)
+      check txHash notin env1.txPool
+
+      announce(payloadHash)
+      check:
+        txHash in env1.txPool
+        env1.txPool.containsWireHash(payloadHash)
+        peer.id in env1.wire.seenTransactions.peek(payloadHash).get().peers
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "a frame transaction variant is dropped and remembered by its payload hash":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var
+        env1 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+        env2 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      let
+        tx = env1.makeFrameTx(variant = 1)
+        variant = env1.makeFrameTx(variant = 2)
+        txHash = computeTxHash(tx)
+        payloadHash = tx.computeWireHash
+        variantHash = variant.computeWireHash
+      check:
+        computeTxHash(variant) == txHash
+        variantHash != payloadHash
+        env1.txPool.addTx(tx).isOk
+
+      # Pushed to the peer, which is tracked by the payload hash.
+      check:
+        await env2.waitForPooled(txHash)
+        env2.txPool.containsWireHash(payloadHash)
+        peer.id in env1.wire.seenTransactions.peek(payloadHash).get().peers
+        txHash notin env1.wire.seenTransactions
+
+      # The pool does not hold this payload, so the variant is imported, and
+      # dropped for its transaction hash.
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[variant]), peer)
+      check:
+        env1.txPool.containsWireHash(payloadHash)
+        not env1.txPool.containsWireHash(variantHash)
+        variantHash in env1.wire.rejectedTxs
+        peer.id in env1.wire.seenTransactions.peek(variantHash).get().peers
+        # Rejecting one variant does not reject another.
+        payloadHash notin env1.wire.rejectedTxs
+        txHash notin env1.wire.rejectedTxs
+
+      # Not fetched when announced either, also once no longer seen.
+      env1.wire.seenTransactions.del(variantHash)
+      await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+        txTypes: @[variant.txType.byte],
+        txSizes: @[uint64(RlpBuf.len(variant))],
+        txHashes: @[variantHash]), peer)
+      check peer.id notin env1.wire.peerFetches
+
+      # The pooled transaction itself is skipped, not rejected.
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[tx]), peer)
+      check payloadHash notin env1.wire.rejectedTxs
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "a frame transaction with a forged proof does not keep out the valid one":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var
+        env1 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+        env2 = newBroadcastTestEnv(genesisPath, frameTxs = true)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      let tx = env1.makeFrameTx(variant = 1)
+      var forged = tx
+      forged.frames[0].data[^1] = forged.frames[0].data[^1] xor 1
+      let
+        txHash = computeTxHash(tx)
+        forgedHash = forged.computeWireHash
+      check computeTxHash(forged) == txHash
+
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[forged]), peer)
+      check:
+        txHash notin env1.txPool
+        forgedHash in env1.wire.rejectedTxs
+
+      await env1.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[tx]), peer)
+      check:
+        env1.txPool.containsWireHash(tx.computeWireHash)
+        not env1.txPool.containsWireHash(forgedHash)
 
       await env2.close()
       await env1.close()
@@ -720,7 +827,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       # Delivered via 0x08 announce + GetPooledTransactions round trip.
@@ -759,7 +866,7 @@ suite "Tx propagation":
       for nonce in 0 ..< numTxs:
         let ptx = env1.makeSignedTx(nonce.AccountNonce)
         check env1.txPool.addTx(ptx).isOk
-        lastHash = ptx.tx.computeRlpHash
+        lastHash = computeTxHash(ptx.tx)
       check env1.wire.pendingTxGossip.len == numTxs
 
       # Restart the worker and time the drain. Debounce-per-flush would
@@ -779,8 +886,8 @@ suite "Tx propagation":
   test "hash announce during handshake still triggers fetch":
     ## Hive eth/NewPooledTxs regression: a peer may announce hashes right
     ## after the Status exchange, before rlpx flips the peer to Connected.
-    ## The queued fetch action must not bail out on a peer that is merely
-    ## still handshaking — only on Disconnecting/Disconnected.
+    ## The fetch must not bail out on a peer that is merely still
+    ## handshaking — only on Disconnecting/Disconnected.
     proc runTest() {.async.} =
       let genesisPath = writeRecentGenesis()
       var env1 = newBroadcastTestEnv(genesisPath)
@@ -800,7 +907,7 @@ suite "Tx propagation":
       # env2 holds the announced tx and serves GetPooledTransactions.
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the announcement arriving mid-handshake.
@@ -808,12 +915,12 @@ suite "Tx propagation":
 
       let packet = NewPooledTransactionHashesPacket(
         txTypes: @[ptx.tx.txType.byte],
-        txSizes: @[uint64(getEncodedLength(ptx))],
+        txSizes: @[uint64(RlpBuf.len(ptx))],
         txHashes: @[txHash],
       )
       await env1.wire.handleTxHashesBroadcast(packet, peer)
 
-      # The action worker must fetch the tx and pool it.
+      # The fetch must get the tx and pool it.
       check await env1.waitForPooled(txHash)
       peer.connectionState = Connected
 
@@ -846,15 +953,15 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env2.txPool.addTx(ptx).isOk
 
       # Simulate the post-failure state: the (now gone) peer A and peer B
       # are both recorded as announcers of the hash.
       let failedId = default(NodeId) # peer A, no longer connected
       let announcers = @[failedId, peerB.id]
-      env1.wire.seenTransactions[txHash] =
-        SeenObject(lastSeen: getTime(), peers: announcers)
+      env1.wire.seenTransactions.put(txHash,
+        SeenObject(firstSeen: getTime(), peers: announcers))
 
       # The carried metadata is peer A's and may be the very lie that made
       # the first fetch fail (hive: A announces the sidecar-less size).
@@ -895,17 +1002,59 @@ suite "Tx propagation":
 
       let
         ptx = env2.makeSignedBlobTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env2.txPool.addTx(ptx).isOk
 
       let packet = NewPooledTransactionHashesPacket(
         txTypes: @[ptx.tx.txType.byte],
-        txSizes: @[uint64(getEncodedLength(ptx)) - 1],
+        txSizes: @[uint64(RlpBuf.len(ptx)) - 1],
         txHashes: @[txHash])
       await env1.wire.handleTxHashesBroadcast(packet, peer)
 
       check await env1.waitForPooled(txHash)
       check peer.connectionState == ConnectionState.Connected
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "a blob tx fetched before the tx filling its nonce gap is fetched again":
+    proc runTest() {.async.} =
+      let genesisPath = writeRecentGenesis()
+      var env1 = newBroadcastTestEnv(genesisPath)
+      var env2 = newBroadcastTestEnv(genesisPath)
+
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        ptx0 = env2.makeSignedBlobTx(0)
+        ptx1 = env2.makeSignedBlobTx(1)
+        hash1 = computeTxHash(ptx1.tx)
+      check:
+        env2.txPool.addTx(ptx0).isOk
+        env2.txPool.addTx(ptx1).isOk
+
+      template announce(ptx: PooledTransaction) =
+        await env1.wire.handleTxHashesBroadcast(NewPooledTransactionHashesPacket(
+          txTypes: @[ptx.tx.txType.byte],
+          txSizes: @[uint64(RlpBuf.len(ptx))],
+          txHashes: @[computeTxHash(ptx.tx)]), peer)
+
+      # Fetched first, and rejected for the nonce gap
+      announce(ptx1)
+      var tries = 0
+      while env1.wire.seenTransactions.peek(hash1).isSome and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check hash1 notin env1.txPool
+
+      announce(ptx0)
+      check await env1.waitForPooled(computeTxHash(ptx0.tx))
+      announce(ptx1)
+      check await env1.waitForPooled(hash1)
 
       await env2.close()
       await env1.close()
@@ -924,33 +1073,13 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       let peer = await connectPair(env1, env2)
       check not peer.isNil
 
       check await env2.waitForPooled(txHash)
-
-      await env2.close()
-      await env1.close()
-
-    waitFor runTest()
-
-  test "empty pool: no announce action enqueued on connect":
-    proc runTest() {.async.} =
-      let genesisPath = writeRecentGenesis()
-      var env1 = newBroadcastTestEnv(genesisPath)
-      var env2 = newBroadcastTestEnv(genesisPath)
-
-      # Stop env1's action workers so any enqueued action would be visible.
-      for fut in env1.wire.actionHeartbeat:
-        await fut.cancelAndWait()
-
-      let peer = await connectPair(env1, env2)
-      check not peer.isNil
-
-      check env1.wire.actionQueue.len == 0
 
       await env2.close()
       await env1.close()
@@ -970,12 +1099,12 @@ suite "Tx propagation":
       # inbound handler with env1's peer handle for env2).
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
         packet = TransactionsPacket(transactions: @[ptx.tx])
       await env1.wire.handleTransactionsBroadcast(packet, peer)
 
       check await env1.waitForPooled(txHash)
-      check peer.id in env1.wire.seenTransactions[txHash].peers
+      check peer.id in env1.wire.seenTransactions.peek(txHash).get().peers
 
       # Wait past the flush debounce: env1 must not gossip the tx back,
       # so env2 (which never really had it) must not receive it.
@@ -1000,7 +1129,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
       env1.txPool.removeTx(txHash)
 
@@ -1026,7 +1155,7 @@ suite "Tx propagation":
 
       let
         ptx = env1.makeSignedTx(0)
-        txHash = ptx.tx.computeRlpHash
+        txHash = computeTxHash(ptx.tx)
       check env1.txPool.addTx(ptx).isOk
 
       peer.connectionState = Disconnecting
@@ -1036,6 +1165,308 @@ suite "Tx propagation":
         chronos.seconds(2)
       )
       check completed
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "pooled transactions are looked up for a limited number of hashes":
+    proc runTest() {.async.} =
+      let env = newBroadcastTestEnv()
+      await env.wire.txGossipHeartbeat.cancelAndWait()
+
+      let
+        ptx = env.makeSignedTx(0)
+        known = computeTxHash(ptx.tx)
+      check env.txPool.addTx(ptx).isOk
+
+      var unknown: seq[Hash32]
+      for i in 1 .. MAX_TXS_SERVE:
+        var a: array[32, byte]
+        a[0] = byte(i and 0xff)
+        a[1] = byte(i shr 8)
+        unknown.add a.to(Hash32)
+
+      # The known hash is served while it is within the lookup limit.
+      check:
+        env.wire.getPooledTransactions(
+          unknown[0 ..< MAX_TXS_SERVE - 1] & known).len == 1
+        env.wire.getPooledTransactions(unknown & known).len == 0
+
+      await env.close()
+
+    waitFor runTest()
+
+proc announcementOf(h: Hash32): NewPooledTransactionHashesPacket =
+  NewPooledTransactionHashesPacket(
+    txTypes: @[2'u8], txSizes: @[100'u64], txHashes: @[h])
+
+proc fakePeer(wire: EthWireRef, i: int): Peer =
+  ## Enough of a peer for the announcement handler. Its fetch is marked as
+  ## running, so none is started.
+  let peer = Peer(remote: Node(id: i.u256))
+  wire.peerFetches[peer.id] = PeerFetchRef(
+    pending: NewPooledTransactionHashesPacket(),
+    loop: Future[void].Raising([CancelledError]).init("fake fetch"))
+  peer
+
+suite "Seen transactions bounds":
+
+  test "seen transactions beyond the table size evict the oldest":
+    proc runTest() {.async.} =
+      let env = newBroadcastTestEnv()
+      env.wire.seenTransactions = LruCache[Hash32, SeenObject].init(4)
+
+      let peer = env.wire.fakePeer(1)
+      for n in 0 ..< 4:
+        await env.wire.handleTxHashesBroadcast(
+          announcementOf(keccak256([byte n])), peer)
+      # Announced again, which does not make it newer.
+      await env.wire.handleTxHashesBroadcast(
+        announcementOf(keccak256([byte 0])), env.wire.fakePeer(2))
+      await env.wire.handleTxHashesBroadcast(
+        announcementOf(keccak256([byte 4])), peer)
+
+      check:
+        env.wire.seenTransactions.len == 4
+        keccak256([byte 0]) notin env.wire.seenTransactions
+        keccak256([byte 1]) in env.wire.seenTransactions
+        keccak256([byte 4]) in env.wire.seenTransactions
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "announcing a seen transaction again does not extend its lifetime":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        h = keccak256([byte 1])
+      env.wire.seenTransactions.put(h, SeenObject(
+        firstSeen: getTime() - initDuration(minutes = 21), peers: @[]))
+
+      await env.wire.handleTxHashesBroadcast(
+        announcementOf(h), env.wire.fakePeer(1))
+      check h in env.wire.seenTransactions
+
+      await env.wire.cleanupSeenTransactions()
+      check h notin env.wire.seenTransactions
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "a seen transaction records a limited number of peers":
+    proc runTest() {.async.} =
+      let env = newBroadcastTestEnv()
+
+      let h = keccak256([byte 1])
+      for i in 1 .. MAX_SEEN_PEERS + 4:
+        await env.wire.handleTxHashesBroadcast(
+          announcementOf(h), env.wire.fakePeer(i))
+      check env.wire.seenTransactions.peek(h).get().peers.len == MAX_SEEN_PEERS
+
+      await env.close()
+
+    waitFor runTest()
+
+proc unsignedTxs(first, n: int): TransactionsPacket =
+  ## Distinct transactions that addTx rejects.
+  let txs = toSeq(first ..< first + n).mapIt(Transaction(nonce: it.uint64))
+  TransactionsPacket(transactions: txs)
+
+suite "Tx gossip rate limits":
+
+  test "a peer announcing faster than its rate is delayed, other peers are not":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        peerA = env.wire.fakePeer(1)
+        peerB = env.wire.fakePeer(2)
+
+      # A rate limit of 10 hashes that only the test refills.
+      let hashes = TokenBucket.new(10, ZeroDuration)
+      env.wire.peerQuotas.put(peerA.id, PeerGossipQuota(
+        txs: TokenBucket.new(10, ZeroDuration), hashes: hashes,
+        importTime: TokenBucket.new(1_000_000, ZeroDuration)))
+
+      let
+        fromA = announcement(0, 20)
+        fromB = announcement(100, 20)
+        throttled = env.wire.handleTxHashesBroadcast(fromA, peerA)
+      await env.wire.handleTxHashesBroadcast(fromB, peerB)
+      check:
+        not throttled.finished()
+        fromA.txHashes[0] notin env.wire.seenTransactions
+        fromB.txHashes[0] in env.wire.seenTransactions
+
+      hashes.replenish(10)
+      await throttled
+      check fromA.txHashes[0] in env.wire.seenTransactions
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "pushed transactions and announced hashes have separate rate limits":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        peer = env.wire.fakePeer(1)
+        txs = TokenBucket.new(10, ZeroDuration)
+      env.wire.peerQuotas.put(peer.id, PeerGossipQuota(
+        txs: txs, hashes: TokenBucket.new(10, ZeroDuration),
+        importTime: TokenBucket.new(1_000_000, ZeroDuration)))
+
+      # Uses up the transactions limit.
+      await env.wire.handleTransactionsBroadcast(unsignedTxs(0, 10), peer)
+      let throttled =
+        env.wire.handleTransactionsBroadcast(unsignedTxs(10, 1), peer)
+
+      # Announcements are not held up by it.
+      let announced = env.wire.handleTxHashesBroadcast(
+        announcementOf(keccak256([byte 1])), peer)
+      check:
+        await announced.withTimeout(chronos.seconds(5))
+        keccak256([byte 1]) in env.wire.seenTransactions
+        not throttled.finished()
+
+      txs.replenish(1)
+      await throttled
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "rejected transactions are charged to the import time budget":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        budget = TokenBucket.new(1, ZeroDuration)  # refilled by the test only
+      check budget.tryConsume(1)
+      env.wire.importBudget = budget
+
+      let running = env.wire.handleTransactionsBroadcast(
+        unsignedTxs(0, 2), env.wire.fakePeer(1))
+      await sleepAsync(chronos.milliseconds(50))
+      check not running.finished()
+
+      var tries = 0
+      while not running.finished() and tries < 100:
+        budget.replenish(1_000_000)
+        await sleepAsync(chronos.milliseconds(1))
+        inc tries
+      check running.finished()
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "a peer over its import time share is delayed, other peers are not":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        peerA = env.wire.fakePeer(1)
+        peerB = env.wire.fakePeer(2)
+        importTime = TokenBucket.new(1, ZeroDuration)  # refilled by the test only
+      check importTime.tryConsume(1)
+      env.wire.peerQuotas.put(peerA.id, PeerGossipQuota(
+        txs: TokenBucket.new(10, ZeroDuration),
+        hashes: TokenBucket.new(10, ZeroDuration),
+        importTime: importTime))
+
+      let throttled =
+        env.wire.handleTransactionsBroadcast(unsignedTxs(0, 2), peerA)
+      await env.wire.handleTransactionsBroadcast(unsignedTxs(100, 2), peerB)
+      check not throttled.finished()
+
+      var tries = 0
+      while not throttled.finished() and tries < 100:
+        importTime.replenish(1_000_000)
+        await sleepAsync(chronos.milliseconds(1))
+        inc tries
+      check throttled.finished()
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "a peer waiting for its import time share holds back no transactions":
+    proc runTest() {.async.} =
+      let
+        env = newBroadcastTestEnv()
+        peerA = env.wire.fakePeer(1)
+        peerB = env.wire.fakePeer(2)
+        importTime = TokenBucket.new(1, ZeroDuration)  # refilled by the test only
+        tx0 = env.makeSignedTx(0).tx
+        tx1 = env.makeSignedTx(1).tx
+      check importTime.tryConsume(1)
+      env.wire.peerQuotas.put(peerA.id, PeerGossipQuota(
+        txs: TokenBucket.new(10, ZeroDuration),
+        hashes: TokenBucket.new(10, ZeroDuration),
+        importTime: importTime))
+
+      # A waits after importing tx0, with tx1 still to import.
+      let throttled = env.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[tx0, tx1]), peerA)
+      check computeTxHash(tx0) in env.txPool
+
+      await env.wire.handleTransactionsBroadcast(
+        TransactionsPacket(transactions: @[tx1]), peerB)
+      check:
+        not throttled.finished()
+        computeTxHash(tx1) in env.txPool
+
+      var tries = 0
+      while not throttled.finished() and tries < 100:
+        importTime.replenish(1_000_000)
+        await sleepAsync(chronos.milliseconds(1))
+        inc tries
+      check throttled.finished()
+
+      await env.close()
+
+    waitFor runTest()
+
+  test "imports of fetched transactions are charged to the serving peer":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # env2 serves the transactions but must not push them itself.
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let importTime = TokenBucket.new(1, ZeroDuration)  # refilled by the test only
+      check importTime.tryConsume(1)
+      env1.wire.peerQuotas.put(peer.id, PeerGossipQuota(
+        txs: TokenBucket.new(10, ZeroDuration),
+        hashes: TokenBucket.new(10, ZeroDuration),
+        importTime: importTime))
+
+      let packet = NewPooledTransactionHashesPacket()
+      for nonce in 0 ..< 2:
+        let ptx = env2.makeSignedTx(AccountNonce(nonce))
+        check env2.txPool.addTx(ptx).isOk
+        packet.txTypes.add ptx.tx.txType.byte
+        packet.txSizes.add uint64(RlpBuf.len(ptx))
+        packet.txHashes.add computeTxHash(ptx.tx)
+
+      # The first import uses up the share: the fetch waits before the second.
+      await env1.wire.handleTxHashesBroadcast(packet, peer)
+      check await env1.waitForPooled(packet.txHashes[0])
+      await sleepAsync(chronos.milliseconds(50))
+      check packet.txHashes[1] notin env1.txPool
+
+      var tries = 0
+      while peer.id in env1.wire.peerFetches and tries < 100:
+        importTime.replenish(1_000_000)
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check:
+        peer.id notin env1.wire.peerFetches
+        packet.txHashes[1] in env1.txPool
 
       await env2.close()
       await env1.close()
@@ -1122,6 +1553,158 @@ suite "Stalled peer":
       check peer.connectionState in {Disconnecting, Disconnected}
 
       await proxy.server.closeWait()
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+proc waitDisconnected(peer: Peer): Future[bool] {.async.} =
+  var tries = 0
+  while peer.connectionState notin {Disconnecting, Disconnected} and
+      tries < 300:
+    await sleepAsync(chronos.milliseconds(10))
+    inc tries
+  peer.connectionState in {Disconnecting, Disconnected}
+
+suite "Tx gossip message limits":
+
+  test "Transactions with too many transactions disconnect the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # At the limit the message is processed: the transactions are marked
+      # as seen, then rejected by the pool.
+      await peer.transactions(newSeq[Transaction](MAX_TXS_BROADCAST))
+      let txHash = computeTxHash(Transaction())
+      var tries = 0
+      while txHash notin env2.wire.seenTransactions and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check:
+        txHash in env2.wire.seenTransactions
+        peer.connectionState == Connected
+
+      await peer.transactions(newSeq[Transaction](MAX_TXS_BROADCAST + 1))
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "NewPooledTransactionHashes with too many hashes disconnects the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      const n = MAX_TX_HASH_ANNOUNCE + 1
+      var hashes = newSeq[Hash32](n)
+      for i in 0 ..< n:
+        hashes[i] = keccak256([byte(i and 0xff), byte(i shr 8)])
+      await peer.newPooledTransactionHashes(
+        newSeq[byte](n), newSeq[uint64](n), hashes)
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "announcement with differing list lengths disconnects the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      await peer.newPooledTransactionHashes(
+        @[0'u8], @[100'u64, 100], @[keccak256([byte 1])])
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "PooledTransactions with too many transactions disconnects the sender":
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      await Responder(peer: peer, reqId: 1).pooledTransactions(
+        newSeq[PooledTransaction](MAX_POOLED_TXS_REQUEST + 1))
+      check await peer.waitDisconnected()
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "tx gossip is not decoded while the node is syncing":
+    proc runTest() {.async.} =
+      # The genesis timestamp is old, so the nodes count as syncing.
+      var
+        env1 = newBroadcastTestEnv(baseGenesisFile)
+        env2 = newBroadcastTestEnv(baseGenesisFile)
+      let peer = await connectPair(env1, env2)
+      check:
+        not peer.isNil
+        env2.wire.syncerRunning()
+
+      # The item counts pass the checks before decoding, the items do not
+      # decode: env2 would disconnect if it decoded them.
+      block:
+        await eth71.rlpxSendMessage(peer, TransactionMsg, @[1'u64, 2'u64])
+      block:
+        await eth71.rlpxSendMessage(peer, NewPooledTransactionHashesMsg,
+          @[2'u8], @[100'u64], @[@[1'u8, 2, 3]])
+
+      # env2 handles the messages of a peer in order, so it handled both by
+      # the time it answers this request.
+      let respOpt = await peer.getBlockHeaders(BlockHeadersRequest(
+        startBlock: BlockHashOrNumber(isHash: false, number: 0),
+        maxResults: 1), timeout = chronos.seconds(3))
+      check:
+        respOpt.isSome()
+        peer.connectionState == Connected
+
+      await env2.close()
+      await env1.close()
+
+    waitFor runTest()
+
+  test "announced transactions are fetched in requests of limited size":
+    ## The responder serves at most 256 transactions per request, so a
+    ## larger request leaves the rest unfetched.
+    proc runTest() {.async.} =
+      setupEnvPair(env1, env2)
+      let peer = await connectPair(env1, env2)
+      check not peer.isNil
+
+      # env2 serves the transactions but must not push them itself.
+      await env2.wire.txGossipHeartbeat.cancelAndWait()
+
+      let packet = NewPooledTransactionHashesPacket()
+      for acc in 0 ..< 10:
+        for nonce in 0 ..< 30:
+          let ptx = env2.makeSignedTx(AccountNonce(nonce), acc)
+          check env2.txPool.addTx(ptx).isOk
+          packet.txTypes.add ptx.tx.txType.byte
+          packet.txSizes.add uint64(RlpBuf.len(ptx))
+          packet.txHashes.add computeTxHash(ptx.tx)
+      check packet.txHashes.len > MAX_POOLED_TXS_REQUEST
+
+      await env1.wire.handleTxHashesBroadcast(packet, peer)
+
+      var tries = 0
+      while env1.txPool.len < packet.txHashes.len and tries < 300:
+        await sleepAsync(chronos.milliseconds(10))
+        inc tries
+      check env1.txPool.len == packet.txHashes.len
+
       await env2.close()
       await env1.close()
 

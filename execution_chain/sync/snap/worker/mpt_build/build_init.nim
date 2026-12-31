@@ -11,21 +11,8 @@
 
 import
   std/[sequtils, strutils, tables, typetraits],
-  pkg/[eth/trie/nibbles, stew/byteutils],
+  pkg/[eth/trie/nibbles, eth/trie/nodekeys_rlp, stew/byteutils, stew/interval_set],
   ./build_desc
-
-# ------------------------------------------------------------------------------
-# Private RLP helper
-# ------------------------------------------------------------------------------
-
-proc read(r: var Rlp, T: type HashKey): T {.gcsafe, raises: [RlpError]} =
-  ## Read a child reference of a branch or extension node: empty, a 32 byte
-  ## hash, or an embedded node of less than 32 bytes.
-  let rc =
-    if r.isList: HashKey.fromBytes(r.rawData)
-    else: HashKey.fromBytes(r.toBytes)
-  rc.valueOr:
-    raise newException(MalformedRlpError, "Invalid node link")
 
 # ------------------------------------------------------------------------------
 # Private functions: partial proof MPT constructor helpers
@@ -35,14 +22,14 @@ proc read(r: var Rlp, T: type HashKey): T {.gcsafe, raises: [RlpError]} =
 
 proc nodeStash(
     db: NodeTrieRef;                                # Needed for root node
-    rootKey: HashKey;                               # State root key
+    rootKey: NodeKey;                               # State root key
     proofNode: ProofNode;                           # Node to add
-    nodes: var Table[HashKey,NodeBaseRef];          # Collect nodes
-    links: var Table[HashKey,StopNodeRef];          # Collect open links
+    nodes: var Table[NodeKey,NodeBaseRef];          # Collect nodes
+    links: var Table[NodeKey,StopNodeRef];          # Collect open links
       ): bool =
   ## Decode a trusted rlp-encoded node and add it to the node list.
   ##
-  let selfKey = proofNode.digestToOrPlain(HashKey, rootKey).valueOr:
+  let selfKey = proofNode.digestToOrPlain(NodeKey, rootKey).valueOr:
     return false                                    # invalid node encoding
   if nodes.hasKey selfKey:                          # Already seen and listed?
     return true
@@ -70,7 +57,7 @@ proc nodeStash(
         return false
 
       else:
-        let stopKey = pyl.read HashKey
+        let stopKey = pyl.read NodeKey
         node = BranchNodeRef(
           kind:    Branch,
           xtData:  proofNode.distinctBase,
@@ -92,7 +79,7 @@ proc nodeStash(
         if not w.isEmpty:
           if 16 <= n:
             return false                            # value slot must be empty
-          let stopKey = w.read HashKey
+          let stopKey = w.read NodeKey
           let stopLink = StopNodeRef(
             kind:    Stop,
             selfKey: stopKey,
@@ -160,6 +147,19 @@ template updateProofTrie(
     BranchNodeRef(root).updateProofTrieBranch(EmptyPath, leafs)
   # Otherwise there is nothing to do
 
+proc collectStops(node: BranchNodeRef; stops: var seq[StopNodeRef]) =
+  ## Recursively collect the `Stop` nodes linked into the partial proof MPT
+  for n in 0 .. 15:
+    let down = node.brLinks[n]
+    if not down.isNil:
+      case down.kind:
+      of Stop:
+        stops.add StopNodeRef(down)
+      of Branch:
+        BranchNodeRef(down).collectStops stops
+      of Leaf:
+        discard
+
 {.pop.}
 
 # ------------------------------------------------------------------------------
@@ -174,7 +174,7 @@ proc init*[T: NodeTrieRef](
   let db = T()
   db.root = StopNodeRef(
     kind:    Stop,
-    selfKey: root.to(HashKey))
+    selfKey: root.to(NodeKey))
   db.stops[db.root.selfKey] = StopNodeRef(db.root)
   db
 
@@ -205,10 +205,10 @@ proc init*[T: NodeTrieRef](
 
   let
     db = T()
-    root = root.to(HashKey)
+    root = root.to(NodeKey)
   var
-    tmpNodes: Table[HashKey,NodeBaseRef]
-    tmpLinks: Table[HashKey,StopNodeRef]
+    tmpNodes: Table[NodeKey,NodeBaseRef]
+    tmpLinks: Table[NodeKey,StopNodeRef]
   for n in 0 ..< nodes.len:
     if not db.nodeStash(root, nodes[n], tmpNodes, tmpLinks):
       return T(nil)
@@ -221,13 +221,11 @@ proc init*[T: NodeTrieRef](
   tmpNodes.del db.root.selfKey
 
   # Build partial tree
-  let stopPairs = tmpLinks.pairs.toSeq              # table is to be modified
-  for (stopKey,stopNode) in stopPairs:
+  for (stopKey,stopNode) in tmpLinks.pairs:
     # Try to resolve the stop node on a `node` table entry
     tmpNodes.withValue(stopKey, node):
       let parent = stopNode.parent
       BranchNodeRef(parent).brLinks[stopNode.inx] = node[]
-      tmpLinks.del stopKey                          # remove from sub-MPT list
 
   # Label path prefixes and join Extensions
   db.root.updateProofTrie db.leafs
@@ -235,12 +233,23 @@ proc init*[T: NodeTrieRef](
   # Assemble right limit
   let limit = maxPath.to(ItemKey)
 
-  # Select sub-roots, links within min/max bounds
+  # Select sub-roots, links within min/max bounds. Only the stop nodes linked
+  # into the tree count. Links of proof nodes that are not part of the tree
+  # are ignored.
+  var stops: seq[StopNodeRef]
+  if db.root.kind == Branch:
+    BranchNodeRef(db.root).collectStops stops
+
   db.atRightEnd = true                              # to be falsified
-  for (key,stopNode) in tmpLinks.pairs:
-    let path = ItemKey.fromNibbles(stopNode.path, padMin)
-    if start <= path and path <= limit:
-      db.stops[key] = stopNode
+  for stopNode in stops:
+    let
+      key = stopNode.selfKey
+      rng = ItemKeyRange.fromNibbles stopNode.path
+    if start <= rng.minPt and rng.minPt <= limit:
+      if db.stops.hasKeyOrPut(key, stopNode):
+        return T(nil)                               # sub-MPT linked twice
+    elif rng.minPt < start and start <= rng.maxPt:
+      return T(nil)                                 # `start` is not proven
     else:
       # Remove stop node from parent
       BranchNodeRef(stopNode.parent).brLinks[stopNode.inx] = nil
@@ -249,7 +258,7 @@ proc init*[T: NodeTrieRef](
       # Assuming that `limit` is the right most trie path of the nodes to
       # be merged, there can be no more node paths to the right of the
       # of the `limit` if all proof paths are bounded by `limit`.
-      if limit < path:
+      if limit < rng.minPt:
         db.atRightEnd = false
 
   db
@@ -272,7 +281,7 @@ proc init*[T: NodeTrieRef](
   ##
   let
     db = T()
-    root = root.to(HashKey)
+    root = root.to(NodeKey)
 
   if nodes.len == 0:
     db.root = StopNodeRef(
@@ -282,7 +291,7 @@ proc init*[T: NodeTrieRef](
     db.stops[db.root.selfKey] = StopNodeRef(db.root)
     return db
 
-  var tmpNodes: Table[HashKey,NodeBaseRef]
+  var tmpNodes: Table[NodeKey,NodeBaseRef]
   for n in 0 ..< nodes.len:
     if not db.nodeStash(root, ProofNode(nodes[n]), tmpNodes, db.stops):
       return T(nil)

@@ -463,7 +463,7 @@ proc handleFindNodes(p: PortalProtocol, fn: FindNodesMessage): seq[byte] =
     encodeMessage(NodesMessage(total: 1, enrs: enrs))
   elif fn.distances.contains(0):
     # A request for our own record.
-    let enr = ByteList[2048](rlp.encode(p.localNode.record))
+    let enr = ByteList[2048](p.localNode.record.raw)
     encodeMessage(NodesMessage(total: 1, enrs: List[ByteList[2048], 32](@[enr])))
   else:
     let distances = fn.distances.asSeq()
@@ -1247,7 +1247,7 @@ proc lookup*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
 
@@ -1374,7 +1374,7 @@ proc contentLookup*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
 
@@ -1515,7 +1515,7 @@ proc traceContentLookup*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
     trace "Got lookup query response"
@@ -1671,7 +1671,7 @@ proc query*(
 
     let query =
       try:
-        await one(pendingQueries)
+        await race(pendingQueries)
       except ValueError:
         raiseAssert("pendingQueries should not have been empty")
     trace "Got lookup query response"

@@ -22,7 +22,6 @@ import
   ../block_proofs/block_proof_historical_roots,
   ../block_proofs/block_proof_historical_summaries
 
-from eth/common/eth_types_rlp import computeRlpHash
 from nimcrypto/hash import fromHex
 from ../../utils/utils import calcTxRoot, calcReceiptsRoot
 
@@ -198,8 +197,12 @@ proc skipRecord(f: IoHandle): Result[void, string] =
   ok()
 
 # TODO: move to some era helpers file
+template data(v: openArray[byte]): openArray[byte] =
+  v
+
 proc toCompressedRlpBytes(item: auto): seq[byte] =
-  snappy.encodeFramed(rlp.encode(item))
+  let encoded = RlpBuf.encode(item)
+  snappy.encodeFramed(encoded.data())
 
 # TODO: move to some era helpers file
 proc fromCompressedRlpBytes[T](bytes: openArray[byte], v: var T): Result[void, string] =
@@ -219,6 +222,9 @@ const
   ProofTypeHistoricalSummaries* = 0x02'u64
   ProofTypeHistoricalSummariesDeneb* = 0x03'u64
   ProofTypeHistoricalSummariesGloas* = 0x04'u64
+
+template isRlpObject*(_: type Proof): bool =
+  true
 
 func init*(_: type Proof, proof: HistoricalHashesAccumulatorProof): Proof =
   Proof(proofType: ProofTypeHistoricalHashesAccumulator, proofData: SSZ.encode(proof))
@@ -625,7 +631,9 @@ proc buildAccumulator*(f: EreFile): Result[EpochRecordCached, string] =
     let totalDifficulty = ?f.getTotalDifficulty(blockNumber)
 
     headerRecords.add(
-      HeaderRecord(blockHash: header.computeRlpHash(), totalDifficulty: totalDifficulty)
+      HeaderRecord(
+        blockHash: header.computeBlockHash(), totalDifficulty: totalDifficulty
+      )
     )
 
   ok(EpochRecordCached.init(headerRecords))
@@ -654,28 +662,28 @@ proc verifyProof(
     let decodedProof = decodeSsz(proof.proofData, BlockProofHistoricalRoots).valueOr:
       return err("Invalid BlockProofHistoricalRoots: $error")
     if not v.historicalRoots.verifyProof(
-      decodedProof, Digest(data: header.computeRlpHash().data)
+      decodedProof, Digest(data: header.computeBlockHash().data)
     ):
       return err("Invalid BlockProofHistoricalRoots: verification failed")
   elif proof.proofType == ProofTypeHistoricalSummaries:
     let decodedProof = decodeSsz(proof.proofData, BlockProofHistoricalSummaries).valueOr:
       return err("Invalid BlockProofHistoricalSummaries: $error")
     if not v.historicalSummaries.verifyProof(
-      decodedProof, Digest(data: header.computeRlpHash().data), cfg
+      decodedProof, Digest(data: header.computeBlockHash().data), cfg
     ):
       return err("Invalid BlockProofHistoricalSummaries: verification failed")
   elif proof.proofType == ProofTypeHistoricalSummariesDeneb:
     let decodedProof = decodeSsz(proof.proofData, BlockProofHistoricalSummariesDeneb).valueOr:
       return err("Invalid BlockProofHistoricalSummariesDeneb: $error")
     if not v.historicalSummaries.verifyProof(
-      decodedProof, Digest(data: header.computeRlpHash().data), cfg
+      decodedProof, Digest(data: header.computeBlockHash().data), cfg
     ):
       return err("Invalid BlockProofHistoricalSummariesDeneb: verification failed")
   elif proof.proofType == ProofTypeHistoricalSummariesGloas:
     let decodedProof = decodeSsz(proof.proofData, BlockProofHistoricalSummariesGloas).valueOr:
       return err("Invalid BlockProofHistoricalSummariesGloas: $error")
     if not v.historicalSummaries.verifyProof(
-      decodedProof, Digest(data: header.computeRlpHash().data), cfg
+      decodedProof, Digest(data: header.computeBlockHash().data), cfg
     ):
       return err("Invalid BlockProofHistoricalSummariesGloas: verification failed")
   else:
@@ -699,7 +707,7 @@ proc verify*(
     if header.txRoot != calcTxRoot(body.transactions):
       return err("Invalid transactions root: blocknumber " & $blockNumber)
 
-    if header.ommersHash != computeRlpHash(body.uncles):
+    if header.ommersHash != body.uncles.computeOmmersHash():
       return err("Invalid ommers hash: blocknumber " & $blockNumber)
 
     if not f.blockIdx.noReceipts:
@@ -715,7 +723,7 @@ proc verify*(
       let genesisBlockHash = v.genesisBlockHash.valueOr:
         return err("No genesis block hash to verify the genesis block with")
 
-      if header.computeRlpHash() != genesisBlockHash:
+      if header.computeBlockHash() != genesisBlockHash:
         return err("Invalid genesis block: does not match the network genesis block")
     elif not f.blockIdx.noProofs:
       let proof = ?getProof(f, blockNumber)
@@ -725,7 +733,7 @@ proc verify*(
       let td = ?getTotalDifficulty(f, blockNumber)
 
       headerRecords.add(
-        HeaderRecord(blockHash: header.computeRlpHash(), totalDifficulty: td)
+        HeaderRecord(blockHash: header.computeBlockHash(), totalDifficulty: td)
       )
 
   # The accumulator root is only written for files that hold pre-merge blocks

@@ -52,7 +52,6 @@ type
     status*: PayloadExecutionStatus
     latestValidHash*: Opt[Hash32]
     validationError*: Opt[string]
-    inclusionListSatisfied*: Opt[bool]
     witness*: Opt[seq[byte]] # no formal spec for this yet
 
   ForkchoiceState* = object

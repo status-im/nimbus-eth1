@@ -82,7 +82,7 @@ proc getVtxFn(db: RdbBackendRef): GetVtxFn =
 
 proc getKeyFn(db: RdbBackendRef): GetKeyFn =
   result =
-    proc(rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[(HashKey, VertexRef),AristoError] =
+    proc(rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[(NodeKey, VertexRef),AristoError] =
 
       # Fetch serialised data record
       let key = db.rdb.getKey(rvid, flags).valueOr:
@@ -99,7 +99,7 @@ proc getKeysFn(db: RdbBackendRef): GetKeysFn =
   result =
     proc(
         rvids: openArray[RootedVertexID],
-        keyvtxs: var openArray[(HashKey, VertexRef)],
+        keyvtxs: var openArray[(NodeKey, VertexRef)],
         flags: set[GetVtxFlag],
     ): Result[void,AristoError] =
       db.rdb.getKeys(rvids, keyvtxs, flags).isOkOr:
@@ -136,7 +136,7 @@ proc putBegFn(db: RdbBackendRef): PutBegFn =
 
 proc putVtxFn(db: RdbBackendRef): PutVtxFn =
   result =
-    proc(hdl: PutHdlRef; rvid: RootedVertexID; vtx: VertexRef, key: HashKey) =
+    proc(hdl: PutHdlRef; rvid: RootedVertexID; vtx: VertexRef, key: NodeKey) =
       let hdl = hdl.getSession db
       if hdl.error.isNil:
         db.rdb.putVtx(hdl.session, rvid, vtx, key).isOkOr:
@@ -243,7 +243,7 @@ iterator walkVtx*(
 
 iterator walkKey*(
     be: RdbBackendRef;
-      ): tuple[rvid: RootedVertexID, key: HashKey] =
+      ): tuple[rvid: RootedVertexID, key: NodeKey] =
   ## Variant of `walk()` iteration over the Markle hash sub-table.
   for (rvid, data) in be.rdb.walkKey:
     yield (rvid, data)

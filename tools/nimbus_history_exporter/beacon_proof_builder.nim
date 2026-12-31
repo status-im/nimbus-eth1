@@ -117,10 +117,11 @@ proc init*(
     (genesisValidatorsRoot, genesisTime) =
       if metadata.genesis.kind == GenesisMetadataKind.BakedIn:
         # Get genesis_validators_root and genesis_time from the baked-in metadata.
+        const numHeaderBytes = fixedPortionSize(BeaconStateHeader)
         let genesisHeader =
           try:
             SSZ.decode(
-              metadata.genesis.bakedBytes.toOpenArray(0, sizeof(BeaconStateHeader) - 1),
+              metadata.genesis.bakedBytes.toOpenArray(0, numHeaderBytes - 1),
               BeaconStateHeader,
             )
           except SerializationError as exc:
@@ -267,5 +268,5 @@ proc buildProof*(
     ok(summariesProof(electra.TrustedSignedBeaconBlock))
   of ConsensusFork.Fulu:
     ok(summariesProof(fulu.TrustedSignedBeaconBlock))
-  of ConsensusFork.Gloas, ConsensusFork.Heze:
+  of ConsensusFork.Gloas, ConsensusFork.Heze, ConsensusFork.Izar:
     b.gloasProof(slot, blockHash)

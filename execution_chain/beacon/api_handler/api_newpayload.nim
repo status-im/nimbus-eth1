@@ -141,12 +141,12 @@ template validateVersion(com, timestamp, payloadVersion, apiVersion, payload) =
         ": slotNumber appear before Amsterdam")
 
 template validatePayload(apiVersion, payload) =
-  if apiVersion >= Version.V2:
+  # newPayloadV2 also takes payloads from before Shanghai, which have no
+  # withdrawals. `validateVersion` requires them from Shanghai on.
+  if apiVersion >= Version.V3:
     if payload.withdrawals.isNone:
       raise invalidParams("newPayload" & $apiVersion &
         ": withdrawals is expected from execution payload")
-
-  if apiVersion >= Version.V3:
     if payload.blobGasUsed.isNone:
       raise invalidParams("newPayload" & $apiVersion &
         ": blobGasUsed is expected from execution payload")
@@ -164,7 +164,10 @@ template validatePayload(apiVersion, payload) =
 
 # https://github.com/ethereum/execution-apis/blob/40088597b8b4f48c45184da002e27ffc3c37641f/src/engine/prague.md#request
 func validateExecutionRequest(
-            requests: openArray[seq[byte]], apiVersion: Version):
+            com: CommonRef,
+            timestamp: EthTime,
+            requests: openArray[seq[byte]], 
+            apiVersion: Version):
               Opt[PayloadStatus] {.raises: [RpcResponseError].} =
   var previousRequestType = -1
   for request in requests:
@@ -182,14 +185,26 @@ func validateExecutionRequest(
         ": Empty data for request type " & $requestType)
 
     if apiVersion >= Version.V5:
-      if requestType notin [
-        DEPOSIT_REQUEST_TYPE,
-        WITHDRAWAL_REQUEST_TYPE,
-        CONSOLIDATION_REQUEST_TYPE,
-        BUILDER_DEPOSIT_REQUEST_TYPE,
-        BUILDER_EXIT_REQUEST_TYPE]:
-        return Opt.some(invalidStatus(
-          "newPayload" & $apiVersion & ": Invalid execution request type" & $requestType))
+      if com.isBogotaOrLater(timestamp):
+        if requestType notin [
+            DEPOSIT_REQUEST_TYPE,
+            WITHDRAWAL_REQUEST_TYPE,
+            CONSOLIDATION_REQUEST_TYPE,
+            BUILDER_DEPOSIT_REQUEST_TYPE,
+            BUILDER_EXIT_REQUEST_TYPE,
+            VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
+            BUILDER_PQ_REGISTRATION_REQUEST_TYPE]:
+          return Opt.some(invalidStatus(
+            "newPayload" & $apiVersion & ": Invalid execution request type" & $requestType))
+      else:
+        if requestType notin [
+            DEPOSIT_REQUEST_TYPE,
+            WITHDRAWAL_REQUEST_TYPE,
+            CONSOLIDATION_REQUEST_TYPE,
+            BUILDER_DEPOSIT_REQUEST_TYPE,
+            BUILDER_EXIT_REQUEST_TYPE]:
+          return Opt.some(invalidStatus(
+            "newPayload" & $apiVersion & ": Invalid execution request type" & $requestType))
     else:
       if requestType notin [
         DEPOSIT_REQUEST_TYPE,
@@ -225,7 +240,11 @@ proc newPayload*(ben: BeaconEngineRef,
       raise invalidParams("newPayload" & $apiVersion &
         ": executionRequests is expected from execution payload")
 
-    let res = validateExecutionRequest(executionRequests.value, apiVersion)
+    let res = validateExecutionRequest(
+                ben.com, 
+                payload.timestamp.EthTime, 
+                executionRequests.value, 
+                apiVersion)
     if res.isSome:
       return res.value
 

@@ -14,6 +14,7 @@ import
   chronicles,
   eth/common/[addresses, headers],
   web3/eth_api_types,
+  web3/transactions_conv,
   ../transaction,
   ../transaction/call_common,
   ../common/evmforks,
@@ -26,18 +27,26 @@ const
 func sender*(args: TransactionArgs): Address =
   args.source.get(ZeroAddr)
 
-func txType(n: TransactionArgs): TxType =
-  if n.frames.isSome or n.signatures.isSome:
-    return TxEip8141
-  if n.authorizationList.isSome:
-    return TxEip7702
-  if n.blobVersionedHashes.isSome:
-    return TxEip4844
-  if n.maxFeePerGas.isSome or n.maxPriorityFeePerGas.isSome:
-    return TxEip1559
-  if n.accessList.isSome:
-    return TxEip2930
-  TxLegacy
+func checkChainId*(args: TransactionArgs, chainId: ChainId): Result[void, string] =
+  ## Refuses a call or transaction for another chain. `toTransaction` can't do
+  ## this: the verified proxy runs OP calls with the chain config of the L1.
+  let requestedChainId = args.chainId.get(chainId)
+  if requestedChainId != chainId:
+    return err("chainId does not match node's (have=" & $requestedChainId &
+      ", want=" & $chainId & ")")
+  ok()
+
+func checkRecipient*(args: TransactionArgs): Result[void, string] =
+  ## Blob and set code transactions can't create a contract (EIP-4844, EIP-7702).
+  if args.to.isNone:
+    case args.txType
+    of TxEip4844:
+      return err("blob transaction without a to address")
+    of TxEip7702:
+      return err("set code transaction without a to address")
+    else:
+      discard
+  ok()
 
 proc toTransaction*(vmState: BaseVMState,
                     args: TransactionArgs,
@@ -54,8 +63,8 @@ proc toTransaction*(vmState: BaseVMState,
   if args.authorizationList.isSome and vmState.fork < FkPrague:
     return err("authorizationList field before Prague")
 
-  if (args.frames.isSome or args.signatures.isSome) and vmState.fork < FkBogota:
-    return err("frames or signatures field before Bogota")
+  if (args.frames.isSome) and vmState.fork < FkBogota:
+    return err("frames field before Bogota")
 
   # Reject invalid combinations of pre- and post-1559 fee styles
   if args.gasPrice.isSome and
@@ -68,10 +77,18 @@ proc toTransaction*(vmState: BaseVMState,
   if args.blobVersionedHashes.isSome and args.blobVersionedHashes.get.len == 0:
     return err("blob transaction missing blob hashes")
 
+  ? args.checkRecipient()
+
+  # A frame transaction's max fee is a total budget, not a per gas cap
   let
+    isFrameTx = args.frames.isSome
     baseFee = vmState.blockCtx.baseFeePerGas
-    feeCap = args.gasPrice.get(args.maxFeePerGas.get(0.u256))
-    tipCap = args.gasPrice.get(args.maxPriorityFeePerGas.get(0.u256))
+    feeCap =
+      if isFrameTx: 0.u256
+      else: args.gasPrice.get(args.maxFeePerGas.get(0.u256))
+    tipCap =
+      if isFrameTx: 0.u256
+      else: args.gasPrice.get(args.maxPriorityFeePerGas.get(0.u256))
   if not feeCap.isZero or not tipCap.isZero:
     if tipCap > feeCap:
       return err("max priority fee per gas higher than max fee per gas")
@@ -97,31 +114,14 @@ proc toTransaction*(vmState: BaseVMState,
   if not feeCap.isZero and gasLimit.u256 > high(UInt256) div feeCap:
     return err("insufficient funds for gas * price: required balance exceeds 256 bits")
 
-  template versionedHashes(args: TransactionArgs): seq[VersionedHash] =
-    if args.blobVersionedHashes.isSome:
-      args.blobVersionedHashes.get
-    else:
-      @[]
+  for frame in args.frames.get(@[]):
+    # TODO: drop this check once nim-web3 decodes mode and flags as uint8.
+    if frame.mode.uint64 > high(uint8) or frame.flags.uint64 > high(uint8):
+      return err("frame mode or flags out of range")
 
-  ok(Transaction(
-    txType:               txType(args),
-    chainId:              args.chainId.get(0.u256),
-    nonce:                args.nonce.get(0.Quantity).AccountNonce,
-    gasPrice:             args.gasPrice.get(0.u256),
-    maxPriorityFeePerGas: args.maxPriorityFeePerGas.get(0.u256),
-    maxFeePerGas:         args.maxFeePerGas.get(0.u256),
-    gasLimit:             gasLimit,
-    to:                   args.to,
-    value:                args.value.get(0.u256),
-    payload:              args.payload(),
-    accessList:           args.accessList.get(@[]),
-    maxFeePerBlobGas:     args.maxFeePerBlobGas.get(0.u256),
-    versionedHashes:      args.versionedHashes,
-    authorizationList:    args.authorizationList.get(@[]),
-    sender:               args.sender,
-    frames:               args.frames.get(@[]),
-    signatures:           args.signatures.get(@[]),
-    nonceKeys:            args.nonceKeys.get(@[]),
-  ))
+  var tx = to(args, Transaction)
+  tx.gasLimit = gasLimit
+
+  ok(tx)
 
 {.pop.}

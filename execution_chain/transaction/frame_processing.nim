@@ -20,51 +20,15 @@ import
   ../evm/precompiles,
   ../evm/computation,
   ../evm/interpreter_dispatch,
+  ../evm/protocol_verifiers,
   ../core/eip8141,
-   ./call_types
+  ./call_types,
+  ./frame_default_code
 
 from ../core/eip4844 import getBlobBaseFee, getTotalBlobGas
 from ../core/eip7702 import parseDelegationAddress
 from ../core/eip8037 import CREATE_ACCOUNT_STATE_GAS
-from ../core/keyed_nonces import checkNonceSet
-
-proc executeDefaultVerifyCode(vmState: BaseVMState,
-                              frame: TransactionFrame,
-                              resolvedTarget: Address): EvmResult[bool] =
-  let
-    allowedScope = frame.flags.uint and APPROVE_SCOPE_MASK
-    tx = vmState.txCtx.tx
-
-  # The frame is not allowed to approve anything.
-  if allowedScope == 0:
-    return ok(false)
-
-  let signatureIndex = if (APPROVE_EXECUTION_FLAG and allowedScope) != 0: 0 else: 1
-
-  # There is no signature entry at the authorizing index.
-  if tx.signatures.len <= signatureIndex:
-    return ok(false)
-
-  let
-    signature = tx.signatures[signatureIndex]
-
-  # Only a protocol-validated secp256k1 signature authorizes.
-  if signature.scheme != SCHEME_SECP256K1:
-    return ok(false)
-
-  # The signature must cover the canonical signature hash.
-  if signature.msg.len != 0:
-    return ok(false)
-
-  # The signature must come from the frame's resolved target.
-  if vmState.frameCtx.resolvedSigners[signatureIndex] != resolvedTarget:
-    return ok(false)
-
-  let approved = ? vmState.attemptApproval(frame, allowedScope, resolvedTarget)
-  if not approved:
-    return ok(false)
-
-  ok(true)
+from ../evm/message import getDelegatedCode
 
 func gasAccountCheck(ledger: LedgerRef; address: Address): GasInt =
   if not ledger.inAccessList(address):
@@ -89,7 +53,12 @@ proc resolveDelegatedCodeAddress(vmState: BaseVMState,
   let
     ledger = vmState.ledger
     code = ledger.getCode(msg.codeAddress)
-    delegateTo = parseDelegationAddress(code).valueOr:
+
+  if msg.codeAddress in PROTOCOL_VERIFIERS:
+    return ok(code)
+
+  let
+    delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
       return ok(code)
     accessGas = ledger.gasAccountCheck(delegateTo)
 
@@ -99,12 +68,13 @@ proc resolveDelegatedCodeAddress(vmState: BaseVMState,
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(delegateTo)
-  ok(vmState.readOnlyLedger.getCode(delegateTo))
+  ok(vmState.getDelegatedCode(delegateTo))
 
 proc createEVMFromFrame(vmState: BaseVMState,
                         frame: TransactionFrame,
                         gasMeter: var GasMeter,
-                        resolvedTarget: Address): EvmResult[Computation] =
+                        resolvedTarget: Address,
+                        runsDefaultCode: bool): EvmResult[Computation] =
   let
     ledger = vmState.ledger
 
@@ -112,7 +82,7 @@ proc createEVMFromFrame(vmState: BaseVMState,
     ? vmState.chargeFrameStateGas(CREATE_ACCOUNT_STATE_GAS, "create EVM from frame")
 
   let
-    isStaticFrame = frame.mode == VERIFY_MODE or frame.mode == ASSERT_MODE
+    isStaticFrame = frame.mode == VERIFY_MODE
     msg = Message(
       kind:              CallKind.Call,
       gas:               0,
@@ -128,7 +98,10 @@ proc createEVMFromFrame(vmState: BaseVMState,
 
   msg.borrowData(frame.data)
   let
-    code = ? resolveDelegatedCodeAddress(vmState, msg, gasMeter)
+    # A keyed account's indicator is not followed: nothing is loaded from
+    # `DEFAULT_ACCOUNT`, so it is not accessed.
+    code = if runsDefaultCode: CodeBytesRef()
+           else: ? resolveDelegatedCodeAddress(vmState, msg, gasMeter)
     evm = newComputation(vmState, false, msg, gasMeter, code)
 
   vmState.captureStart(evm, vmState.txCtx.origin, resolvedTarget,
@@ -140,7 +113,7 @@ proc executeFrame(vmState: BaseVMState,
                   frame: TransactionFrame): int64 =
   let
     tx = vmState.getTransaction()
-    resolvedTarget = resolveFrameTarget(tx, frame.addr)
+    resolvedTarget = resolveFrameTarget(tx[], frame)
 
   # Checkpoint at frame entry, before any charge: a failing frame's
   # state gas restores to here, and any edits it made to earlier
@@ -172,22 +145,10 @@ proc executeFrame(vmState: BaseVMState,
 
   if vmState.balTrackerEnabled:
     vmState.balTracker.trackAddressAccess(resolvedTarget)
-
-  if frame.mode == VERIFY_MODE and
-     not isPrecompile(vmState.fork, resolvedTarget) and
-     ledger.getCodeHash2(resolvedTarget) == EMPTY_CODE_HASH:
-
-    let
-      status = executeDefaultVerifyCode(vmState, frame, resolvedTarget).valueOr:
-        vmState.restoreFrameContext(entrySnapshot)
-        vmState.frameOutcomeFailure(executionBudget)
-        return
-
-    vmState.frameOutcome(status,
-      executionBudget - gasMeter.executionGasLeft,
-      stateBudget - vmState.frameStateGasLeft,
-    )
-    return
+  let
+    runsDefaultCode = vmState.runsDefaultCode(resolvedTarget)
+    operation = if runsDefaultCode: defaultCodeOperation(tx[], frame, resolvedTarget)
+                else: nil
 
   if frame.value.isZero.not:
     if vmState.balTrackerEnabled:
@@ -199,13 +160,17 @@ proc executeFrame(vmState: BaseVMState,
       return
 
   let
-    evm = createEVMFromFrame(vmState, frame, gasMeter, resolvedTarget).valueOr:
+    evm = createEVMFromFrame(
+        vmState, frame, gasMeter, resolvedTarget, runsDefaultCode).valueOr:
       vmState.restoreFrameContext(entrySnapshot)
       vmState.frameOutcomeFailure(executionBudget)
       return
 
-  # Frame Transaction only execute `call`, not `create`
-  execCallOrCreate(evm)
+  if operation.isNil:
+    # Frame Transaction only execute `call`, not `create`
+    execCallOrCreate(evm)
+  else:
+    evm.execDefaultCode(operation, frame)
 
   if evm.isError:
     # The frame failed: `process_call` rolled its state gas back
@@ -225,26 +190,120 @@ proc executeFrame(vmState: BaseVMState,
   evm.vmState.captureEnd(evm, evm.output, executionGasUsed, evm.errorOpt)
 
   if evm.isSuccess:
+    vmState.commitPendingDelegations()
     vmState.frameOutcomeSuccess(executionGasUsed, stateGasUsed, evm.logEntries)
-    evm.gasMeter.refundCounter
+    let refundCounter = evm.gasMeter.refundCounter
+    evm.dispose()
+    refundCounter
   else:
     vmState.frameOutcomeFailure(executionGasUsed, stateGasUsed)
     evm.dispose()
     0
+
+proc verifyClaim(vmState: BaseVMState, frame: TransactionFrame): bool =
+  ## Evaluate a proof frame's verifier, returning whether its claim holds.
+  ##
+  ## The input is the claim, as `resolve_claim` returns it with both length
+  ## bytes, followed by the proof. A protocol verifier is evaluated
+  ## natively: if the frame's gas does not cover the verifier's cost, the
+  ## claim fails without verification, and otherwise it holds if the
+  ## verifier accepts the input. A protocol verifier does not enter the
+  ## block access list. Any other verifier is called in the pure context;
+  ## its claim holds if the call succeeds, whatever it returns.
+  ##
+  ## The frame has its own access sets, holding only the precompiles and
+  ## the protocol verifiers, so a contract verifier is always charged cold
+  ## and nothing stays warm for later frames. A verifier that is a
+  ## precompile, has no code, or has a delegation indicator, fails.
+  let
+    tx = vmState.getTransaction()
+    verifier = resolveFrameTarget(tx[], frame)
+    ledger = vmState.ledger
+    accessListSnapshot = ledger.accessListSnapshot()
+
+  var
+    gasMeter = GasMeter.init(frame.gasLimit)
+
+  defer:
+    # The execution is is static mode, so there will be no
+    # self destruct in the access list.
+    ledger.accessListRollback(accessListSnapshot, noSelfDestruct = true)
+
+  for c in activePrecompiles(vmState.fork):
+    ledger.accessList(c)
+
+  for c in PROTOCOL_VERIFIERS:
+    ledger.accessList(c)
+
+  # The proof frame's own access sets hold only the active precompiles and the
+  # protocol verifiers, whatever else the transaction has warmed.
+  let accessGas: GasInt =
+    if verifier in PROTOCOL_VERIFIERS or isPrecompile(vmState.fork, verifier):
+      WARM_ACCESS
+    else:
+      ledger.accessList(verifier)
+      COLD_ACCOUNT_ACCESS_8038
+
+  gasMeter.consumeGas(accessGas, "verifyClaim 1").isOkOr:
+    return false
+
+  let
+    input = verifierInput(frame.data, vmState.signatureHash)
+    protocolVerifier = getProtocolVerifier(verifier)
+
+  if protocolVerifier.isSome:
+    gasMeter.consumeGas(protocolVerifier[].gasCost, "verifyClaim 2").isOkOr:
+      return false
+    return protocolVerifier[].verify(input)
+
+  if isPrecompile(vmState.fork, verifier):
+    return false
+
+  if vmState.balTrackerEnabled:
+    vmState.balTracker.trackAddressAccess(verifier)
+
+  let
+    code = ledger.getCode(verifier)
+
+  if code.len == 0:
+    return false
+
+  if code.isDelegation(vmState.fork):
+    return false
+
+  let
+    msg = Message(
+      kind:              CallKind.Call,
+      gas:               0,
+      stateGasReservoir: 0,
+      currentTarget:     verifier,
+      codeAddress:       verifier,
+      delegateTo:        verifier,
+      sender:            FRAME_ENTRY_POINT,
+      value:             0.u256,
+      flags:             {MsgFlags.Static}
+    )
+
+  msg.borrowData(input)
+  let
+    evm = newComputation(vmState, false, msg, gasMeter, code)
+
+  execCallOrCreate(evm)
+  evm.dispose()
+  evm.isSuccess
 
 type
   AtomicBatch = object
     firstFrameIndex: int
     stateSnapshot  : LedgerSpRef
     frameSnapshot  : FrameSnapshotRef
+    vouchSnapshot  : TransientSnapshot
     refundCounter  : int64
 
   TransactionOutput = object
     gasLeft     : GasInt
     stateGasLeft: GasInt
     stateGasUsed: GasInt
-
-  ValidationPrefixCheckpoint = AtomicBatch
 
 template unrollBatch(vmState: BaseVMState, batch: var AtomicBatch) =
   let
@@ -253,6 +312,7 @@ template unrollBatch(vmState: BaseVMState, batch: var AtomicBatch) =
   if vmState.balTrackerEnabled:
     vmState.balTracker.rollbackCallFrame()
   vmState.ledger.rollback(batch.stateSnapshot)
+  vmState.vouchStorage.revert(batch.vouchSnapshot)
   vmState.restoreFrameContext(batch.frameSnapshot)
   vmState.refundCounter = batch.refundCounter
 
@@ -284,18 +344,6 @@ proc commitAtomicBatch(vmState: BaseVMState, batch: var AtomicBatch) =
   batch.stateSnapshot = nil
   batch.frameSnapshot = nil
 
-proc revertExecutionBody(vmState: BaseVMState, batch: var ValidationPrefixCheckpoint) =
-  # The prefix set the payer, and no later frame can withdraw it.
-  doAssert vmState.payer == batch.frameSnapshot.payer
-  unrollBatch(vmState, batch)
-
-proc commitValidationPrefixCheckpoint(vmState: BaseVMState, batch: var ValidationPrefixCheckpoint) =
-  if vmState.balTrackerEnabled:
-    vmState.balTracker.commitCallFrame()
-  vmState.ledger.commit(batch.stateSnapshot)
-  batch.stateSnapshot = nil
-  batch.frameSnapshot = nil
-
 proc rollbackOnError(vmState: BaseVMState, batch: var AtomicBatch) =
   if vmState.balTrackerEnabled:
     vmState.balTracker.rollbackCallFrame()
@@ -314,7 +362,6 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
   var
     openBatch = Opt.none(AtomicBatch)
     skipBatch = false
-    prefixCheckpoint = Opt.none(ValidationPrefixCheckpoint)
     loopError: string
 
   template breakLoopErr(msg: string) =
@@ -333,6 +380,7 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
         firstFrameIndex: index,
         stateSnapshot  : ledger.beginSavePoint(),
         frameSnapshot  : vmState.copyFrameContext(),
+        vouchSnapshot  : vmState.vouchStorage.snapshot(),
         refundCounter  : vmState.refundCounter,
       ))
 
@@ -358,38 +406,25 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
     # Seed the frame's state gas pool from its declared budget.
     vmState.frameCtx.snapshot.stateGasLeft = frame.stateGasLimit
 
-    var
-      # TODO: Optimize without copying?
-      accessListSnapshot = ledger.copyAccessList()
-      selfDestructSnapshot = ledger.copySelfDestruct()
+    if frame.mode == PROOF_MODE:
+      if not vmState.verifyClaim(frame):
+        breakLoopErr("proof frame claim does not hold")
+      # A proof frame is charged its full execution budget, so its
+      # usage does not depend on the proof.
+      vmState.frameOutcome(FRAME_STATUS_SUCCESS, frame.gasLimit, 0)
+      continue
 
     let
+      accessListSnapshot = ledger.accessListSnapshot()
       refundCounter = executeFrame(vmState, frame)
       receipt = vmState.latestFrameReceipt()
 
     if receipt.status == FRAME_STATUS_FAILURE:
-      ledger.restoreAccessList(accessListSnapshot)
-      ledger.restoreSelfDestruct(selfDestructSnapshot)
+      ledger.accessListRollback(accessListSnapshot)
       if frame.mode == VERIFY_MODE:
         breakLoopErr("VERIFY frame failed: " & vmState.frameCtx.error)
 
     vmState.refundCounter += refundCounter
-
-    if frame.mode == ASSERT_MODE and receipt.status == FRAME_STATUS_FAILURE:
-      # The assertion failed: the execution body is reverted
-      # unconditionally, overriding any atomic batch. Without a
-      # validation prefix there is no body to revert, and the
-      # transaction is invalid after the loop regardless.
-      if prefixCheckpoint.isSome:
-        vmState.revertExecutionBody(prefixCheckpoint.value)
-        prefixCheckpoint = Opt.none(ValidationPrefixCheckpoint)
-
-      # The remaining frames never execute. Their zero-usage
-      # receipts make their allotted gas count as unused.
-      let snapshot = vmState.frameCtx.snapshot
-      for _ in index+1..<tx.frames.len:
-        snapshot.receipts.add FrameReceipt(status: FRAME_STATUS_SKIPPED)
-      break
 
     let
       terminatesBatch = openBatch.isSome and not hasBatchFlag
@@ -404,33 +439,10 @@ proc processFrames(vmState: BaseVMState): Result[TransactionOutput, string] =
       vmState.commitAtomicBatch(openBatch.value)
       openBatch = Opt.none(AtomicBatch)
 
-    if prefixCheckpoint.isNone and vmState.payer.isSome:
-      # The validation prefix ended with this frame: checkpoint
-      # the state a failing `ASSERT_MODE` frame restores to.
-      # `validateTxEip8141` bans approval scope on batch
-      # frames, so no batch is open.
-      doAssert openBatch.isNone
-      if vmState.balTrackerEnabled:
-        vmState.balTracker.beginCallFrame()
-      prefixCheckpoint = Opt.some(ValidationPrefixCheckpoint(
-        firstFrameIndex: index + 1,
-        stateSnapshot  : ledger.beginSavePoint(),
-        frameSnapshot  : vmState.copyFrameContext(),
-        refundCounter  : vmState.refundCounter,
-      ))
-
   if loopError.len > 0:
     if openBatch.isSome:
       vmState.rollbackOnError(openBatch.value)
-
-    if prefixCheckpoint.isSome:
-      vmState.rollbackOnError(prefixCheckpoint.value)
-
     return err(move loopError)
-
-  if prefixCheckpoint.isSome:
-    vmState.commitValidationPrefixCheckpoint(prefixCheckpoint.value)
-    prefixCheckpoint = Opt.none(ValidationPrefixCheckpoint)
 
   if vmState.payer.isNone:
     return err("no frame approved gas payment")
@@ -507,14 +519,17 @@ func calculateFrameTransactionFees(vmState: BaseVMState,
 
   let
     budgetLeft = tx.maxFeePerGas - requiredMaxFee
-    maxPriorityFee = min(tx.maxPriorityFeePerGas * maxGas, budgetLeft)
+    maxPriorityFee = mulCapped(tx.maxPriorityFeePerGas, maxGas, budgetLeft)
 
   vmState.frameCtx.maxCost = requiredMaxFee + maxPriorityFee
+
+  if maxGas.isZero:
+    # prevent divide by zero defect
+    return err("zero maxGas")
   ok(baseFeePerGas + maxPriorityFee div maxGas)
 
 proc prepareFrameProcessing(params: CallParams): Result[void, string] =
   let
-    sigHash = computeSigHash(params.tx[])
     vmState = params.vmState
     tx = params.tx
     fork = vmState.hardFork
@@ -523,20 +538,21 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
   # reset global gasRefunded counter each time
   # EVM called for a new transaction
   vmState.refundCounter = 0
+  vmState.vouchStorage.dispose()
 
   vmState.enableFrame()
-  vmState.frameCtx.txDiff = nil
 
   var
     totalFrameGas = 0.GasInt
-    totalFrameExecutionGas = 0.GasInt
     totalFrameStateGas = 0.GasInt
 
   for frame in tx.frames:
-    totalFrameExecutionGas += frame.gasLimit
     totalFrameStateGas += frame.stateGasLimit
-    totalFrameGas += frame.gasLimit + frame.stateGasLimit
+    totalFrameGas += frame.gasLimit
 
+  # totalFrameGas, standardGasLimit, and maxGas will not wrap.
+  # They have been checked prior in validateTxEip8141
+  totalFrameGas += totalFrameStateGas
   vmState.frameCtx.standardGasLimit = params.intrinsic.execution + totalFrameGas
 
   let
@@ -554,16 +570,7 @@ proc prepareFrameProcessing(params: CallParams): Result[void, string] =
     tx                : params.tx,
   )
 
-  vmState.frameCtx.resolvedSigners.setLen(tx.signatures.len)
-  for i, sig in tx.signatures:
-    let address = ? validateSignature(sig, tx.sender, sigHash)
-    vmState.frameCtx.resolvedSigners[i] = address
-
-  vmState.frameCtx.signatureHash = sigHash
-
-  ? checkNonceSet(vmState, tx[])
-  vmState.frameCtx.legacyNonce = vmState.readOnlyLedger.getNonce(tx.sender)
-
+  vmState.frameCtx.signatureHash = computeFrameSignatureHash40(params.tx[])
   ok()
 
 proc processFrameTransaction*(params: CallParams): Result[GasSettlement, string] =

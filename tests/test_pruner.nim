@@ -326,7 +326,7 @@ suite "PrunerState serialization tests":
   test "PrunerState RLP roundtrip":
     let original = PrunerState(
       active: true, tail: BlockNumber(42), head: BlockNumber(100))
-    let encoded = rlp.encode(original)
+    let encoded = RlpBuf.encode(original, seq[byte])
     let decoded = rlp.decode(encoded, PrunerState)
     check decoded.active == original.active
     check decoded.tail == original.tail

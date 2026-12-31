@@ -10,21 +10,13 @@
 
 {.push raises: [].}
 
-import
-  std/sets,
-  ./aristo_desc/desc_identifiers
+import ./aristo_desc/desc_identifiers
 
 const
   EmptyBlob* = seq[byte].default
     ## Useful shortcut (borrowed from `sync/snap/constants.nim`)
 
-  EmptyVidSeq* = seq[VertexID].default
-    ## Useful shortcut
-
-  EmptyVidSet* = EmptyVidSeq.toHashSet
-    ## Useful shortcut
-
-  VOID_HASH_KEY* = HashKey()
+  VOID_NODE_KEY* = NodeKey()
     ## Void equivalent for Merkle hash value
 
   FIRST_STATIC_VID* = VertexID(1)

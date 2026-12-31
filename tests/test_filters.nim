@@ -10,7 +10,7 @@
 import
   std/typetraits,
   unittest2,
-  eth/[common/eth_types],
+  eth/[common/eth_types, common/eth_types_rlp],
   ../execution_chain/rpc/filters,
   ../execution_chain/beacon/web3_eth_conv,
   ./test_block_fixture

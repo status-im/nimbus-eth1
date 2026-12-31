@@ -51,7 +51,7 @@ proc writeBlockOwnershipData*(db: CoreDbTxRef, header: Header, hash: Hash32) =
       continue
     if hash notin owners:
       owners.add hash
-      db.put(key.toOpenArray, rlp.encode(owners)).expect("retain block data")
+      db.put(key.toOpenArray, RlpBuf.encode(owners)).expect("retain block data")
 
 proc finalizeBlockData*(db: CoreDbTxRef, header: Header) =
   # Once canonical history owns a payload, ordinary history pruning is
@@ -69,7 +69,7 @@ proc releaseBlockOwnershipData(db: CoreDbTxRef, header: Header, hash: Hash32) =
       continue # finalized, pre-existing, or already released
     owners.del(index)
     if owners.len > 0:
-      db.put(key.toOpenArray, rlp.encode(owners)).expect("release block data")
+      db.put(key.toOpenArray, RlpBuf.encode(owners)).expect("release block data")
     else:
       # Drop ownership first: interruption can leave unused content behind,
       # but never a stale owner that could later delete another block's data.
@@ -92,9 +92,11 @@ proc writeCanonicalMappings*(c: ForkedChainRef, base: BlockRef) =
       break
     db.addBlockNumberToHashLookup(b.number, b.hash)
     for index, hash in b.txHashes:
-      db.put(transactionHashToBlockKey(hash).toOpenArray,
-        rlp.encode(TransactionKey(blockNumber: b.number, index: uint index))).
-        expect("write transaction lookup")
+      let encoded =
+        RlpBuf.encode(TransactionKey(blockNumber: b.number, index: uint index))
+      db.put(transactionHashToBlockKey(hash).toOpenArray, encoded.data()).expect(
+        "write transaction lookup"
+      )
   db.setHead(base.hash).expect("write canonical head")
 
 proc restoreFrame*(c: ForkedChainRef, b: BlockRef): Result[void, string] =

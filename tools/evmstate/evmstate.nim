@@ -22,7 +22,7 @@ import
   ../../execution_chain/db/core_db/memory_only,
   ../../execution_chain/db/ledger,
   ../../execution_chain/transaction,
-  ../../execution_chain/core/executor,
+  ../../execution_chain/core/[executor, tx_hash],
   ../../execution_chain/core/executor/executor_helpers,
   ../../execution_chain/common/common,
   ../../execution_chain/evm/tracer/json_tracer,
@@ -83,7 +83,7 @@ proc verifyResult(ctx: var StateContext,
       $ctx.expectedHash
     return
 
-  let actualLogsHash = computeRlpHash(vmState.txLogs)
+  let actualLogsHash = RlpBuf.computeHash(vmState.txLogs)
   if actualLogsHash != ctx.expectedLogs:
     ctx.error = "post state log hash mismatch: got " &
       ($actualLogsHash).toLowerAscii &
@@ -97,7 +97,7 @@ proc verifyReceipt(ctx: var StateContext,
                    tx: Transaction,
                    txBytes: openArray[byte]) =
   let
-    generatedHash = generatedReceipt.to(Receipt).computeRlpHash()
+    generatedHash = RlpBuf.computeHash(generatedReceipt.to(Receipt))
     expectedHash = keccak256(rec.rlp)
 
   if generatedHash != expectedHash:
@@ -112,7 +112,7 @@ proc verifyReceipt(ctx: var StateContext,
                 except RlpError as exc:
                   ctx.error = "verifyReceipt: " & exc.msg
                   return
-    decodedTxHash = decodedTx.computeRlpHash()
+    decodedTxHash = computeTxHash(decodedTx)
 
   if decodedTxHash != rec.transactionHash:
     ctx.error = "receipt tx hash mismatch: got " &
@@ -122,7 +122,7 @@ proc verifyReceipt(ctx: var StateContext,
     return
 
   let
-    txHash = tx.computeRlpHash()
+    txHash = computeTxHash(tx)
 
   if txHash != rec.transactionHash:
     ctx.error = "receipt tx hash mismatch: got " &
@@ -133,7 +133,7 @@ proc verifyReceipt(ctx: var StateContext,
 
   let
     receipt = rec.parseReceipt()
-    receiptHash = receipt.computeRlpHash()
+    receiptHash = RlpBuf.computeHash(receipt)
 
   if receiptHash != expectedHash:
     ctx.error = "parsed receipt hash mismatch: got " &
@@ -147,7 +147,7 @@ proc verifyReceipt(ctx: var StateContext,
                      except RlpError as exc:
                        ctx.error = "verifyReceipt: " & exc.msg
                        return
-    decodedHash = decodedReceipt.computeRlpHash()
+    decodedHash = RlpBuf.computeHash(decodedReceipt)
 
   if decodedHash != expectedHash:
     ctx.error = "decoded receipt hash mismatch: got " &
@@ -304,7 +304,7 @@ proc toTracerFlags(conf: StateConf): set[TracerFlags] =
 
 proc parseTx(ctx: var StateContext, txo: Txo, subTest: SubTest): Result[void, string] =
   try:
-    if txo.secretKey.isSome or txo.signatures.isSome:
+    if txo.secretKey.isSome:
       ctx.tx = ? parseTx(txo, subTest.indexes)
       return ok()
 

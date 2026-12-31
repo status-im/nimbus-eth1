@@ -159,7 +159,7 @@ func buildProof*(
     blockRoots: array[SLOTS_PER_HISTORICAL_ROOT, Eth2Digest],
     beaconBlock:
       gloas.TrustedBeaconBlock | gloas.BeaconBlock | heze.TrustedBeaconBlock |
-      heze.BeaconBlock,
+      heze.BeaconBlock | izar.TrustedBeaconBlock | izar.BeaconBlock,
 ): Result[BlockProofHistoricalSummariesGloas, string] =
   let
     blockRootIndex = getBlockRootsIndex(beaconBlock)

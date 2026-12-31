@@ -12,13 +12,15 @@
 import
   stint,
   results,
-  eth/common/transactions,
+  eth/common/transactions_rlp,
   eth/common/addresses,
   eth/common/receipts,
   ../common/hardforks,
   ../evm/types,
   ../evm/internals,
-  ../core/[eip7702, eip8037, keyed_nonces]
+  ../evm/protocol_verifiers,
+  ../core/[eip7702, eip8037],
+  ../constants
 
 export types
 
@@ -51,9 +53,11 @@ type
     blockExecutionGasUsed*: GasInt
     blockStateGasUsed*: GasInt
     txFee*: UInt256
+    intrinsic*: IntrinsicGas
 
   OutputResult* = object
     error*:   string
+    status*:  StatusCode                # EVM status code when the call failed.
     output*:  seq[byte]
 
   IntrinsicGas* = object
@@ -75,30 +79,12 @@ const
   TX_VALUE_COST = 6000
 
 const
-  SCHEME_ARBITRARY* = 0x0
-  SCHEME_SECP256K1* = 0x1
-  SCHEME_P256*      = 0x2
-
-const
-  FRAME_SIGNATURE_SCHEME_SECP256K1 = 2800
-  FRAME_SIGNATURE_SCHEME_P256      = 6700
-  FRAME_SIGNATURE_SCHEME_ARBITRARY = 100
-
-const
   TX_DATA_TOKEN_STANDARD = 4
   TX_FRAME_INTRINSIC = TX_BASE_COST_2780
   TX_PER_FRAME = 475
   TX_DATA_TOKEN_FLOOR = 16
-
-func signatureVerificationGas*(sig: FrameSignature): GasInt =
-  if sig.scheme == SCHEME_SECP256K1:
-    return FRAME_SIGNATURE_SCHEME_SECP256K1
-
-  if sig.scheme == SCHEME_P256:
-    return FRAME_SIGNATURE_SCHEME_P256
-
-  if sig.scheme == SCHEME_ARBITRARY:
-    return FRAME_SIGNATURE_SCHEME_ARBITRARY
+  TX_FRAME_FLOOR_PER_BYTE = 4 * TX_DATA_TOKEN_FLOOR
+  PROOF_FLOOR_GAS_PER_BYTE = 48
 
 func countTokensInData(data: openArray[byte]): int =
   # Count the data tokens in arbitrary input bytes.
@@ -117,46 +103,37 @@ func countTokensInData(data: openArray[byte]): int =
 
 func frameTransactionIntrinsicCost(tx: Transaction): IntrinsicGas =
   var
-    nonceData = nonceCallData(tx)
-    tokens = countTokensInData(nonceData)
-    dataLength = nonceData.len
+    tokens = 0
+    floorGas = 0
     valueTransferGas = 0.GasInt
-    signatureGas = 0.GasInt
 
   for frame in tx.frames:
-    tokens += countTokensInData(frame.data)
-    dataLength += frame.data.len
+    var proofBytes = 0
+    if frame.mode == PROOF_MODE:
+      # A proof is elided from the signature hash, so it is priced as if
+      # all non-zero.
+      let claimLength = claimEnd(frame.data)
+      tokens += countTokensInData(frame.data.toOpenArray(0, claimLength-1))
+      tokens += (frame.data.len - claimLength) * 4
+      # A protocol verifier accepts only a valid proof of one fixed length,
+      # so its proof cannot carry arbitrary data.
+      if frame.target.isSome and frame.target.value in PROTOCOL_VERIFIERS:
+        proofBytes = frame.data.len - claimLength
+    else:
+      tokens += countTokensInData(frame.data)
+    floorGas += (RlpBuf.len(frame) - proofBytes) * TX_FRAME_FLOOR_PER_BYTE +
+      proofBytes * PROOF_FLOOR_GAS_PER_BYTE
     if frame.value.isZero.not and
        frame.target.isSome and
        frame.target.value != tx.sender:
       valueTransferGas += TX_VALUE_COST
 
-  for sig in tx.signatures:
-    signatureGas += signatureVerificationGas(sig)
-    tokens += countTokensInData(sig.signer)
-    tokens += countTokensInData(sig.msg)
-    dataLength += sig.signer.len
-    dataLength += sig.msg.len
-    let signatureLength = sig.signature.len
-    if sig.msg.len == 0:
-      tokens += signatureLength * TX_DATA_TOKEN_STANDARD
-    else:
-      tokens += countTokensInData(sig.signature)
-    dataLength += signatureLength
-
-  let keyedNonceAccessGas = GasInt(tx.nonceKeys.len * KEYED_NONCE_ACCESS)
-
-  # EIP-7976 floor tokens: all charged bytes count uniformly.
-  let
-    floorTokens = dataLength * TX_DATA_TOKEN_STANDARD
-    baseExecutionGas = TX_FRAME_INTRINSIC +
-      tx.frames.len.GasInt * TX_PER_FRAME +
-      signatureGas + valueTransferGas +
-      keyedNonceAccessGas
-
   IntrinsicGas(
-    execution: baseExecutionGas + tokens.GasInt * TX_DATA_TOKEN_STANDARD,
-    floorDataGas: baseExecutionGas + floorTokens.GasInt * TX_DATA_TOKEN_FLOOR
+    execution: TX_FRAME_INTRINSIC +
+      tx.frames.len.GasInt * TX_PER_FRAME +
+      valueTransferGas +
+      tokens.GasInt * TX_DATA_TOKEN_STANDARD,
+    floorDataGas: GasInt(TX_FRAME_INTRINSIC + floorGas),
   )
 
 func intrinsicGas*(tx: Transaction, hardFork: HardFork, sender: Address): IntrinsicGas =

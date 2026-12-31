@@ -64,12 +64,12 @@ proc getPayloadBodiesByRangeV1*(
 
   var last = start + count - 1
 
-  if start > ben.chain.latestNumber:
+  if start > ben.chain.headNumber:
     # requested range beyond the latest known block.
     return
 
-  if last > ben.chain.latestNumber:
-    last = ben.chain.latestNumber
+  if last > ben.chain.headNumber:
+    last = ben.chain.headNumber
 
   let base = ben.chain.baseNumber
   var list = newSeqOfCap[Opt[ExecutionPayloadBodyV1]](last - start + 1)
@@ -84,7 +84,8 @@ proc getPayloadBodiesByRangeV1*(
 
     # get bodies from cache in FC module.
     if last > base:
-      ben.chain.payloadBodyV1InMemory(base, last, list)
+      # exclude `base`, `base` already added in for loop above
+      ben.chain.payloadBodyV1InMemory(base + 1, last, list)
   else:
     ben.chain.payloadBodyV1InMemory(start, last, list)
 
@@ -104,12 +105,12 @@ proc getPayloadBodiesByRangeV2*(
 
   var last = start + count - 1
 
-  if start > ben.chain.latestNumber:
+  if start > ben.chain.headNumber:
     # requested range beyond the latest known block.
     return
 
-  if last > ben.chain.latestNumber:
-    last = ben.chain.latestNumber
+  if last > ben.chain.headNumber:
+    last = ben.chain.headNumber
 
   let base = ben.chain.baseNumber
   var list = newSeqOfCap[Opt[ExecutionPayloadBodyV2]](last - start + 1)
@@ -124,7 +125,8 @@ proc getPayloadBodiesByRangeV2*(
 
     # get bodies from cache in FC module.
     if last > base:
-      ben.chain.payloadBodyV2InMemory(base, last, list)
+      # exclude `base`, `base` already added in for loop above
+      ben.chain.payloadBodyV2InMemory(base + 1, last, list)
   else:
     ben.chain.payloadBodyV2InMemory(start, last, list)
 

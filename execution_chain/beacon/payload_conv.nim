@@ -18,10 +18,10 @@ import
 # Private helpers
 # ------------------------------------------------------------------------------
 
-template append(w: var RlpWriter, typedTransaction: TypedTransaction) =
+template append(w: var (RlpWriter | RlpBufWriter), typedTransaction: TypedTransaction) =
   w.appendRawBytes(distinctBase typedTransaction)
 
-template append(w: var RlpWriter, withdrawalV1: WithdrawalV1) =
+template append(w: var (RlpWriter | RlpBufWriter), withdrawalV1: WithdrawalV1) =
   w.append blocks.Withdrawal(
     index: distinctBase(withdrawalV1.index),
     validatorIndex: distinctBase(withdrawalV1.validatorIndex),
@@ -63,7 +63,7 @@ func executionPayload*(blk: Block, bal: Opt[BlockAccessListRef]): ExecutionPaylo
     timestamp    : w3Qty blk.header.timestamp,
     extraData    : w3ExtraData blk.header.extraData,
     baseFeePerGas: blk.header.baseFeePerGas.get(0.u256),
-    blockHash    : blk.header.computeRlpHash,
+    blockHash    : blk.header.computeBlockHash(),
     transactions : w3Txs blk.txs,
     withdrawals  : w3Withdrawals blk.withdrawals,
     blobGasUsed  : w3Qty blk.header.blobGasUsed,

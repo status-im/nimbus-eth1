@@ -36,10 +36,10 @@ func firstVidAtLevel(level: int): uint64 =
   for i in 0 ..< level:
     result += 1'u64 shl (i * 4)
 
-func makeHashKey(i: uint64): HashKey =
+func makeNodeKey(i: uint64): NodeKey =
   var hash: Hash32
   hash.data()[0 .. 7] = i.toBytesBE()
-  hash.to(HashKey)
+  hash.to(NodeKey)
 
 template shardOf(rvid: RootedVertexID): int =
   int(cast[uint64](hash(rvid.cacheKey()[0])) shr 58)
@@ -119,17 +119,17 @@ suite "Aristo RocksDB cache keys":
 
     var lru: RdbKeyLru
     lru.init(16, shardBits = 0, threadSafe = false)
-    lru.put(a, makeHashKey(1))
-    check lru.get(a).get().key == makeHashKey(1)
-    lru.put(b, makeHashKey(2))
+    lru.put(a, makeNodeKey(1))
+    check lru.get(a).get().key == makeNodeKey(1)
+    lru.put(b, makeNodeKey(2))
     check:
       lru.peek(a).isNone()
       lru.get(a).isNone()
-      lru.get(b).get().key == makeHashKey(2)
+      lru.get(b).get().key == makeNodeKey(2)
       lru.len == 1
-      not lru.update((stoB, VertexID(7)), makeHashKey(3))
-      lru.update(a, makeHashKey(4))
-      lru.get(a).get().key == makeHashKey(4)
+      not lru.update((stoB, VertexID(7)), makeNodeKey(3))
+      lru.update(a, makeNodeKey(4))
+      lru.get(a).get().key == makeNodeKey(4)
       lru.get(b).isNone()
     lru.del(b)
     check:
@@ -218,7 +218,7 @@ suite "Aristo RocksDB cache keys":
           VertexRef(BranchRef.init(VertexID(300), 0x0005'u16)),
           VertexRef(BranchRef.init(VertexID(400), 0x0007'u16)),
         ]
-        keys = [makeHashKey(1), makeHashKey(2), VOID_HASH_KEY, makeHashKey(3), makeHashKey(4)]
+        keys = [makeNodeKey(1), makeNodeKey(2), VOID_NODE_KEY, makeNodeKey(3), makeNodeKey(4)]
 
       template checkAll(flags: set[GetVtxFlag]) =
         for i in 0 ..< rvids.len:
@@ -232,7 +232,7 @@ suite "Aristo RocksDB cache keys":
           check:
             key == keys[i]
             leaf.isValid == (vtx.vType in Leaves)
-        var keyvtxs: array[rvids.len, (HashKey, VertexRef)]
+        var keyvtxs: array[rvids.len, (NodeKey, VertexRef)]
         check rdb.getKeys(rvids, keyvtxs, flags).isOk()
         for i in 0 ..< rvids.len:
           check keyvtxs[i][0] == keys[i]
@@ -253,17 +253,17 @@ suite "Aristo RocksDB cache keys":
 
       block:
         let session = rdb.begin()
-        check rdb.putVtx(session, rvids[1], VertexRef(nil), VOID_HASH_KEY).isOk()
-        check rdb.putVtx(session, collideA, VertexRef(nil), VOID_HASH_KEY).isOk()
+        check rdb.putVtx(session, rvids[1], VertexRef(nil), VOID_NODE_KEY).isOk()
+        check rdb.putVtx(session, collideA, VertexRef(nil), VOID_NODE_KEY).isOk()
         check rdb.commit(session).isOk()
       check:
         not rdb.getVtx(rvids[1], {}).expect("vtx").isValid
-        rdb.getKey(rvids[1], {}).expect("key")[0] == VOID_HASH_KEY
+        rdb.getKey(rvids[1], {}).expect("key")[0] == VOID_NODE_KEY
         BranchRef(rdb.getVtx(rvids[0], {}).expect("vtx")).startVid == VertexID(100)
         rdb.getKey(rvids[0], {}).expect("key")[0] == keys[0]
         rdb.getVtx(rvids[2], {}).expect("vtx").vType == StoLeaf
         not rdb.getVtx(collideA, {}).expect("vtx").isValid
-        rdb.getKey(collideA, {}).expect("key")[0] == VOID_HASH_KEY
+        rdb.getKey(collideA, {}).expect("key")[0] == VOID_NODE_KEY
         BranchRef(rdb.getVtx(collideB, {}).expect("vtx")).startVid == VertexID(400)
         rdb.getKey(collideB, {}).expect("key")[0] == keys[4]
 

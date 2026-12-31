@@ -51,10 +51,10 @@ proc benchmarkLine(name: string, stats: BenchmarkStats): string =
     " " & align(fmt"{readsPerSecond:.2f}", 14) & " " &
     align(fmt"{microsecondsPerRead:.4f}", 10)
 
-proc makeHashKey(i: uint64): HashKey =
+proc makeNodeKey(i: uint64): NodeKey =
   var hash: Hash32
   hash.data()[0 .. 7] = i.toBytesBE()
-  hash.to(HashKey)
+  hash.to(NodeKey)
 
 proc makeBenchmarkOpts(): DbOptions =
   DbOptions.init(
@@ -104,7 +104,7 @@ proc populateBenchmarkDb(basePath: string, opts: DbOptions): seq[GetterSample] =
               0x0001'u16,
             )
           )
-      key = makeHashKey(i + 1)
+      key = makeNodeKey(i + 1)
 
     check rdb.putVtx(session, rvid, vtx, key).isOk()
     result.add GetterSample(rvid: rvid, vType: vtx.vType, hasKey: true)
@@ -118,7 +118,7 @@ proc populateBenchmarkDb(basePath: string, opts: DbOptions): seq[GetterSample] =
         default(StorageID),
       )
 
-    check rdb.putVtx(session, rvid, vtx, VOID_HASH_KEY).isOk()
+    check rdb.putVtx(session, rvid, vtx, VOID_NODE_KEY).isOk()
     result.add GetterSample(rvid: rvid, vType: vtx.vType, hasKey: false)
 
   check rdb.commit(session).isOk()

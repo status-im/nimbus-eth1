@@ -136,14 +136,14 @@ proc buildSnapshot(txFrame: AristoTxRef, minLevel: int) =
 proc txFrameBegin*(
     db: AristoDbRef,
     parentFrame: AristoTxRef,
-    moveParentHashKeys = false): AristoTxRef =
+    moveParentKeys = false): AristoTxRef =
   let parent = if parentFrame == nil: db.txRef else: parentFrame
   doAssert not parent.isDisposed()
 
   let txRef = AristoTxRef(
     db: db,
     parent: parent,
-    kMap: if moveParentHashKeys: move(parent.kMap) else: default(parent.kMap.type),
+    kMap: if moveParentKeys: move(parent.kMap) else: default(parent.kMap.type),
     vTop: parent.vTop,
     level: parent.level + 1)
 
@@ -278,7 +278,7 @@ proc persist*(db: AristoDbRef, batch: PutHdlRef, txFrame: AristoTxRef) =
     txFrame.kMap.withValue(rvid, key):
       db.putVtxFn(batch, rvid, vtx, key[])
     do:
-      db.putVtxFn(batch, rvid, vtx, default(HashKey))
+      db.putVtxFn(batch, rvid, vtx, default(NodeKey))
 
   db.putLstFn(batch, lSst)
 

@@ -31,19 +31,20 @@ import
   ../eip7594,
   ../validate,
   ../pooled_txs,
+  ../tx_hash,
   ./tx_tabs,
   ./tx_item
 
-from ../eip8141 import exceedsVerifyGas
+from ../eip8141 import exceedsVerifyGas, hasPublicMempoolShape, protocolProofsHold
 
 logScope:
   topics = "txpool"
 
 declareGauge   nec_txpool_transactions,   "Transactions currently in the pool"
 declareGauge   nec_txpool_senders,        "Distinct senders with pooled transactions"
-declareCounter nec_txpool_added_total,    "Transactions accepted into the pool"
-declareCounter nec_txpool_removed_total,  "Transactions removed from the pool"
-declareCounter nec_txpool_rejected_total, "Transactions rejected on add",
+declareCounter nec_txpool_added,          "Transactions accepted into the pool"
+declareCounter nec_txpool_removed,        "Transactions removed from the pool"
+declareCounter nec_txpool_rejected,       "Transactions rejected on add",
   labels = ["reason"]
 
 type
@@ -63,6 +64,7 @@ type
     chain    : ForkedChainRef
     senderTab: TxSenderTab
     idTab    : TxIdTab
+    wireTab  : TxWireTab
     rmHash   : Hash32
     pos      : PosPayloadAttr
     blobTab  : BlobLookupTab
@@ -74,13 +76,10 @@ type
 const
   MAX_POOL_SIZE = 10000
   MAX_TXS_PER_ACCOUNT* = 2048
+  MAX_BLOB_TXS_PER_ACCOUNT* = 16
   TX_ITEM_LIFETIME* = initDuration(minutes = 10)
+  # Without the blob sidecar, also for blob txs
   TX_MAX_SIZE = 128 * 1024
-  # BLOB_TX_MAX_SIZE is the maximum size a single transaction can have, outside
-  # the included blobs. Since blob transactions are pulled instead of pushed,
-  # and only a small metadata is kept in ram, there is no critical limit that
-  # should be enforced. Still, capping it to some sane limit can never hurt.
-  BLOB_TX_MAX_SIZE = 1024 * 1024 * 2
 
 # ------------------------------------------------------------------------------
 # Private functions
@@ -187,6 +186,7 @@ func insertToSenderTab(xp: TxPoolRef; item: TxItemRef): Result[void, TxError] =
   # Drop `current`, not `item`: a leftover blobTab entry pins the replaced
   # item's blobs (128KiB each) forever - no other table can reach it.
   xp.idTab.del(current.id)
+  xp.wireTab.removeLookup(current)
   xp.blobTab.removeLookup(current)
   sn.insertOrReplace(item)
   ok()
@@ -217,6 +217,31 @@ proc getPendingNonce*(xp: TxPoolRef; account: Address): AccountNonce =
   while sn.list.eq(nonce).isOk:
     inc nonce
   nonce
+
+proc checkBlobSender(xp: TxPoolRef; item: TxItemRef): Result[void, TxError] =
+  ## Cancelling propagated blob txs wastes the bandwidth of every node they
+  ## reached: keep them without nonce gaps and limited per sender
+  if item.nonce > xp.getPendingNonce(item.sender):
+    return err(txErrorNonceGap)
+
+  let sn = xp.senderTab.getOrDefault(item.sender)
+  if sn.isNil:
+    return ok()
+
+  # Txs below the account nonce are mined, they are only not removed yet
+  var
+    blobTxs = 0
+    rc = sn.list.ge(xp.getNonce(item.sender))
+  while rc.isOk:
+    let pooled = rc.value.data
+    # A tx replaced by `item` does not count
+    if pooled.tx.txType == TxEip4844 and pooled.nonce != item.nonce:
+      inc blobTxs
+    rc = sn.list.gt(pooled.nonce)
+
+  if blobTxs >= MAX_BLOB_TXS_PER_ACCOUNT:
+    return err(txErrorSenderMaxTxs)
+  ok()
 
 proc classifyValid(xp: TxPoolRef; tx: Transaction): bool =
   if tx.txType == TxEip4844:
@@ -286,6 +311,7 @@ proc dispose*(xp: TxPoolRef) =
   xp.chain = nil
   xp.senderTab.clear()
   xp.idTab.clear()
+  xp.wireTab.clear()
   xp.blobTab.clear()
 
 # ------------------------------------------------------------------------------
@@ -356,6 +382,23 @@ func getItem*(xp: TxPoolRef, id: Hash32): Result[TxItemRef, TxError] =
     return err(txErrorItemNotFound)
   ok(item)
 
+func getItemByWireHash*(
+    xp: TxPoolRef, wireHash: Hash32): Result[TxItemRef, TxError] =
+  ## The transaction that peers identify by `wireHash` (see
+  ## `computeWireHash`): its transaction hash, or for a frame transaction
+  ## its payload hash. A frame transaction is not found by its transaction
+  ## hash, which it shares with the variants that carry other proofs.
+  let item = xp.idTab.getOrDefault(wireHash)
+  if not item.isNil and item.tx.txType != TxEip8141:
+    return ok(item)
+  let frameItem = xp.wireTab.getOrDefault(wireHash)
+  if frameItem.isNil:
+    return err(txErrorItemNotFound)
+  ok(frameItem)
+
+func containsWireHash*(xp: TxPoolRef, wireHash: Hash32): bool =
+  xp.getItemByWireHash(wireHash).isOk
+
 proc updatePoolSizeMetrics*(xp: TxPoolRef) =
   ## Refresh the live pool-size gauges from the current pool state.
   nec_txpool_transactions.set(xp.idTab.len.int64)
@@ -366,9 +409,10 @@ proc removeTx*(xp: TxPoolRef, id: Hash32) =
     return
   xp.removeFromSenderTab(item)
   xp.idTab.del(id)
+  xp.wireTab.removeLookup(item)
   xp.blobTab.removeLookup(item)
 
-  nec_txpool_removed_total.inc()
+  nec_txpool_removed.inc()
   xp.updatePoolSizeMetrics()
 
 proc removeExpiredTxs*(xp: TxPoolRef, lifeTime: Duration = TX_ITEM_LIFETIME) =
@@ -409,14 +453,14 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       chainId = xp.chain.com.chainId
     return err(txErrorChainIdMismatch)
 
-  let (size, id) = getEncodedLengthAndHash(ptx.tx)
-  if ptx.tx.txType == TxEip4844:
-    if size > BLOB_TX_MAX_SIZE:
-      return err(txErrorOversized)
-  else:
-    if size > TX_MAX_SIZE:
-      return err(txErrorOversized)
+  let
+    (size, hashes) = getEncodedLengthAndTxHashes(ptx.tx)
+    id = hashes.txHash
+  if size > TX_MAX_SIZE:
+    return err(txErrorOversized)
 
+  # EIP-8141: a frame transaction is dropped if the pool holds one with the
+  # same transaction hash, such as a variant that carries other proofs.
   if xp.alreadyKnown(id):
     debug "Transaction already known", txHash = id
     return err(txErrorAlreadyKnown)
@@ -434,21 +478,24 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
     debug "Transaction rejected: txpool is full"
     return err(txErrorPoolIsFull)
 
-  if ptx.tx.txType == TxEip8141 and ptx.tx.exceedsVerifyGas():
-    debug "Transaction rejected: Validation prefix exceeds MAX_VERIFY_GAS",
-      txHash = id
-    return err(txErrorVerifyGasExceeded)
-
+  if ptx.tx.txType == TxEip8141:
+    if not ptx.tx.hasPublicMempoolShape():
+      debug "Transaction rejected: Frames not admitted by the public mempool",
+        txHash = id
+      return err(txErrorFramesNotAdmitted)
+    if ptx.tx.exceedsVerifyGas():
+      debug "Transaction rejected: Validation prefix exceeds MAX_VERIFY_GAS",
+        txHash = id
+      return err(txErrorVerifyGasExceeded)
 
   let
     sender = ptx.tx.recoverSenderCached().valueOr:
       return err(txErrorInvalidSignature)
-    intrinsic = ptx.tx.intrinsicGas(xp.hardFork, sender)
 
   validateTxBasic(
     xp.com,
     ptx.tx,
-    intrinsic,
+    sender,
     xp.hardFork,
     validateFork = true).isOkOr:
     debug "Invalid transaction: Basic validation failed",
@@ -456,15 +503,14 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       error = error
     return err(txErrorBasicValidation)
 
-  if ptx.tx.txType != TxEip8141:
-    let
-      nonce = xp.getNonce(sender)
-    if ptx.tx.nonce < nonce:
-      debug "Transaction rejected: Nonce too small",
-        txNonce = ptx.tx.nonce,
-        nonce = nonce,
-        sender = sender
-      return err(txErrorNonceTooSmall)
+  let
+    nonce = xp.getNonce(sender)
+  if ptx.tx.nonce < nonce:
+    debug "Transaction rejected: Nonce too small",
+      txNonce = ptx.tx.nonce,
+      nonce = nonce,
+      sender = sender
+    return err(txErrorNonceTooSmall)
 
   # A max gas fee of 2^256 or more cannot be covered by any balance
   let cost = ptx.tx.gasCost().valueOr:
@@ -479,19 +525,33 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
       txHash = id, sender, balance
     return err(txErrorTxInvalid)
 
-  let item = TxItemRef.new(ptx, id, sender, size.uint64)
+  let item = TxItemRef.new(ptx, hashes, sender, size.uint64)
   ?xp.checkSenderTab(item)
+  if ptx.tx.txType == TxEip4844:
+    ?xp.checkBlobSender(item)
+
+  # The proofs of a frame transaction are not part of its transaction hash: one
+  # with a proof that fails must not take the place of the valid one.
+  if ptx.tx.txType == TxEip8141 and not ptx.tx.protocolProofsHold():
+    debug "Invalid transaction: Proof frame claim does not hold",
+      txHash = id, payloadHash = hashes.wireHash
+    return err(txErrorInvalidProof)
 
   # Last: the KZG checks of a sidecar cost far more than all other checks
-  if ptx.tx.txType == TxEip4844:
+  if ptx.tx.isBlobCarrying:
     ptx.validateBlobTransactionWrapper(xp.nextFork).isOkOr:
       debug "Invalid transaction: Blob transaction wrapper validation failed",
         tx = ptx.tx,
         error = error
       return err(txErrorInvalidBlob)
+  elif ptx.blobsBundle != nil:
+    debug "Invalid transaction: Blob sidecar on a transaction without blobs",
+      tx = ptx.tx
+    return err(txErrorInvalidBlob)
 
   ?xp.insertToSenderTab(item)
   xp.idTab[item.id] = item
+  xp.wireTab.addLookup(item)
   xp.blobTab.addLookup(item)
 
   if not xp.onAddedTx.isNil:
@@ -516,16 +576,16 @@ proc addTxImpl(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
 proc addTx*(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError] =
   result = xp.addTxImpl(ptx)
   if result.isErr:
-    nec_txpool_rejected_total.inc(labelValues = [$result.error])
+    nec_txpool_rejected.inc(labelValues = [$result.error])
   else:
-    nec_txpool_added_total.inc()
+    nec_txpool_added.inc()
     xp.updatePoolSizeMetrics()
 
 proc addTx*(xp: TxPoolRef, tx: Transaction): Result[void, TxError] =
   xp.addTx(PooledTransaction(tx: tx))
 
 iterator byPriceAndNonce*(xp: TxPoolRef): TxItemRef =
-  for item in byPriceAndNonce(xp.senderTab, xp.idTab,
+  for item in byPriceAndNonce(xp.senderTab, xp.idTab, xp.wireTab,
       xp.blobTab, xp.vmState.ledger, xp.baseFee, xp.nextFork):
     yield item
 

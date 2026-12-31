@@ -8,7 +8,7 @@
 {.push raises: [].}
 
 import
-  std/[sets, tables, algorithm],
+  std/[sets, tables],
   stew/byteutils,
   chronos,
   chronicles,
@@ -324,7 +324,7 @@ proc setupVmState(evm: AsyncEvm, txFrame: CoreDbTxRef, header: Header): BaseVMSt
     difficulty: header.difficulty,
     coinbase: header.coinbase,
     excessBlobGas: header.excessBlobGas.get(0'u64),
-    parentHash: header.computeRlpHash(),
+    parentHash: header.computeBlockHash(),
     slotNumber: header.slotNumber.get(0'u64),
   )
   BaseVMState.new(header, blockContext, evm.com, txFrame)
@@ -397,7 +397,7 @@ proc createAccessList*(
   # one more time using the final access list which will impact the gas used value
   # returned in the callResult.
 
-  var al = access_list.AccessList()
+  var al = LedgerAccessList()
   for k, codeTouched in witnessKeys:
     let (adr, maybeSlot) = k
     if adr == fromAdr:
@@ -424,19 +424,7 @@ proc createAccessList*(
       else:
         Opt.none(string)
 
-  # Sort the access list
-  var accessList = txWithAl.accessList.get(@[])
-  for a in accessList.mitems():
-    a.storageKeys.sort(
-      proc(x, y: Bytes32): int =
-        cmp(x.data, y.data)
-    )
-  accessList.sort(
-    proc(x, y: AccessPair): int =
-      cmp(x.address.data, y.address.data)
-  )
-
-  ok((accessList, error, finalCallResult.gasUsed))
+  ok((txWithAl.accessList.get(@[]), error, finalCallResult.gasUsed))
 
 proc estimateGas*(
     evm: AsyncEvm, header: Header, tx: TransactionArgs, optimisticStateFetch = true

@@ -13,6 +13,7 @@ import
   ./state,
   ./code_bytes,
   ./precompiles,
+  ./protocol_verifiers,
   ../common/evmforks,
   ../utils/utils,
   ../db/ledger,
@@ -26,6 +27,16 @@ proc generateContractAddress*(vmState: BaseVMState,
   # `sender` is BAL tracked in `prepareToRunComputation`
   let creationNonce = vmState.readOnlyLedger().getNonce(sender)
   generateAddress(sender, creationNonce)
+
+proc getDelegatedCode*(vmState: BaseVMState, delegateTo: Address): CodeBytesRef =
+  ## The code that an account which delegates to `delegateTo` executes. A
+  ## precompile (EIP-7702) and a protocol verifier (EIP-8141) give it none, even
+  ## if the state holds code there. It is read all the same, for the witness.
+  let code = vmState.readOnlyLedger.getCode(delegateTo)
+  if isPrecompile(vmState.fork, delegateTo) or
+      (vmState.fork >= FkBogota and delegateTo in PROTOCOL_VERIFIERS):
+    return CodeBytesRef()
+  code
 
 proc getRecipientCode*(vmState: BaseVMState, msg: Message): CodeBytesRef =
   # Avoid accessing ledger if it's a precompile address
@@ -47,7 +58,10 @@ proc getRecipientCode*(vmState: BaseVMState, msg: Message): CodeBytesRef =
   if vmState.fork < FkPrague:
     return code
 
-  msg.delegateTo = parseDelegationAddress(code).valueOr:
+  if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
+    return code
+
+  msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
     return code
 
   # If the `call.to` has a delegation, mark it and let the caller load the

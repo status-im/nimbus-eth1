@@ -14,7 +14,7 @@ import
   results,
   ./types,
   ./interpreter/[gas_meter, gas_costs, utils/utils_numeric],
-  eth/common/keys,
+  eth/common/[keys, hashes],
   nimcrypto/[ripemd, utils],
   stew/assign2,
   ../common/evmforks,
@@ -144,6 +144,10 @@ const
     "P256VERIFY"
   ]
 
+  STATE_READING_PRE_COMPILED_CONTRACTS* = [
+    paEcRecoverAddress
+  ]
+
 # ------------------------------------------------------------------------------
 # Private functions
 # ------------------------------------------------------------------------------
@@ -188,7 +192,7 @@ func getSignature(c: Computation): EvmResult[SigRes]  =
 
 proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
   ? c.gasMeter.consumeGas(
-    GasECRecover,
+    if fork >= FkBogota: GasECRecover8151 else: GasECRecover,
     reason="ECRecover Precompile")
 
   let
@@ -209,20 +213,35 @@ proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
       reason="ECRecover Precompile accessGasCost")
 
     # STATE ACCESS (STATE-DEPENDENT GAS)
+    # This read is why `ECRECOVER` is listed in
+    # `STATE_READING_PRE_COMPILED_CONTRACTS`, which keeps it out of the
+    # pure context of a proof frame's verifier.
     if isColdAccess:
       ledger.accessList(address)
 
     if c.vmState.balTrackerEnabled:
       c.vmState.balTracker.trackAddressAccess(address)
-      
+
     let
       code = ledger.getCode(address)
 
     # OPERATION
-    if code.len > 0 and not code.isDelegation:
-      # Leave the output empty if the account holds code other
-      # than a delegation designation
-      return ok()
+    # Only empty code and the exact EIP-7702 designation keep the address
+    # without a vouch.
+    if code.len > 0 and not code.isExact7702Delegation():
+      # EIP-8565: the key covers the four words as recovery read them, so
+      # call data that is shorter or longer than 128 bytes vouches as its
+      # zero-padded or truncated form.
+      var
+        addressHash = 0'u64
+      let
+        vouchKey = withKeccak256:
+          h.update(c.msg.data.toOpenArray(0, 63))      # msgHash + v
+          h.update(sig.sig.toRaw().toOpenArray(0, 63)) # r + s
+        vouch = c.vmState.vouchStorage.getStorage(
+          address, addressHash, UInt256.fromBytesBE(vouchKey.data))
+      if vouch.isZero:
+        return ok()
 
   c.output.setLen(32)
   assign(c.output.toOpenArray(12, 31), address.data)

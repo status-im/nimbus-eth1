@@ -20,16 +20,8 @@ import
    ./call_types
 
 proc validateAuthorization(auth: Authorization, vmState: BaseVMState): Opt[addresses.Address] =
-  # 1. Verify the chain id is either 0 or the chain's current ID.
-  if not(auth.chainId == 0.u256 or auth.chainId == vmState.com.chainId):
-    return Opt.none(addresses.Address)
-
-  # 2. Verify the nonce is less than 2**64 - 1.
-  if auth.nonce+1 < auth.nonce:
-    return Opt.none(addresses.Address)
-
-  # 3. authority = ecrecover(keccak(MAGIC || rlp([chain_id, address, nonce])), y_parity, r, s]
-  let authority = authority(auth).valueOr:
+  # 1. to 3. Verify the chain id, the nonce limit and the signature.
+  let authority = auth.validAuthority(vmState.com.chainId).valueOr:
     return Opt.none(addresses.Address)
 
   # 4. Add authority to accessed_addresses (as defined in EIP-2929.)
@@ -43,8 +35,12 @@ proc validateAuthorization(auth: Authorization, vmState: BaseVMState): Opt[addre
   let
     code = ledger.getCode(authority)
   if code.len > 0:
-    if not isDelegation(code):
+    if not isDelegation(code, vmState.fork):
       return Opt.none(addresses.Address)
+
+  # EIP-7851: the key of an ECDSA-disabled authority authorizes nothing.
+  if vmState.fork >= FkBogota and isEcdsaDisabledDelegation(code):
+    return Opt.none(addresses.Address)
 
   # 6. Verify the nonce of authority is equal to nonce.
   if ledger.getNonce(authority) != auth.nonce:
@@ -116,7 +112,7 @@ proc setDelegation*(params: CallParams, c: Computation): EvmResultVoid =
 
     let
       code = ledger.getOriginalCode(authority)
-      delegatedBeforeTx = isDelegation(code)
+      delegatedBeforeTx = isDelegation(code, vmState.fork)
 
     let authCode =
       if auth.address == zeroAddress:

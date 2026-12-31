@@ -18,8 +18,7 @@ import
   json_serialization/pkg/results,
   json_serialization/std/tables,
   json_serialization/lexer,
-  ./[genesis_alloc, hardforks],
-  ./zero_nonce_storage_accounts
+  ./[genesis_alloc, hardforks]
 
 export
   tables, hardforks
@@ -108,25 +107,17 @@ proc read*(rlp: var Rlp, T: type AddressBalance): T {.raises: [RlpError].}=
     for x in misc.storage:
       result.account.storage[x.key] = x.val
 
-proc append*(w: var RlpWriter, ab: AddressBalance) =
-  var listLen = 2
-  if ab.account.storage.len > 0 or
-    ab.account.nonce != 0.AccountNonce or
-    ab.account.code.len > 0:
-    inc listLen
-
-  w.startList(listLen)
+proc appendFields*(w: var RlpBufWriter, ab: AddressBalance) =
   w.append(ab.address.to(Bytes32).to(UInt256))
   w.append(ab.account.balance)
-  if listLen == 3:
-    var misc: Misc
-    misc.nonce = ab.account.nonce
-    misc.code = ab.account.code
+  if ab.account.storage.len > 0 or ab.account.nonce != 0.AccountNonce or
+      ab.account.code.len > 0:
+    var misc = Misc(nonce: ab.account.nonce, code: ab.account.code)
     for k, v in ab.account.storage:
-      misc.storage.add Slots(key:k, val: v)
+      misc.storage.add Slots(key: k, val: v)
     w.append(misc)
 
-proc append*(w: var RlpWriter, ga: GenesisAlloc) =
+proc append*(w: var RlpBufWriter, ga: GenesisAlloc) =
   var list: seq[AddressBalance]
   for k, v in ga:
     list.add AddressBalance(
@@ -213,7 +204,7 @@ func defaultBlobSchedule*(): array[Cancun..HardFork.high, Opt[BlobSchedule]] =
     Bpo2  : Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Amsterdam: Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Bpo3  : Opt.none(BlobSchedule),
-    Bpo4  : Opt.none(BlobSchedule),    
+    Bpo4  : Opt.none(BlobSchedule),
     Bogota: Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Bpo5  : Opt.none(BlobSchedule),
   ]
@@ -254,9 +245,9 @@ func chainConfigForNetwork*(id: NetworkId): ChainConfig =
       osakaTime:           Opt.some(1_764_798_551.EthTime),  # 2025-12-03 21:49:11 UTC
       bpo1Time:            Opt.some(1_765_290_071.EthTime),  # 2025-12-09 14:21:11 UTC
       bpo2Time:            Opt.some(1_767_747_671.EthTime),  # 2026-01-07 01:01:11 UTC
+      amsterdamTime:       Opt.some(1_800_974_423.EthTime),  # 2027-01-26 02:40:23 UTC
       depositContractAddress: Opt.some(MAINNET_DEPOSIT_CONTRACT_ADDRESS),
       blobSchedule:        defaultBlobSchedule(),
-      zeroNonceStorageAccounts: @MAINNET_ZERO_NONCE_STORAGE_ACCOUNTS,
     )
   elif id == SepoliaNet:
     # https://github.com/eth-clients/sepolia/blob/f5e3652be045250fd2de1631683b110317592bd3/metadata/genesis.json

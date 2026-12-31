@@ -24,10 +24,8 @@ const
   MAX_HEADERS_SERVE   = 1024
   MAX_BODIES_SERVE    = 256
   # https://github.com/ethereum/devp2p/blob/master/caps/eth.md#getpooledtransactions-0x09
-  MAX_TXS_SERVE       = 256
+  MAX_TXS_SERVE*      = 256
   MAX_BALS_SERVE      = 256
-  MAX_ACTION_HANDLER  = 512
-  NUM_ACTION_WORKERS  = 4
 
 # ------------------------------------------------------------------------------
 # Public constructor/destructor
@@ -41,12 +39,13 @@ proc new*(_: type EthWireRef,
     txPool: txPool,
     node  : node,
     quota : setupTokenBucket(),
-    actionQueue : newAsyncQueue[ActionHandler](maxsize = MAX_ACTION_HANDLER),
+    rejectedTxs: LruCache[Hash32, Moment].init(MAX_REJECTED_TXS),
+    seenTransactions: LruCache[Hash32, SeenObject].init(MAX_SEEN_TRANSACTIONS),
+    peerQuotas: LruCache[NodeId, PeerGossipQuota].init(MAX_PEER_QUOTAS),
+    importBudget: setupImportBudget(),
     pendingTxGossip: newAsyncQueue[Hash32](maxsize = PENDING_TX_GOSSIP_MAX),
   )
   wire.tickerHeartbeat = tickerLoop(wire)
-  for _ in 0 ..< NUM_ACTION_WORKERS:
-    wire.actionHeartbeat.add actionLoop(wire)
   wire.txGossipHeartbeat = txGossipLoop(wire)
   wire.gossipEnabled = not syncerRunning(wire)
   txPool.onAddedTx = proc(item: TxItemRef) {.gcsafe, raises: [].} =
@@ -80,9 +79,10 @@ proc getStoredReceipts*(ctx: EthWireRef,
 
   for blockHash in hashes:
     var receiptList = ctx.chain.receiptsByBlockHash(blockHash).valueOr:
-      continue
+      # Served by position: a skipped block would shift the following ones
+      break
 
-    totalBytes += getEncodedLength(receiptList)
+    totalBytes += RlpBuf.len(receiptList)
     list.add(move(receiptList))
 
     if list.len >= MAX_RECEIPTS_SERVE or
@@ -121,7 +121,7 @@ proc getStoredReceipts70*(ctx: EthWireRef, req: StoredReceipts70Request):
       served: seq[StoredReceipt]
       truncated = false
     for j in firstIndex ..< uint64(receiptList.len):
-      let size = getEncodedLength(receiptList[j.int])
+      let size = RlpBuf.len(receiptList[j.int])
       if totalBytes + size > SOFT_RESPONSE_LIMIT:
         truncated = true
         break
@@ -152,12 +152,17 @@ proc getPooledTransactions*(ctx: EthWireRef,
     list: seq[PooledTransaction]
     totalBytes = 0
 
-  for txHash in hashes:
-    let item = txPool.getItem(txHash).valueOr:
+  for i, txHash in hashes:
+    # Unknown hashes are skipped, so the served count does not limit them
+    if i >= MAX_TXS_SERVE:
+      break
+
+    # Peers request a frame transaction by its payload hash (EIP-8141).
+    let item = txPool.getItemByWireHash(txHash).valueOr:
       trace "handlers.getPooledTxs: tx not found", txHash
       continue
 
-    totalBytes += getEncodedLength(item.pooledTx)
+    totalBytes += RlpBuf.len(item.pooledTx)
     list.add item.pooledTx
 
     if list.len >= MAX_TXS_SERVE or
@@ -183,15 +188,16 @@ proc getBlockBodies*(ctx: EthWireRef,
   for blockHash in hashes:
     let blk = ctx.chain.blockByHash(blockHash).valueOr:
       trace "handlers.getBlockBodies: blockBody not found", blockHash
-      continue
+      # Served by position: a skipped block would shift the following ones
+      break
 
     # EIP-4444 limit
     if ctx.chain.isHistoryExpiryActive:
       if blk.header.number > ctx.chain.portal.limit:
         trace "handlers.getBlockBodies: blockBody older than expiry limit", blockHash
-        continue
+        break
 
-    totalBytes += getEncodedLength(blk.body)
+    totalBytes += RlpBuf.len(blk.body)
     list.add blk.body
 
     if list.len >= MAX_BODIES_SERVE or
@@ -221,7 +227,7 @@ proc getBlockHeaders*(ctx: EthWireRef,
       if header.number + req.maxResults > chain.portal.limit:
         return move(list)
 
-  totalBytes += getEncodedLength(header)
+  totalBytes += RlpBuf.len(header)
   list.add header
 
   while uint64(list.len) < req.maxResults:
@@ -232,7 +238,7 @@ proc getBlockHeaders*(ctx: EthWireRef,
       header = chain.headerByNumber(header.number - 1 - req.skip).valueOr:
         break
 
-    totalBytes += getEncodedLength(header)
+    totalBytes += RlpBuf.len(header)
     list.add header
 
     if list.len >= MAX_HEADERS_SERVE or

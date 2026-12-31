@@ -20,7 +20,8 @@ import
   ../../../db/fcu_db,
   ../../../db/storage_types,
   ../../../db/tx_frame_db,
-  ../../../utils/utils
+  ../../../utils/utils,
+  ../../tx_hash
 
 logScope:
   topics = "forked chain"
@@ -112,6 +113,9 @@ func toString(list: openArray[BlockRef]): string =
       result.add ','
   result.add ']'
 
+template isRlpObject*(_: type[FcState | FcuHashAndNumber | StoredBlock]): bool =
+  true
+
 # ------------------------------------------------------------------------------
 # Public functions
 # ------------------------------------------------------------------------------
@@ -161,13 +165,18 @@ proc serialize*(fc: ForkedChainRef, txFrame: CoreDbTxRef): Result[void, CoreDbEr
   # its entries, then publish the new manifest only after every frame is saved.
   ?txFrame.invalidateFcSnapshot(keepFrames = true)
   for i, b in blocks:
-    let parentIndex = if b.parent.isNil: 0'u
-                      else: slots.getOrDefault(b.parent.hash) + 1'u
-    var encodedBlock = rlp.encode(StoredBlock(
-      header: b.header, hash: b.hash, parentIndex: parentIndex))
-    ?txFrame.put(blockIndexKey(i), encodedBlock)
+    let
+      parentIndex =
+        if b.parent.isNil:
+          0'u
+        else:
+          slots.getOrDefault(b.parent.hash) + 1'u
+      encoded = RlpBuf.encode(
+        StoredBlock(header: b.header, hash: b.hash, parentIndex: parentIndex)
+      )
+    ?txFrame.put(blockIndexKey(i), encoded.data())
 
-  var encodedState = rlp.encode(state)
+  let encodedState = RlpBuf.encode(state)
   ?txFrame.put(FcStateKey.toOpenArray, encodedState)
 
   # Block data is in the shared KVT already, the snapshot adds the DAG layout
@@ -283,7 +292,9 @@ proc deserialize*(fc: ForkedChainRef): Result[void, string] =
     if b == restored.base:
       continue
     for encodedTx in b.txFrame.getBlockTransactionData(b.header.txRoot):
-      b.txHashes.add keccak256(encodedTx)
+      let txHash = computeTxHash(encodedTx).valueOr:
+        return err("corrupted FC: " & error)
+      b.txHashes.add txHash
     if b.txHashes.len == 0 and b.header.txRoot != EMPTY_ROOT_HASH:
       return err("corrupted FC: block transactions not found")
 

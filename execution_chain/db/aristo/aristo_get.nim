@@ -13,9 +13,7 @@
 
 {.push raises: [].}
 
-import
-  results,
-  "."/[aristo_desc, aristo_layers]
+import results, ./[aristo_desc, aristo_layers]
 
 # ------------------------------------------------------------------------------
 # Public functions
@@ -39,14 +37,14 @@ proc getKeyBe*(
     db: AristoDbRef;
     rvid: RootedVertexID;
     flags: set[GetVtxFlag];
-      ): Result[(HashKey, VertexRef),AristoError] =
+      ): Result[(NodeKey, VertexRef),AristoError] =
   ## Get the Merkle hash/key from the backend if available.
   db.getKeyFn(rvid, flags)
 
 proc getKeysBe*(
     db: AristoDbRef;
     rvids: openArray[RootedVertexID];
-    keyvtxs: var openArray[(HashKey, VertexRef)];
+    keyvtxs: var openArray[(NodeKey, VertexRef)];
     flags: set[GetVtxFlag];
       ): Result[void,AristoError] =
   ## Get a batch of Merkle hashes/keys from the backend if available.
@@ -88,9 +86,9 @@ proc getVtx*(db: AristoTxRef; rvid: RootedVertexID, flags: set[GetVtxFlag] = {})
   db.getVtxRc(rvid).valueOr((VertexRef(nil), 0))[0]
 
 proc getKeyRc*(
-    db: AristoTxRef; rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[((HashKey, VertexRef), int),AristoError] =
+    db: AristoTxRef; rvid: RootedVertexID, flags: set[GetVtxFlag]): Result[((NodeKey, VertexRef), int),AristoError] =
   ## Cascaded attempt to fetch a Merkle hash from the cache layers or the
-  ## backend. This function will never return a `VOID_HASH_KEY` but rather
+  ## backend. This function will never return a `VOID_NODE_KEY` but rather
   ## some `GetKeyNotFound` error.
   ##
   block body:
@@ -109,18 +107,18 @@ proc getKeyRc*(
       return err(GetKeyNotFound)
 
     if vtx[0].isValid:
-      return ok ((VOID_HASH_KEY, vtx[0]), vtx[1])
+      return ok ((VOID_NODE_KEY, vtx[0]), vtx[1])
     else:
       # The vertex is to be deleted. So is the value key.
       return err(GetKeyNotFound)
 
   ok (?db.db.getKeyBe(rvid, flags), dbLevel)
 
-proc getKey*(db: AristoTxRef; rvid: RootedVertexID): HashKey =
+proc getKey*(db: AristoTxRef; rvid: RootedVertexID): NodeKey =
   ## Cascaded attempt to fetch a vertex from the cache layers or the backend.
   ## The function returns `nil` on error or failure.
   ##
-  (db.getKeyRc(rvid, {}).valueOr(((VOID_HASH_KEY, nil), 0)))[0][0]
+  (db.getKeyRc(rvid, {}).valueOr(((VOID_NODE_KEY, nil), 0)))[0][0]
 
 # ------------------------------------------------------------------------------
 # End

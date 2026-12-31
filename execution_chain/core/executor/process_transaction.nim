@@ -23,6 +23,7 @@ import
   ../../evm/types,
   ../../constants,
   ../eip4844,
+  ../eip8141,
   ../eip7691,
   ../validate
 
@@ -51,8 +52,8 @@ proc disburseFrameGasFees(vmState: BaseVMState, tx: Transaction, gasUsed: UInt25
   let
     blobGasFee = vmState.blobGasFee()
     baseFeePaid = gasUsed * vmState.blockCtx.baseFeePerGas.u256 + blobGasFee
-    priorityFeePaid = min(tx.maxPriorityFeePerGas * gasUsed,
-                        vmState.frameCtx.maxCost - baseFeePaid)
+    priorityFeePaid = mulCapped(tx.maxPriorityFeePerGas, gasUsed,
+                                vmState.frameCtx.maxCost - baseFeePaid)
     payerRefund = vmState.getMaxCost() - baseFeePaid - priorityFeePaid
 
   if vmState.balTrackerEnabled:
@@ -184,8 +185,7 @@ template validateForInclusion(
     tx: Transaction;
     sender: Address;
     skipNonceCheck: bool;
-    buildError: static bool;
-    intrinsic: IntrinsicGas) =
+    buildError: static bool): IntrinsicGas =
 
   template fail(msg: untyped): untyped =
     when buildError:
@@ -193,12 +193,15 @@ template validateForInclusion(
     else:
       return
 
+  let intrinsic = validateTxBasic(vmState.com, tx, sender, vmState.hardFork).valueOr:
+    fail(error)
+
   checkBlockGasCapacity(vmState, tx, intrinsic, fail)
 
-  validateTxBasic(vmState.com, tx, intrinsic, vmState.hardFork).isOkOr:
-    fail(error)
   vmState.validateTransaction(tx, sender, skipNonceCheck).isOkOr:
     fail(error)
+
+  intrinsic
 
 # ------------------------------------------------------------------------------
 # Public functions
@@ -208,19 +211,12 @@ proc processTransaction*(
     vmState: BaseVMState; ## Parent accounts environment for transaction
     tx:      Transaction; ## Transaction to validate
     sender:  Address;     ## tx.recoverSender
-    intrinsic = Opt.none(IntrinsicGas); ## Precalculated intrinsic or use internal intrinsic
     persist = true;
       ): Result[TxResult, string] =
   ## Modelled after `https://eips.ethereum.org/EIPS/eip-1559#specification`_
   ## which provides a backward compatible framework for EIP1559.
 
-  let
-    intrinsic = if intrinsic.isNone:
-                  tx.intrinsicGas(vmState.hardFork, sender)
-                else:
-                  intrinsic.value
-
-  validateForInclusion(vmState, tx, sender, false, true, intrinsic)
+  let intrinsic = validateForInclusion(vmState, tx, sender, false, true)
 
   # Execute the transaction.
   vmState.captureTxStart(tx.gasLimit)
@@ -230,6 +226,7 @@ proc processTransaction*(
   let savePoint = vmState.ledger.beginSavePoint()
 
   var txResult = tx.txCallEvm(sender, vmState, intrinsic)
+  txResult.intrinsic = intrinsic
   vmState.captureTxEnd(tx.gasLimit - txResult.gasUsed)
 
   let
@@ -264,9 +261,7 @@ proc prefetchTransaction*(
     tx:      Transaction; ## Transaction to speculatively execute
     sender:  Address;     ## Pre-recovered sender
       ) =
-  let
-    intrinsic = tx.intrinsicGas(vmState.hardFork, sender)
-  validateForInclusion(vmState, tx, sender, true, false, intrinsic)
+  let intrinsic = validateForInclusion(vmState, tx, sender, true, false)
 
   let savePoint = vmState.ledger.beginSavePoint()
   tx.txCallEvm(sender, vmState, intrinsic, void)
@@ -366,6 +361,38 @@ proc processBuilderExitRequests*(vmState: BaseVMState): Result[seq[byte], string
   var res = call.systemCall(OutputResult)
   if res.error.len > 0:
     return err("processBuilderExitRequests: " & res.error)
+  ok(move(res.output))
+
+proc processValidatorPQRegistrationRequests*(vmState: BaseVMState): Result[seq[byte], string] =
+  ## processValidatorPQRegistrationRequests applies the EIP-8483 system call
+  ## to the validator PQ registration requests contract.
+  let
+    call = SysCallParams(
+      vmState  : vmState,
+      sender   : SYSTEM_ADDRESS,
+      gasLimit : 30_000_000.GasInt,
+      to       : VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+    )
+
+  var res = call.systemCall(OutputResult)
+  if res.error.len > 0:
+    return err("processValidatorPQRegistrationRequests: " & res.error)
+  ok(move(res.output))
+
+proc processBuilderPQRegistrationRequests*(vmState: BaseVMState): Result[seq[byte], string] =
+  ## processBuilderPQRegistrationRequests applies the EIP-8483 system call
+  ## to the builder PQ registration requests contract.
+  let
+    call = SysCallParams(
+      vmState  : vmState,
+      sender   : SYSTEM_ADDRESS,
+      gasLimit : 30_000_000.GasInt,
+      to       : BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
+    )
+
+  var res = call.systemCall(OutputResult)
+  if res.error.len > 0:
+    return err("processBuilderPQRegistrationRequests: " & res.error)
   ok(move(res.output))
 
 # ------------------------------------------------------------------------------

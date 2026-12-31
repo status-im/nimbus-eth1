@@ -15,12 +15,15 @@ import
   ./eest_runner,
   ./eest_reorg
 
-from ./eest_shared_releases import eestReleases
-
 const
   baseFolder = "tests/fixtures"
   suiteName = "Engine Reorg Tests"
   eestType = "blockchain_tests_engine_reorg"
+  # The devnet fixtures' peer_sync_reorg tests use step kinds the runner does
+  # not support (`servePeer`, `awaitHead`).
+  eestReleases = [
+    "eest_mainnet",
+  ]
 
 const skipFiles = [
   "txpool_reinjection_after_reorg.json",

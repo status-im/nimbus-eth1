@@ -45,7 +45,8 @@ import
   ./tx_pool/tx_desc,
   ./tx_pool/tx_packer,
   ./chain/forked_chain,
-  ./pooled_txs
+  ./pooled_txs,
+  ./tx_hash
 
 from ../evm/state import blockAccessList
 
@@ -63,7 +64,9 @@ export
   PosPayloadAttr,
   TxError,
   TxItemRef,
-  MAX_TXS_PER_ACCOUNT
+  MAX_TXS_PER_ACCOUNT,
+  tx_hash,
+  MAX_BLOB_TXS_PER_ACCOUNT
 
 # ------------------------------------------------------------------------------
 # TxItemRef public getters
@@ -73,6 +76,7 @@ export
   tx,             # : Transaction
   pooledTx,       # : PooledTransaction
   id,             # : Hash32
+  wireId,         # : Hash32
   sender,         # : Address
   nonce,          # : AccountNonce
   time,           # : Time
@@ -123,6 +127,8 @@ export
 export
   addTx,
   getItem,
+  getItemByWireHash,
+  containsWireHash,
   getNonce,
   getPendingNonce,
   contains,
@@ -136,6 +142,8 @@ export
 # addTx(xp: TxPoolRef, ptx: PooledTransaction): Result[void, TxError]
 # addTx(xp: TxPoolRef, tx: Transaction): Result[void, TxError]
 # getItem(xp: TxPoolRef, id: Hash32): Result[TxItemRef, TxError]
+# getItemByWireHash(xp: TxPoolRef, wireHash: Hash32): Result[TxItemRef, TxError]
+# containsWireHash(xp: TxPoolRef, wireHash: Hash32): bool
 # getNonce(xp: TxPoolRef; account: Address): AccountNonce
 # getPendingNonce(xp: TxPoolRef; account: Address): AccountNonce
 # contains(xp: TxPoolRef, id: Hash32): bool
@@ -155,7 +163,7 @@ proc removeNewBlockTxs*(xp: TxPoolRef, blk: Block, optHash = Opt.none(Hash32)) =
   # Remove only the latest block transactions
   if blk.header.parentHash == xp.rmHash:
     for tx in blk.transactions:
-      let txHash = computeRlpHash(tx)
+      let txHash = computeTxHash(tx)
       xp.removeTx(txHash)
 
     xp.rmHash = fromHash
@@ -241,7 +249,7 @@ proc assembleBlock*(
   # Never truncate the body here — the header and the EIP-7928 block access
   # list already commit to the full packed tx set.
   if xp.vmState.fork >= FkOsaka and
-     rlp.getEncodedLength(blk) > MAX_RLP_BLOCK_SIZE:
+     RlpBuf.len(blk) > MAX_RLP_BLOCK_SIZE:
     return err("assembled block exceeds MAX_RLP_BLOCK_SIZE")
 
   if xp.vmState.fork < FkCancun and blobsBundle.commitments.len > 0:

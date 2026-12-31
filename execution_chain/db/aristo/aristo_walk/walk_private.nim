@@ -48,7 +48,7 @@ iterator walkVtxBeImpl*[T](
 
 iterator walkKeyBeImpl*[T](
     db: AristoDbRef;                   # Database with optional backend filter
-      ): tuple[rvid: RootedVertexID, key: HashKey] =
+      ): tuple[rvid: RootedVertexID, key: NodeKey] =
   ## Generic iterator
   mixin walkKey
 

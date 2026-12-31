@@ -173,7 +173,6 @@ proc parseTxJson*(txo: TxObject, chainId: ChainId): Result[Transaction, string] 
     required(chainId)
     required(sender)
     required(frames)
-    required(signatures)
     required(nonceKeys)
     required(maxPriorityFeePerGas)
     required(maxFeePerGas, maxFee)

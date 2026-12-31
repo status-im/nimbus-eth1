@@ -57,6 +57,18 @@ proc registerPeerSyncProtocol(
     PeerSync.NetworkState.init(cfg, forkDigests, genesisBlockRoot, getBeaconTime),
   )
 
+# Work around generics sandwich
+proc createNetworkNode(
+    lcConf: LightClientConf, conf: P2PBackendConf
+): Result[Eth2Node, string] =
+  let
+    rng = keys.newRng()
+    netKeys = rng.getRandomNetKeys()
+  createEth2Node(
+    rng, lcConf, netKeys, conf.cfg, conf.forkDigests, conf.getBeaconTime,
+    conf.genesisValidatorsRoot,
+  )
+
 proc init*(T: type P2PLightClientBackend, conf: P2PBackendConf): EngineResult[T] =
   let natConfig =
     try:
@@ -83,14 +95,8 @@ proc init*(T: type P2PLightClientBackend, conf: P2PBackendConf): EngineResult[T]
   if lcConf.bootstrapNodes.len == 0:
     lcConf.bootstrapNodes = getMetadataForNetwork(conf.network).bootstrapNodes
 
-  let
-    rng = keys.newRng()
-    netKeys = rng.getRandomNetKeys()
-    eth2Node = createEth2Node(
-      rng, lcConf, netKeys, conf.cfg, conf.forkDigests, conf.getBeaconTime,
-      conf.genesisValidatorsRoot,
-    ).valueOr:
-      return err((BackendError, error, UNTAGGED))
+  let eth2Node = createNetworkNode(lcConf, conf).valueOr:
+    return err((BackendError, error, UNTAGGED))
 
   registerPeerSyncProtocol(
     eth2Node, conf.cfg, conf.forkDigests, conf.genesisBlockRoot, conf.getBeaconTime

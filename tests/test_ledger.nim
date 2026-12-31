@@ -628,6 +628,28 @@ proc runLedgerBasicOperationsTests() =
       check ledger.verifySlots(0xcc, 0x01)
       check ledger.verifySlots(0xdd, 0x04)
 
+    test "getAccessList sorts addresses and storage keys":
+      const
+        slots = [0x07, 0x0100, 0x03, 0xff, 0x00, 0x1234, 0x02, 0x10]
+        sortedSlots = [0x00, 0x02, 0x03, 0x07, 0x10, 0xff, 0x0100, 0x1234]
+
+      # Only the odd addresses have storage keys
+      var ledger = LedgerRef.init(memDB.baseTxFrame())
+      for address in [0xdd, 0x0100, 0xaa, 0xff, 0x02, 0xcc, 0x1235, 0xbb]:
+        ledger.accessList(address.initAddr)
+        if address mod 2 == 1:
+          for slot in slots:
+            ledger.accessList(address.initAddr, slot.u256)
+
+      var expected: transactions.AccessList
+      for address in [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xff, 0x0100, 0x1235]:
+        expected.add AccessPair(
+          address: address.initAddr,
+          storageKeys:
+            if address mod 2 == 1: sortedSlots.mapIt(it.u256.to(Bytes32))
+            else: @[])
+      check ledger.getAccessList() == expected
+
     test "ReadOnlyLedger accessList slot check":
       var ledger = LedgerRef.init(memDB.baseTxFrame())
       let
@@ -984,7 +1006,7 @@ proc runLedgerBasicOperationsTests() =
 
   test "Verify stateRoot and storageRoot for large storage trie":
     # We use a small slot value and a large number of iterations so that
-    # the test also covers the scenario when the HashKey type contains
+    # the test also covers the scenario when the NodeKey type contains
     # an embedded trie node (when the data length is less than 32 bytes) which,
     # when rlp encoded impacts the stateRoot and storageRoot calculation.
     const
@@ -1006,6 +1028,54 @@ proc runLedgerBasicOperationsTests() =
     check:
       stateRoot == Hash32.fromHex("0xc70266a02ed1531d8e2c47c7ead2a6e8b1f01bf7dbee3b36f8d5dc543ad09658")
       storageRoot == Hash32.fromHex("0x619034bd7de60f9f8a08cdf277dc55da1984aae08c79e190faeafba27bc3c9d2")
+
+suite "Ledger pending EIP-7851 delegations":
+  setup:
+    var
+      memDB = newCoreDbRef DefaultDbMemory
+      ledger = LedgerRef.init(memDB.baseTxFrame())
+    let
+      authority = address"0x0f572e5295c57f15886f9b263e2f6d2d6c7b5ec6"
+      oldIndicator =
+        @[0xef'u8, 0x01, 0x00] & @(address"0x00000000000000000000000000000000000000aa".data)
+      newIndicator =
+        @[0xef'u8, 0x01, 0x01] & @(address"0x00000000000000000000000000000000000000bb".data)
+    ledger.setCode(authority, oldIndicator)
+
+  template writePending(ledger: LedgerRef) =
+    for _ in ledger.writePendingDelegations: discard
+
+  test "pending indicator is written at the end of the top-level frame, inside the transaction":
+    let
+      txSp = ledger.beginSavePoint()
+      frameSp = ledger.beginSavePoint()
+    ledger.setPendingDelegation(authority, newIndicator)
+    check ledger.getCode(authority) == oldIndicator
+    ledger.commit(frameSp)
+    ledger.writePending()
+    check ledger.getCode(authority) == newIndicator
+    ledger.commit(txSp)
+    check ledger.getCode(authority) == newIndicator
+
+  test "rolling back the transaction undoes the written indicator":
+    let
+      txSp = ledger.beginSavePoint()
+      frameSp = ledger.beginSavePoint()
+    ledger.setPendingDelegation(authority, newIndicator)
+    ledger.commit(frameSp)
+    ledger.writePending()
+    ledger.rollback(txSp)
+    check ledger.getCode(authority) == oldIndicator
+
+  test "a reverted frame leaves no pending indicator":
+    let
+      txSp = ledger.beginSavePoint()
+      frameSp = ledger.beginSavePoint()
+    ledger.setPendingDelegation(authority, newIndicator)
+    ledger.rollback(frameSp)
+    ledger.writePending()
+    ledger.commit(txSp)
+    check ledger.getCode(authority) == oldIndicator
 
 # ------------------------------------------------------------------------------
 # Main function(s)

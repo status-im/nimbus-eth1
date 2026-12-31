@@ -11,6 +11,7 @@
 {.push raises: [].}
 
 import
+  ../common/evmforks,
   ../evm/code_bytes,
   ../constants,
   ./pubkey_recovery,
@@ -47,14 +48,33 @@ func authority*(auth: Authorization): Opt[Address] =
 
   ok(keccak256(pubkey).to(Address))
 
-export isDelegation
+func validAuthority*(auth: Authorization, chainId: ChainId): Opt[Address] =
+  ## The authority of an authorization that passes the checks which do not
+  ## depend on the state. These are the steps 1 to 3 of EIP-7702.
+
+  # 1. Verify the chain id is either 0 or the chain's current ID.
+  if not(auth.chainId == 0.u256 or auth.chainId == chainId):
+    return Opt.none(Address)
+
+  # 2. Verify the nonce is less than 2**64 - 1.
+  if auth.nonce+1 < auth.nonce:
+    return Opt.none(Address)
+
+  # 3. authority = ecrecover(keccak(MAGIC || rlp([chain_id, address, nonce])), y_parity, r, s]
+  auth.authority()
+
+export isDelegation, isEcdsaDisabledDelegation, isExact7702Delegation
 
 func addressToDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
   assign(result.toOpenArray(0, 2), EIP7702_DELEGATION_PREFIX)
   assign(result.toOpenArray(3, 22), auth.data)
 
-func parseDelegationAddress*(code: CodeBytesRef): Opt[Address] =
-  if not isDelegation(code.bytes()):
+func parseDelegationAddress*(code: CodeBytesRef, fork: EVMFork): Opt[Address] =
+  if not isDelegation(code.bytes(), fork):
     return Opt.none(Address)
 
   Opt.some(Address(slice[20](code, 3, 22)))
+
+func addressToDisabledDelegation*(auth: Address): array[EIP7702_DELEGATION_SIZE, byte] =
+  assign(result.toOpenArray(0, 2), EIP7851_DELEGATION_PREFIX)
+  assign(result.toOpenArray(3, 22), auth.data)

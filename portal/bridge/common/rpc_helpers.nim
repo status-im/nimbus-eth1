@@ -152,17 +152,20 @@ proc getBlockByNumber*(
 
     uncles.add(?uncleBlockObject.toBlockHeader())
 
-  ok(
-    (
-      ?blockObject.toBlockHeader(),
-      BlockBody(
-        transactions: blockObject.transactions.toTransactions(),
-        uncles: uncles,
-        withdrawals: blockObject.withdrawals,
-      ),
-      blockObject.totalDifficulty,
+  try:
+    ok(
+      (
+        ?blockObject.toBlockHeader(),
+        BlockBody(
+          transactions: blockObject.transactions.toTransactions(),
+          uncles: uncles,
+          withdrawals: blockObject.withdrawals,
+        ),
+        blockObject.totalDifficulty,
+      )
     )
-  )
+  except ValueError as exc:
+    err(exc.msg)
 
 proc getReceiptsByNumber*(
     client: RpcClient, blockId: BlockIdentifier
