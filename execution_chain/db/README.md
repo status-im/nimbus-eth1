@@ -153,7 +153,7 @@ locations where to start looking at.
 
   + Synopsis:<br>
     Abstraction layer for either the [legacy cache (driver)](#lgcd) accounts
-    cache (which works with the [legacy DB (driver)](#ldd) backend only) or
+    cache (which works with the [legacy DB (concentrator)](#ldc) backend only) or
     the [ledger cache (driver)](#ldcd) re-write which is supposed to work
     with all [Core DB (API)](#cda) backends.
 
@@ -165,7 +165,7 @@ locations where to start looking at.
 
   + Synopsis:<br>
     Management of accounts and storage data. This is a re-write of the
-    [legacy DB (driver)](#lgdd)  which is supposed to work with all
+    [legacy DB (concentrator)](#ldc)  which is supposed to work with all
     [Core DB (API)](#cda) backends.
 
 * *legacy DB (concentrator)*<a name="ldc"></a>
