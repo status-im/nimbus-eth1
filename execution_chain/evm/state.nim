@@ -119,6 +119,7 @@ proc dispose*(vmState: BaseVMState) =
 
   if not vmState.ledger.isNil():
     vmState.ledger.disposeAccessList()
+    vmState.ledger = nil
 
   vmState.vouchStorage.dispose()
   

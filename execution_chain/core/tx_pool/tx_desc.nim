@@ -305,7 +305,6 @@ proc dispose*(xp: TxPoolRef) =
   if not xp.vmState.isNil():
     xp.vmState.ledger.txFrame.dispose()
     xp.vmState.dispose()
-    xp.vmState.ledger = nil
     xp.vmState = nil
 
   xp.chain = nil
@@ -352,7 +351,6 @@ proc updateVmState*(xp: TxPoolRef, parentHeader: Header, parentHash: Hash32) =
   if not xp.vmState.isNil():
     xp.vmState.ledger.txFrame.dispose()
     xp.vmState.dispose()
-    xp.vmState.ledger = nil
   xp.vmState = setupVMState(xp.chain.com,
     parentHeader, parentHash,
     xp.pos, xp.chain.txFrame(parentHash))
