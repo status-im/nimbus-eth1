@@ -89,7 +89,7 @@ func resourceNotFound*(): ref RpcResponseError =
 
 proc calculateMedianGasPrice*(chain: ForkedChainRef): Result[GasInt, string] =
   const minGasPrice = 30_000_000_000.GasInt
-  let blk = ?chain.latestBlock
+  let blk = ?chain.headBlock
   var prices = blk.transactions.mapIt(it.gasPrice.clampToGasInt)
 
   # TODO: This should properly incorporate the base fee in the block data,
@@ -102,7 +102,7 @@ proc calculateMedianGasPrice*(chain: ForkedChainRef): Result[GasInt, string] =
   ok(max(median(prices), minGasPrice))
 
 proc calculateMedianMaxPriorityFeePerGas*(chain: ForkedChainRef): Result[GasInt, string] =
-  let blk = ?chain.latestBlock
+  let blk = ?chain.headBlock
   var prices = blk.transactions
     .mapIt(it.effectiveGasTip(blk.header.baseFeePerGas).clampToGasInt)
     .filterIt(it > 0.GasInt)

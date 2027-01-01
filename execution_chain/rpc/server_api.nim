@@ -301,7 +301,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
 
     proc eth_blockNumber(): Quantity =
       ## Returns integer of the current block number the client is on.
-      Quantity(api.chain.latestNumber)
+      Quantity(api.chain.headNumber)
 
     proc eth_chainId(): UInt256 =
       return api.com.chainId
@@ -907,7 +907,7 @@ proc setupServerAPI*(api: ServerAPIRef, server: RpcServer, am: ref AccountsManag
       ## Returns the current, next and last configuration
       ## Doesn't work pre-shangai
       ## https://eips.ethereum.org/EIPS/eip-7910
-      let currentFork = api.com.toHardFork(api.chain.latestHeader.forkDeterminationInfo)
+      let currentFork = api.com.toHardFork(api.chain.headHeader.forkDeterminationInfo)
 
       if currentFork < Shanghai:
         return nil
