@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2026 Status Research & Development GmbH
+# Copyright (c) 2026-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -36,16 +36,23 @@ func checkChainId*(args: TransactionArgs, chainId: ChainId): Result[void, string
       ", want=" & $chainId & ")")
   ok()
 
-func checkRecipient*(args: TransactionArgs): Result[void, string] =
-  ## Blob and set code transactions can't create a contract (EIP-4844, EIP-7702).
-  if args.to.isNone:
-    case args.txType
-    of TxEip4844:
+func checkTypedTx*(args: TransactionArgs): Result[void, string] =
+  ## Blob and set code transactions can't create a contract, and need at least
+  ## one blob hash or authorization (EIP-4844, EIP-7702).
+  if args.blobVersionedHashes.isSome and args.blobVersionedHashes.get.len == 0:
+    return err("blob transaction missing blob hashes")
+
+  case args.txType
+  of TxEip4844:
+    if args.to.isNone:
       return err("blob transaction without a to address")
-    of TxEip7702:
+  of TxEip7702:
+    if args.to.isNone:
       return err("set code transaction without a to address")
-    else:
-      discard
+    if args.authorizationList.get.len == 0:
+      return err("set code transaction missing authorizations")
+  else:
+    discard
   ok()
 
 proc toTransaction*(vmState: BaseVMState,
@@ -74,10 +81,8 @@ proc toTransaction*(vmState: BaseVMState,
   if args.maxFeePerBlobGas.isSome and
       (args.blobVersionedHashes.isNone or args.blobVersionedHashes.get.len == 0):
     return err("maxFeePerBlobGas specified without blobVersionedHashes")
-  if args.blobVersionedHashes.isSome and args.blobVersionedHashes.get.len == 0:
-    return err("blob transaction missing blob hashes")
 
-  ? args.checkRecipient()
+  ? args.checkTypedTx()
 
   # A frame transaction's max fee is a total budget, not a per gas cap
   let

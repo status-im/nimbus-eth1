@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2018-2026 Status Research & Development GmbH
+# Copyright (c) 2018-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -119,7 +119,7 @@ proc unsignedTx*(tx: TransactionArgs,
     return err("frame transactions are not supported by this method")
 
   ? tx.checkChainId(chainId)
-  ? tx.checkRecipient()
+  ? tx.checkTypedTx()
 
   var res = to(tx, Transaction)
 
