@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2025-2026 Status Research & Development GmbH
+# Copyright (c) 2025-2027 Status Research & Development GmbH
 # Licensed and distributed under either of
 #   * MIT license (license terms in the root directory or at https://opensource.org/licenses/MIT).
 #   * Apache v2 license (license terms in the root directory or at https://www.apache.org/licenses/LICENSE-2.0).
@@ -196,6 +196,11 @@ suite "test verified blocks":
         waitFor frontend.eth_getTransactionByBlockHashAndIndex(hash, Quantity(0))
       txByNum =
         waitFor frontend.eth_getTransactionByBlockNumberAndIndex(numberTag, Quantity(0))
+      pastEnd = Quantity(blk.transactions.len())
+      pastEndByHash =
+        waitFor frontend.eth_getTransactionByBlockHashAndIndex(hash, pastEnd)
+      pastEndByNum =
+        waitFor frontend.eth_getTransactionByBlockNumberAndIndex(numberTag, pastEnd)
 
     check:
       uncleCountByHash.isOk()
@@ -214,3 +219,7 @@ suite "test verified blocks":
       txByNum.isOk()
       txByHash.get() == blk.transactions[0].tx
       txByHash.get() == txByNum.get()
+      pastEndByHash.isOk()
+      pastEndByHash.get().isNil()
+      pastEndByNum.isOk()
+      pastEndByNum.get().isNil()
