@@ -22,14 +22,14 @@ suite "Delegation indicators (EIP-7702, EIP-7851)":
 
   test "0xef0100 indicator is a delegation in every fork":
     check isDelegation(eip7702, FkPrague)
-    check isDelegation(eip7702, FkBogota)
+    check isDelegation(eip7702, FkBogota2)
 
-  test "0xef0101 indicator is a delegation from Bogota only":
+  test "0xef0101 indicator is a delegation from Bogota2 only":
     check not isDelegation(eip7851, FkPrague)
-    check isDelegation(eip7851, FkBogota)
+    check isDelegation(eip7851, FkBogota2)
 
   test "code shorter than an indicator is not a delegation":
-    for fork in [FkPrague, FkBogota]:
+    for fork in [FkPrague, FkBogota2]:
       check not isDelegation(newSeq[byte](), fork)
       check not isDelegation(@[0xef'u8], fork)
       check not isDelegation(@[0xef'u8, 0x01], fork)
@@ -39,15 +39,15 @@ suite "Delegation indicators (EIP-7702, EIP-7851)":
     # PUSH1 0x05 ADD ..., 23 bytes long
     var code = @[0x60'u8, 0x05, 0x01]
     code.setLen(23)
-    check not isDelegation(code, FkBogota)
-    check not isDelegation(@[0x60'u8, 0x05, 0x01, 0x00], FkBogota)
+    check not isDelegation(code, FkBogota2)
+    check not isDelegation(@[0x60'u8, 0x05, 0x01, 0x00], FkBogota2)
 
     var wrongPrefix = eip7851
     wrongPrefix[0] = 0xee
-    check not isDelegation(wrongPrefix, FkBogota)
+    check not isDelegation(wrongPrefix, FkBogota2)
 
   test "other 0xef01xx prefixes are not delegations":
-    check not isDelegation(indicator([0xef'u8, 0x01, 0x02]), FkBogota)
+    check not isDelegation(indicator([0xef'u8, 0x01, 0x02]), FkBogota2)
 
   test "contracts with third byte 0x01 keep their jump destinations":
     # PUSH1 0x05 ADD PUSH1 0x06 JUMP JUMPDEST STOP

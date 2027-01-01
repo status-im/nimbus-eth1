@@ -67,7 +67,7 @@ func checkBalSize*(
   let
     balItemCount = bal[].len() + storageKeysCount
     maxItems =
-      if fork >= FkHeze:
+      if fork >= FkBogota:
         blockGasLimit div BAL_ITEM_COST + BAL_SYSTEM_ITEMS
       else:
         blockGasLimit div BAL_ITEM_COST

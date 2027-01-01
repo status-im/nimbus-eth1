@@ -192,11 +192,14 @@ template wrapValueError*(body: untyped) =
   except ValueError as exc:
     r.raiseUnexpectedValue(exc.msg)
 
-func translateBPOKey*(rawKey: string): string =
+func translateBlobScheduleKey*(rawKey: string): string =
   case rawKey
   of "AmsterdamBPOIncrease", "AmsterdamBPODecrease": "bpo3"
-  of "HezeBPOIncrease", "HezeBPODecrease": "bpo4"
-  of "BogotaBPOIncrease", "BogotaBPODecrease": "bpo5"
+  # Note: maps the Heze names of the EEST fixtures until a new release uses
+  # the Bogota names.
+  of "Heze": "bogota"
+  of "HezeBPOIncrease", "HezeBPODecrease",
+     "BogotaBPOIncrease", "BogotaBPODecrease": "bpo4"
   else: rawKey
 
 proc readValue*(
@@ -212,7 +215,7 @@ proc readValue*(
   {.warning: "remove AmsterdamBPOInc/Dec if bpo3 already scheduled".}
   wrapValueError:
     for rawKey in r.readObjectFields:
-      let key = translateBPOKey(rawKey)
+      let key = translateBlobScheduleKey(rawKey)
       blobScheduleParser(r, key, value)
 
 proc readValue*(r: var JsonReader[EthJson], val: var GenesisStorage)

@@ -312,8 +312,8 @@ func validateTxBasic*(
     if tx.txType == TxEip7702 and fork < Prague:
       return err("invalid tx: EIP-7702 Tx type detected before Prague")
 
-    if tx.txType == TxEip8141 and fork < Bogota:
-      return err("invalid tx: EIP-8141 Tx type detected before Bogota")
+    if tx.txType == TxEip8141 and fork < Bogota2:
+      return err("invalid tx: EIP-8141 Tx type detected before Bogota2")
 
   if fork >= Shanghai and tx.contractCreation:
     if fork >= Amsterdam:
@@ -478,7 +478,7 @@ proc validateTransaction*(
   if code.len > 0 and not (delegated and vmState.hardFork >= Prague):
     return err(&"invalid tx: sender is not an EOA. sender={sender.toHex}, codeLen={code.len}")
 
-  if vmState.hardFork >= Bogota and isEcdsaDisabledDelegation(code):
+  if vmState.hardFork >= Bogota2 and isEcdsaDisabledDelegation(code):
     return err("invalid tx: ECDSA-disabled delegation")
 
   if not skipNonceCheck:

@@ -494,7 +494,7 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
         name: "BUILDER_EXIT_CONTRACT_ADDRESS"
       )
     ]
-    hezeSystemContracts = [
+    bogotaSystemContracts = [
       SystemContractPair(
         address: BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
         name: "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
@@ -557,8 +557,8 @@ proc populateConfigObject*(com: CommonRef, fork: HardFork): ConfigObject =
   if fork >= Amsterdam:
     configObject.systemContracts.add amsterdamSystemContracts
 
-  if fork >= Heze:
-    configObject.systemContracts.add hezeSystemContracts
+  if fork >= Bogota:
+    configObject.systemContracts.add bogotaSystemContracts
 
   return configObject
 

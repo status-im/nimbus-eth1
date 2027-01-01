@@ -378,11 +378,11 @@ proc setupEnv(
     params.genesis.alloc[BUILDER_DEPOSIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderDepositRequestCode)
     params.genesis.alloc[BUILDER_EXIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderExitRequestCode)
 
-  if envFork >= Heze:
-    params.config.hezeTime = Opt.some(0.EthTime)
-
   if envFork >= Bogota:
     params.config.bogotaTime = Opt.some(0.EthTime)
+
+  if envFork >= Bogota2:
+    params.config.bogota2Time = Opt.some(0.EthTime)
 
   let
     com   = setupCom(params)
@@ -522,7 +522,7 @@ const
     BUILDER_DEPOSIT_CONTRACT_ADDRESS,
     BUILDER_EXIT_CONTRACT_ADDRESS,
   ]
-  hezeSystemContracts = [
+  bogotaSystemContracts = [
     BEACON_ROOTS_ADDRESS,
     DEPOSIT_CONTRACT_ADDRESS,
     CONSOLIDATION_REQUEST_PREDEPLOY_ADDRESS,
@@ -2779,18 +2779,18 @@ proc rpcMain*() =
 
     env.close()
 
-  suite "Remote Procedure Calls - Heze":
-    var env = setupEnv(Heze)
+  suite "Remote Procedure Calls - Bogota":
+    var env = setupEnv(Bogota)
 
     test "eth_config":
       let res = await env.client.eth_config()
       check res.current.chainId == env.com.chainId
-      check res.current.contractsInConfig(hezeSystemContracts)
+      check res.current.contractsInConfig(bogotaSystemContracts)
 
     env.close()
 
-  suite "Remote Procedure Calls - Bogota":
-    var env = setupEnv(Bogota)
+  suite "Remote Procedure Calls - Bogota2":
+    var env = setupEnv(Bogota2)
     let
       com = env.com
       tx = Transaction(
@@ -2813,7 +2813,7 @@ proc rpcMain*() =
     test "eth_config":
       let res = await env.client.eth_config()
       check res.current.chainId == com.chainId
-      check res.current.contractsInConfig(hezeSystemContracts)
+      check res.current.contractsInConfig(bogotaSystemContracts)
 
     test "a frame transaction receipt reports the logs of its frames":
       let res = populateReceipt(frameTxReceipt(1, 1), 100, tx, 0, 5, header, com)

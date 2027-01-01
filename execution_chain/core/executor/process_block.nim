@@ -92,14 +92,14 @@ proc processBlockRequests*(
     if vmState.fork >= FkAmsterdam:
       reqs.builderDeposit = ?processBuilderDepositRequests(vmState)
       reqs.builderExit = ?processBuilderExitRequests(vmState)
-      if vmState.fork >= FkHeze:
+      if vmState.fork >= FkBogota:
         reqs.validatorPQRegistration = ?processValidatorPQRegistrationRequests(vmState)
         reqs.builderPQRegistration = ?processBuilderPQRegistrationRequests(vmState)
   ok()
 
 func calcRequestsHash*(reqs: BlockRequests, fork: EVMFork): Hash32 =
   ## Hash of the execution requests (EIP-7685) carried by `reqs`.
-  if fork >= FkHeze:
+  if fork >= FkBogota:
     calcRequestsHash(
       (DEPOSIT_REQUEST_TYPE, reqs.deposit),
       (WITHDRAWAL_REQUEST_TYPE, reqs.withdrawal),
@@ -140,7 +140,7 @@ func executionRequests*(reqs: BlockRequests, fork: EVMFork): seq[seq[byte]] =
   if fork >= FkAmsterdam:
     append(BUILDER_DEPOSIT_REQUEST_TYPE, reqs.builderDeposit)
     append(BUILDER_EXIT_REQUEST_TYPE, reqs.builderExit)
-    if fork >= FkHeze:
+    if fork >= FkBogota:
       append(VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, reqs.validatorPQRegistration)
       append(BUILDER_PQ_REGISTRATION_REQUEST_TYPE, reqs.builderPQRegistration)
 

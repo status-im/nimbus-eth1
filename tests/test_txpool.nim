@@ -743,7 +743,7 @@ suite "TxPool test suite":
 
     xp.checkAddTx(tx, txErrorBasicValidation)
 
-  test "EIP-8141 transaction before Bogota":
+  test "EIP-8141 transaction before Bogota2":
     # Otherwise valid for validateTxBasic, so only the fork check rejects it
     let
       sender = mx.getAccount(25).address
@@ -757,7 +757,7 @@ suite "TxPool test suite":
         sender: sender,
       )
 
-    check validateTxBasic(env.com, tx, sender, Amsterdam).isErr
+    check validateTxBasic(env.com, tx, sender, Bogota).isErr
 
   test "good tx followed by oog tx, receipt status=[true, false]":
     let
@@ -2043,7 +2043,7 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     sender = TxSender.new(params, 30)
 
   initState(sender, params, Amsterdam)
-  params.config.bogotaTime = Opt.some(0.EthTime)
+  params.config.bogota2Time = Opt.some(0.EthTime)
   let
     env = initEnv(sender, params)
     xp = env.xp
@@ -2074,7 +2074,7 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     # FRAME_TX_INTRINSIC_COST and FRAME_TX_PER_FRAME_COST for one frame
     # without data or value
     let tx = frameTx(50_000)
-    check tx.intrinsicGas(Bogota, tx.sender).execution == GasInt(12_000 + 475)
+    check tx.intrinsicGas(Bogota2, tx.sender).execution == GasInt(12_000 + 475)
 
   test "a protocol verifier's proof costs 48 gas per byte in the floor":
     proc floorWithProof(verifier: Address): GasInt =
@@ -2085,7 +2085,7 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(verifier),
         gasLimit: 3_000,
         data: @[32'u8, 32] & newSeqWith(32, 1'u8) & newSeq[byte](32 + 65)), 0)
-      tx.intrinsicGas(Bogota, tx.sender).floorDataGas
+      tx.intrinsicGas(Bogota2, tx.sender).floorDataGas
 
     let
       protocolVerifier = address"0x00000000000000000000000000000000000081a1"
@@ -2102,7 +2102,7 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
     var tx = frameTx(50_000)
     tx.frames.insert(shortProof, 0)
 
-    check validateTxBasic(env.com, tx, tx.sender, Bogota).isErr
+    check validateTxBasic(env.com, tx, tx.sender, Bogota2).isErr
     xp.checkAddTx(tx, txErrorBasicValidation)
     check xp.vmState.processTransaction(tx, tx.sender).isErr
 
@@ -2114,7 +2114,7 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
         target: Opt.some(address"0x00000000000000000000000000000000000081a1"), # secp256k1
         gasLimit: 3_000,
         data: data), 0)
-      validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+      validateTxBasic(env.com, tx, tx.sender, Bogota2).isOk
 
     let key = newSeqWith(65, 1'u8)
     check validClaim(@[64'u8, 64] & key[0 ..< 64] & newSeq[byte](64))
@@ -2157,27 +2157,27 @@ suite "TxPool EIP-8141 MAX_VERIFY_GAS":
 
   test "the total gas limit may not exceed TX_MAX_TOTAL_GAS_LIMIT":
     var tx = frameTx(20_000)
-    let maxExecutionGas = tx.intrinsicGas(Bogota, tx.sender).execution + 20_000
+    let maxExecutionGas = tx.intrinsicGas(Bogota2, tx.sender).execution + 20_000
     tx.frames[0].stateGasLimit = TX_MAX_TOTAL_GAS_LIMIT.GasInt - maxExecutionGas
-    check validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+    check validateTxBasic(env.com, tx, tx.sender, Bogota2).isOk
     # One gas more, and then sums that wrap uint64
     for excess in [1.GasInt, GasInt.high - tx.frames[0].stateGasLimit]:
       var invalid = tx
       invalid.frames[0].stateGasLimit += excess
-      check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+      check validateTxBasic(env.com, invalid, tx.sender, Bogota2).isErr
 
   test "both fee fields fit 128 bits":
     const limit = 1.u256 shl 128
     var tx = frameTx(20_000)
     tx.maxFeePerGas = limit - 1
     tx.maxPriorityFeePerGas = limit - 1
-    check validateTxBasic(env.com, tx, tx.sender, Bogota).isOk
+    check validateTxBasic(env.com, tx, tx.sender, Bogota2).isOk
     var invalid = tx
     invalid.maxFeePerGas = limit
-    check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+    check validateTxBasic(env.com, invalid, tx.sender, Bogota2).isErr
     invalid = tx
     invalid.maxPriorityFeePerGas = limit
-    check validateTxBasic(env.com, invalid, tx.sender, Bogota).isErr
+    check validateTxBasic(env.com, invalid, tx.sender, Bogota2).isErr
 
   test "the pool admits only the frame shapes of the public mempool":
     const sponsor = address"0x0000000000000000000000000000000000001234"
@@ -2229,7 +2229,7 @@ suite "TxPool EIP-8141 nonce":
     sender = TxSender.new(params, 30)
 
   initState(sender, params, Amsterdam)
-  params.config.bogotaTime = Opt.some(0.EthTime)
+  params.config.bogota2Time = Opt.some(0.EthTime)
   params.genesis.alloc[payer] = GenesisAccount(
     balance: 1000000000000000000.u256, # 1 ether
     nonce: 1,
@@ -2267,7 +2267,7 @@ suite "TxPool EIP-8141 nonce":
     check xp.vmState.validateTransaction(frameTx(0), payer, skipNonceCheck = true).isOk
 
   test "nonce 2^64-1 is invalid":
-    check validateTxBasic(env.com, frameTx(high(AccountNonce)), payer, Bogota).isErr
+    check validateTxBasic(env.com, frameTx(high(AccountNonce)), payer, Bogota2).isErr
 
   test "a frame transaction carries a valid sidecar exactly when it has blobs":
     let

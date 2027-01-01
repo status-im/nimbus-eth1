@@ -119,7 +119,7 @@ proc gasCallDelegate(c: Computation, codeAddress: Address, flags: set[MsgFlags])
         c.msg.delegateTo = codeAddress
         return 0.GasInt
 
-      if c.fork >= FkBogota and codeAddress in PROTOCOL_VERIFIERS:
+      if c.fork >= FkBogota2 and codeAddress in PROTOCOL_VERIFIERS:
         c.msg.delegateTo = codeAddress
         return 0.GasInt
 
@@ -515,7 +515,7 @@ proc staticCallOp(cpt: VmCpt): EvmResultVoid =
   var p: LocalParams
   ?cpt.staticCallParams(p)
 
-  if cpt.vmState.fork >= FkBogota and cpt.isPureContext:
+  if cpt.vmState.fork >= FkBogota2 and cpt.isPureContext:
     if not isPrecompile(cpt.vmState.fork, p.currentTarget):
       return err(opErr(InvalidInpureContext))
 

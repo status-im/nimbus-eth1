@@ -42,7 +42,7 @@ proc callAuthority(vmState: BaseVMState): CallResult =
   txCallEvm(tx, sender, vmState, IntrinsicGas(), CallResult)
 
 proc setup(authorityCode: openArray[byte], walletCode: seq[byte]): BaseVMState =
-  let vmState = initVMEnv("Bogota")
+  let vmState = initVMEnv("Bogota2")
   vmState.mutateLedger:
     ledger.setBalance(sender, 1_000_000_000_000_000_000.u256)
     ledger.setCode(authority, @authorityCode)

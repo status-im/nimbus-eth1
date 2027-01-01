@@ -75,7 +75,7 @@ proc readValue*(
   {.warning: "remove AmsterdamBPOInc/Dec if bpo3 already scheduled".}
   wrapValueError:
     for rawKey in r.readObjectFields:
-      let key = translateBPOKey(rawKey)
+      let key = translateBlobScheduleKey(rawKey)
       blobScheduleParser(r, key, value)
 
 proc readValue*(r: var JsonReader[Fixture], val: var BCFile)

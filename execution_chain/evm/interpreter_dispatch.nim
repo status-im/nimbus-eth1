@@ -51,7 +51,7 @@ proc runVM(
     when tracingEnabled:
       c.instr = op
 
-    when fork >= FkBogota:
+    when fork >= FkBogota2:
       if not PURE_CONTEXT_ADMITTED_OPS[op] and c.isPureContext:
         return err(opErr(InvalidInpureContext))
 
@@ -204,7 +204,7 @@ proc executeOpcodes*(c: Computation) =
   block blockOne:
     let cont = c.continuation
     if cont.isNil:
-      if fork >= FkBogota and c.msg.codeAddress in PROTOCOL_VERIFIERS:
+      if fork >= FkBogota2 and c.msg.codeAddress in PROTOCOL_VERIFIERS:
         handleEvmError(evmErr(CallToProtocolVerifier))
         break blockOne
       elif MsgFlags.Precompile in c.msg.flags:
@@ -275,7 +275,7 @@ proc postExecComputation*(c: Computation) =
     if c.fork < FkLondon:
       # EIP-3529: Reduction in refunds
       c.refundSelfDestruct()
-    if c.fork >= FkBogota:
+    if c.fork >= FkBogota2:
       c.vmState.commitPendingDelegations()
   c.vmState.status = c.isSuccess
 

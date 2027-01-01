@@ -44,8 +44,10 @@ const
     "Prague"           : HardFork.Prague,
     "Osaka"            : HardFork.Osaka,
     "Amsterdam"        : HardFork.Amsterdam,
-    "Heze"             : HardFork.Heze,
     "Bogota"           : HardFork.Bogota,
+    # Note: the Heze name of the EEST fixtures, until a new release uses Bogota.
+    "Heze"             : HardFork.Bogota,
+    "Bogota2"          : HardFork.Bogota2,
   }.toTable
 
 proc runTest(unit: TransactionUnitEnv): Result[void, string] =

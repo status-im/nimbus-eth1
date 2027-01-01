@@ -136,18 +136,16 @@ func getChainConfig*(network: string): Result[ChainConfig, string] =
     c.assignTime(HardFork.Amsterdam, TimeZero)
   of $TestFork.BPO2ToAmsterdamAtTime15k:
     c.assignTime(HardFork.Amsterdam, EthTime(15000))
-  of $TestFork.Heze:
-    c.assignTime(HardFork.Heze, TimeZero)
-  of $TestFork.AmsterdamToHezeAtTime15k:
-    let excludes = [HardFork.Bpo3]
-    c.assignTime(HardFork.Heze, EthTime(15000), excludes)
-  of $TestFork.Bogota:
+  of $TestFork.Bogota, $TestFork.Heze:
     c.assignTime(HardFork.Bogota, TimeZero)
-  of $AmsterdamToBogotaAtTime15k:
-    # Bogota includes Heze, so both activate at the transition.
-    let excludes = [HardFork.Bpo3, HardFork.Bpo4, HardFork.Bpo5]
+  of $TestFork.AmsterdamToBogotaAtTime15k, $TestFork.AmsterdamToHezeAtTime15k:
+    let excludes = [HardFork.Bpo3]
     c.assignTime(HardFork.Bogota, EthTime(15000), excludes)
-    c.hezeTime = Opt.some(EthTime(15000))
+  of $TestFork.Bogota2:
+    c.assignTime(HardFork.Bogota2, TimeZero)
+  of $TestFork.BogotaToBogota2AtTime15k:
+    let excludes = [HardFork.Bpo3, HardFork.Bpo4]
+    c.assignTime(HardFork.Bogota2, EthTime(15000), excludes)
   of $TestFork.BPO3:
     c.assignTime(HardFork.Bpo3, TimeZero)
   of $TestFork.AmsterdamBPOIncrease:
@@ -162,24 +160,16 @@ func getChainConfig*(network: string): Result[ChainConfig, string] =
     c.assignTime(HardFork.Bpo4, TimeZero)
   of $TestFork.BPO3ToBPO4AtTime15k:
     c.assignTime(HardFork.Bpo4, EthTime(15000))
-  of $TestFork.HezeBPOIncrease:
+  of $TestFork.BogotaBPOIncrease, $TestFork.HezeBPOIncrease:
     c.assignTime(HardFork.Bpo4, TimeZero)
-  of $TestFork.HezeBPODecrease:
+  of $TestFork.BogotaBPODecrease, $TestFork.HezeBPODecrease:
     c.assignTime(HardFork.Bpo4, TimeZero)
-  of $TestFork.HezeToBPOIncreaseAtTime15k:
+  of $TestFork.BogotaToBPOIncreaseAtTime15k, $TestFork.HezeToBPOIncreaseAtTime15k:
     c.assignTime(HardFork.Bpo4, EthTime(15000))
-  of $TestFork.HezeToBPODecreaseAtTime15k:
+  of $TestFork.BogotaToBPODecreaseAtTime15k, $TestFork.HezeToBPODecreaseAtTime15k:
     c.assignTime(HardFork.Bpo4, EthTime(15000))
   of $TestFork.BPO5:
     c.assignTime(HardFork.Bpo5, TimeZero)
-  of $TestFork.BogotaBPOIncrease:
-    c.assignTime(HardFork.Bpo5, TimeZero)
-  of $TestFork.BogotaBPODecrease:
-    c.assignTime(HardFork.Bpo5, TimeZero)
-  of $TestFork.BogotaToBPOIncreaseAtTime15k:
-    c.assignTime(HardFork.Bpo5, EthTime(15000))
-  of $TestFork.BogotaToBPODecreaseAtTime15k:
-    c.assignTime(HardFork.Bpo5, EthTime(15000))
   else:
     return err("Unsupported network: " & network)
 

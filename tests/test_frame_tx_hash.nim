@@ -70,9 +70,9 @@ suite "EIP-8141 hashes":
       checkpoint name
       check:
         (tx.frames[0].flags and 0x40) != 0
-        validateTxEip8141(tx, Bogota, tx.sender).isErr
+        validateTxEip8141(tx, Bogota2, tx.sender).isErr
     let valid = vectorTx("mixed")
-    check validateTxEip8141(valid, Bogota, valid.sender).isOk
+    check validateTxEip8141(valid, Bogota2, valid.sender).isOk
 
   test "a proof frame shorter than its claim is hashed, not read out of bounds":
     let

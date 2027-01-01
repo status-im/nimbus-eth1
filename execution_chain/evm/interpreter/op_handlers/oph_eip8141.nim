@@ -313,42 +313,42 @@ proc hasClaimOp(cpt: VmCpt): EvmResultVoid =
 const
   VmOpExecEIP8141*: seq[VmOpExec] = @[
     (opCode: Approve,       ## 0xaa, Exits current EVM call frame successfully.
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "Approve",
      info: "Exits current EVM call frame successfully",
      exec: VmOpFn approveOp),
 
 
     (opCode: TxParam,       ## 0xb0, Gives access to transaction-scoped information.
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "TxParam",
      info: "Gives access to transaction-scoped information",
      exec: txParamOp),
 
 
     (opCode: FrameDataLoad, ## 0xb1, Loads one 32-byte word of data from frame input.
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "FrameDataLoad",
      info: "Loads one 32-byte word of data from frame input",
      exec: frameDataLoadOp),
 
 
     (opCode: FrameDataCopy, ## 0xb2, Copies data frame input into the contract’s memory.
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "FrameDataCopy",
      info: "Copies data frame input into the contract’s memory",
      exec: frameDataCopyOp),
 
 
     (opCode: FrameParam,    ## 0xb3, Gives access to frame-scoped information.
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "FrameParam",
      info: "Gives access to frame-scoped information",
      exec: frameParamOp),
 
 
     (opCode: HasClaim,      ## 0xb4, Tests whether the transaction proves a claim.
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "HasClaim",
      info: "Tests whether the transaction proves a claim",
      exec: hasClaimOp)]

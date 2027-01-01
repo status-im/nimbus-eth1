@@ -322,7 +322,7 @@ proc writeContract*(c: Computation) =
   # out the code, because the account already has zero-length code to handle
   # nested calls (this is specified).  May as well simplify other branches.
   var depositsIndicator = false
-  if c.fork >= FkBogota:
+  if c.fork >= FkBogota2:
     let indicator = c.vmState.ledger.getPendingDelegation(c.msg.currentTarget)
     if indicator.isSome:
       # EIP-7851: "When the initcode of an account completes successfully and
@@ -432,7 +432,7 @@ proc execSelfDestruct*(c: Computation, beneficiary: Address) =
         c.vmState.balTracker.trackAddBalanceChange(beneficiary, localBalance)
       ledger.addBalance(beneficiary, localBalance, c.fork.checkEmptyAccount())
 
-      newContract = if c.fork >= FkBogota:
+      newContract = if c.fork >= FkBogota2:
                       # EIP-4758: `SENDALL` only moves the balance.
                       false
                     elif c.fork >= FkAmsterdam:

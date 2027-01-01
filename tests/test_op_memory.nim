@@ -981,10 +981,10 @@ proc opMemoryMain*() =
       stack:
         "0x0000000000000000000000000000000000000000000000000000000000000000"
       gasused: 209
-      fork: Bogota
+      fork: Bogota2
 
     assembler:
-      title: "Vouch is undefined before Bogota"
+      title: "Vouch is undefined before Bogota2"
       code:
         Push1 "0xAA"
         Push1 "0xBB"
@@ -993,7 +993,7 @@ proc opMemoryMain*() =
         "0x00000000000000000000000000000000000000000000000000000000000000AA"
         "0x00000000000000000000000000000000000000000000000000000000000000BB"
       success: false
-      fork: Amsterdam
+      fork: Bogota
 
     assembler:
       title: "Tload stack underflow not crash"

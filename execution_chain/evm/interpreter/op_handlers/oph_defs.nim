@@ -94,8 +94,8 @@ const
   VmOpAmsterdamAndLater* =
     VmOpOsakaAndLater - {FkOsaka}
 
-  VmOpBogotaAndLater* =
-    VmOpAmsterdamAndLater - {FkAmsterdam, FkHeze}
+  VmOpBogota2AndLater* =
+    VmOpAmsterdamAndLater - {FkAmsterdam, FkBogota}
 
 # ------------------------------------------------------------------------------
 # End

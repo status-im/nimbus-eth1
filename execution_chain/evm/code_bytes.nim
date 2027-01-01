@@ -174,9 +174,9 @@ template isExact7702Delegation*(code: CodeBytesRef): bool =
 func isDelegation*(code: openArray[byte], fork: EVMFork): bool =
   ## Returns true if `code` is a well-formed delegation designator: a 3-byte
   ## prefix followed by a 20-byte address, EIP7702_DELEGATION_SIZE (23) bytes
-  ## total. The prefix is 0xef0100 (EIP-7702) and, from Bogota, also 0xef0101
+  ## total. The prefix is 0xef0100 (EIP-7702) and, from Bogota2, also 0xef0101
   ## (EIP-7851).
-  if fork >= FkBogota:
+  if fork >= FkBogota2:
     code.len == EIP7702_DELEGATION_SIZE and
       code[0] == EIP7702_DELEGATION_PREFIX[0] and
       code[1] == EIP7702_DELEGATION_PREFIX[1] and

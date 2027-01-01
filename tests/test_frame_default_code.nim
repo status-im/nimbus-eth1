@@ -66,7 +66,7 @@ proc setKeyFrame(key: PrivateKey): TransactionFrame =
   senderFrame(@[1'u8] & @(SECP256K1_VERIFIER_ADDRESS.data) & keyOf(key))
 
 proc init(): BaseVMState =
-  result = initVMEnv("Bogota")
+  result = initVMEnv("Bogota2")
   result.blockCtx.gasLimit = 30_000_000
   result.mutateLedger:
     ledger.setBalance(account, 1_000_000_000_000_000_000.u256)
