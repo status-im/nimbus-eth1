@@ -1,5 +1,5 @@
 # nimbus_verified_proxy
-# Copyright (c) 2022-2026 Status Research & Development GmbH
+# Copyright (c) 2022-2027 Status Research & Development GmbH
 # Licensed and distributed under either of
 #   * MIT license (license terms in the root directory or at https://opensource.org/licenses/MIT).
 #   * Apache v2 license (license terms in the root directory or at https://www.apache.org/licenses/LICENSE-2.0).
@@ -211,8 +211,7 @@ proc getExecutionApiFrontend*(
     let blk = engine.penaltyOr(await engine.getVerifiedBlock(blockTag, true))
 
     if distinctBase(index) >= uint64(blk.transactions.len):
-      return
-        err((FrontendError, "provided transaction index is outside bounds", UNTAGGED))
+      return ok(TransactionObject(nil))
 
     let x = blk.transactions[distinctBase(index)]
 
@@ -232,8 +231,7 @@ proc getExecutionApiFrontend*(
     )
 
     if distinctBase(index) >= uint64(blk.transactions.len):
-      return
-        err((FrontendError, "provided transaction index is outside bounds", UNTAGGED))
+      return ok(TransactionObject(nil))
 
     let x = blk.transactions[distinctBase(index)]
 
