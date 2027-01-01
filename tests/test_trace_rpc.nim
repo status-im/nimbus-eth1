@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2026 Status Research & Development GmbH
+# Copyright (c) 2026-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -255,14 +255,16 @@ suite "trace_* below the base":
       response{"error", "code"}.getInt == 4444
       response{"error", "message"}.getStr == "Pruned history unavailable"
 
-  test "trace_call of a blob or set code transaction without to":
+  test "trace_call of a blob or set code transaction with missing fields":
     # PUSH0 PUSH0 RETURN
     let create = %*{"input": "0x5f5ff3", "gas": "0x493e0"}
     check call("trace_call", %*[create, ["trace"]]
       ){"result", "trace"}[0]{"type"}.getStr == "create"
 
-    var blobTx, codeTx, noAuthTx = create.copy()
+    var blobTx, codeTx, noAuthTx, noAuthToTx = create.copy()
     noAuthTx["authorizationList"] = newJArray()
+    noAuthToTx["authorizationList"] = newJArray()
+    noAuthToTx["to"] = %target.to0xHex
     blobTx["blobVersionedHashes"] = %["0x01" & "00".repeat(31)]
     codeTx["authorizationList"] = %*[{
       "chainId": "0x0", "address": target.to0xHex, "nonce": "0x0",
@@ -270,7 +272,8 @@ suite "trace_* below the base":
     for (args, msg) in [
         (blobTx, "blob transaction without a to address"),
         (codeTx, "set code transaction without a to address"),
-        (noAuthTx, "set code transaction without a to address")]:
+        (noAuthTx, "set code transaction without a to address"),
+        (noAuthToTx, "set code transaction missing authorizations")]:
       let
         response = call("trace_call", %*[args, ["trace"]])
         # Invalid calls have an empty record here

@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2018-2026 Status Research & Development GmbH
+# Copyright (c) 2018-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
@@ -1360,7 +1360,7 @@ proc rpcMain*() =
       check EthJson.decode(gas.string, Quantity).uint64 > 21000'u64
       check al{"error"}.isNil or al["error"].kind == JNull
 
-    test "blob and set code transactions without to are rejected":
+    test "blob and set code transactions with missing fields are rejected":
       # Init code that returns empty code: PUSH0 PUSH0 RETURN
       let create = TransactionArgs(
         `from`: Opt.some(signer),
@@ -1376,9 +1376,19 @@ proc rpcMain*() =
       codeTx.authorizationList = Opt.some(@[Authorization(
         chainId: env.chainId, address: contractAddress, r: 1.u256, s: 2.u256)])
 
+      let call = TransactionArgs(
+        `from`: Opt.some(signer),
+        to: Opt.some(contractAddress),
+        gas: Opt.some(w3Qty(300000'u)))
+      var noHashesTx, noAuthTx = call
+      noHashesTx.blobVersionedHashes = Opt.some(newSeq[VersionedHash]())
+      noAuthTx.authorizationList = Opt.some(newSeq[Authorization]())
+
       for (args, msg) in [
           (blobTx, "blob transaction without a to address"),
-          (codeTx, "set code transaction without a to address")]:
+          (codeTx, "set code transaction without a to address"),
+          (noHashesTx, "blob transaction missing blob hashes"),
+          (noAuthTx, "set code transaction missing authorizations")]:
         try:
           discard await client.eth_call(args, "latest")
           check false
