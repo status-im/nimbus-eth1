@@ -124,6 +124,40 @@ suite "trace_* calls":
           response{"error", "code"}.getInt == -32602
           response{"error", "message"}.getStr == msg
 
+  test "trace_call, trace_callMany with more value than the balance":
+    let (txPool, server) = setupEnv()
+    defer: txPool.close()
+
+    proc call(meth: string, params: JsonNode): JsonNode =
+      let request = %*{"jsonrpc": "2.0", "id": 1, "method": meth, "params": params}
+      parseJson(waitFor server.router.route($request))
+
+    let
+      # Has 42 wei in the genesis block
+      sender = "0x000f3df6d732807ef1319fb7b8bb8522d0beac02"
+      to = "0x597176e9a64aad0845d83afdaf698fbeff77703b"
+      whole = %*[{"from": sender, "to": to, "value": "0x2a"}, ["stateDiff"]]
+      more = %*[{"from": sender, "to": to, "value": "0x2b"}, ["stateDiff"]]
+      one = %*[{"from": sender, "to": to, "value": "0x1"}, ["stateDiff"]]
+      create = %*[{"from": sender, "value": "0x2b"}, ["stateDiff"]]
+
+    # No fees, so the sender needs the value only
+    check:
+      call("trace_call", whole){"result", "stateDiff", sender, "balance", "*", "to"}.getStr == "0x0"
+      call("trace_callMany", %*[[whole]]){"result"}[0]{
+        "stateDiff", sender, "balance", "*", "to"}.getStr == "0x0"
+
+    # In the last request the first call has already sent all of the balance
+    for (response, have, want) in [
+        (call("trace_call", more), 42, 43),
+        (call("trace_call", create), 42, 43),
+        (call("trace_callMany", %*[[more]]), 42, 43),
+        (call("trace_callMany", %*[[whole, one]]), 0, 1)]:
+      check:
+        response{"error", "code"}.getInt == -38014
+        response{"error", "message"}.getStr ==
+          "insufficient funds for transfer: have " & $have & ", want " & $want
+
 proc setupPragueEnv(
     sender: Address, baseDistance = 128'u64, persistBatchSize = 4'u64
 ): (ForkedChainRef, TxPoolRef, RpcHttpServer) =
