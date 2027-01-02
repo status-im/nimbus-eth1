@@ -23,6 +23,7 @@ import
   ./db/aristo/aristo_compute,
   ./db/core_db/persistent,
   ./db/legacy_code_migration,
+  ./db/vertex_order_migration,
   ./sync/wire_protocol,
   ./common/genesis,
   ./portal/portal,
@@ -397,14 +398,30 @@ proc setupCommonRef*(
   let disableParallelFeatures = numThreads <= 1 and config.parallelFeaturesEnabled()
 
   var dbOpts = config.getCoreDbOpts(params, numThreads)
-  let coreDB = AristoDbRocks.newCoreDbRef(config.dataDir(params), dbOpts)
+
+  proc running(): bool =
+    not ProcessState.stopIt(notice("Shutting down", reason = it))
+
+  proc migrateVertices(enabled: bool) =
+    let migrated = migrateVertexOrder(
+        config.dataDir(params), dbOpts, enabled, running).valueOr:
+      fatal "Vertex order migration failed", error
+      quit(QuitFailure)
+    if not migrated:
+      quit(QuitSuccess)
+
+  migrateVertices(false)
+
+  var coreDB = AristoDbRocks.newCoreDbRef(config.dataDir(params), dbOpts)
 
   preventLoadingDataDirForTheWrongNetwork(coreDB, config, params)
 
-  if config.migrateCode:
-    proc running(): bool =
-      not ProcessState.stopIt(notice("Shutting down", reason = it))
+  if config.migrateVertexOrder:
+    coreDB.close()
+    migrateVertices(true)
+    coreDB = AristoDbRocks.newCoreDbRef(config.dataDir(params), dbOpts)
 
+  if config.migrateCode:
     coreDB.migrateLegacyCode(running).isOkOr:
       warn "Contract code migration failed, legacy code records remain in use", error
 

@@ -38,6 +38,12 @@ func ecdbDir(baseDir: string): string =
 func ecdbDir(rdb: RocksDbInstanceRef): string =
   rdb.baseDir.ecdbDir
 
+proc columnFamilies*(baseDir: string): Result[seq[string], string] =
+  for dir in [baseDir.ecdbDir, baseDir / LegacyFolder]:
+    if (dir / "CURRENT").fileExists:
+      return dir.listColumnFamilies()
+  ok(newSeq[string]())
+
 proc wipeDir(baseDir: string) =
   try:
     baseDir.ecdbDir.removeDir

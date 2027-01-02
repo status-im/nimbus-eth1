@@ -259,7 +259,7 @@ suite "Aristo static storage vids":
           maxSnapshots = 2, parallelStateRootComputation = false, threadSafeCaches = false)
         cache = cacheCreateLRU(dbOpts.blockCacheSize, autoClose = true)
         baseDb = RocksDbInstanceRef
-          .open(dir, dbOpts.toDbOpts(), @[($VtxCF, dbOpts.toCfOpts(cache, true))], wipe)
+          .open(dir, dbOpts.toDbOpts(), @[($VtxCF, dbOpts.toCfOpts(cache, true, true))], wipe)
           .expect("open")
         rdb = rocksDbBackend(dbOpts, baseDb)
       rdb.initInstance(

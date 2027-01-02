@@ -199,7 +199,7 @@ suite "Aristo RocksDB cache keys":
           maxSnapshots = 2, threadSafeCaches = threadSafe)
         cache = cacheCreateLRU(opts.blockCacheSize, autoClose = true)
         baseDb = RocksDbInstanceRef
-          .open(dir, opts.toDbOpts(), @[($VtxCF, opts.toCfOpts(cache, true))], true)
+          .open(dir, opts.toDbOpts(), @[($VtxCF, opts.toCfOpts(cache, true, true))], true)
           .expect("open")
       defer:
         removeDir(dir)

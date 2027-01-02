@@ -78,7 +78,7 @@ proc openBenchmarkBaseDb(
       nil
 
   RocksDbInstanceRef
-    .open(basePath, opts.toDbOpts(), @[($VtxCF, opts.toCfOpts(cache, true))], wipe)
+    .open(basePath, opts.toDbOpts(), @[($VtxCF, opts.toCfOpts(cache, true, true))], wipe)
     .expect("open benchmark RocksDB")
 
 proc populateBenchmarkDb(basePath: string, opts: DbOptions): seq[GetterSample] =
