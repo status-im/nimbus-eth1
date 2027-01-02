@@ -1129,6 +1129,7 @@ proc rpcMain*() =
       let latestBlock = await client.eth_getBlockByNumber("latest", false)
       check latestBlock.baseFeePerGas.get(0.u256) > 0.u256
       let ec = TransactionArgs(
+        `from`: Opt.some(signer),
         to: Opt.some(extraAddress),
         maxFeePerGas: Opt.some(0.u256),
         maxPriorityFeePerGas: Opt.some(0.u256),
@@ -1526,6 +1527,36 @@ proc rpcMain*() =
       )
       expect(CatchableError):
         discard await client.eth_estimateGas(ec)
+
+    test "eth_call, eth_estimateGas, eth_createAccessList with more value than the balance":
+      let balance = await client.eth_getBalance(signer, "latest")
+      # The sender has to have the value, also when the call has no fees
+      for to in [Opt.some(extraAddress), Opt.none(addresses.Address)]:
+        var args = TransactionArgs(
+          `from`: Opt.some(signer), to: to, value: Opt.some(balance))
+        check:
+          (await client.eth_call(args, "latest")).len == 0
+          (await client.eth_estimateGas(args)) >= w3Qty(21000'u64)
+          (await client.eth_createAccessList(args, "latest")).error.isNone
+
+        args.value = Opt.some(balance + 1.u256)
+        let msg = "insufficient funds for transfer: have " & $balance &
+          ", want " & $(balance + 1.u256)
+        try:
+          discard await client.eth_call(args, "latest")
+          check false
+        except RpcResponseError as exc:
+          check exc.msg == "rpcCallEvm error: " & msg
+        try:
+          discard await client.eth_estimateGas(args)
+          check false
+        except RpcResponseError as exc:
+          check exc.msg == msg
+        try:
+          discard await client.eth_createAccessList(args, "latest")
+          check false
+        except RpcResponseError as exc:
+          check exc.msg == msg
 
     test "eth_estimateGas contract call with data uses full estimation(optimistic gas limit)":
       let ec = TransactionArgs(

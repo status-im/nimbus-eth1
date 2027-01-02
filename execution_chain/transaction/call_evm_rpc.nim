@@ -1,6 +1,6 @@
 # Nimbus - Various ways of calling the EVM
 #
-# Copyright (c) 2018-2026 Status Research & Development GmbH
+# Copyright (c) 2018-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
@@ -52,6 +52,21 @@ func checkGasLimit(tx: Transaction, intrinsic: IntrinsicGas): Result[void, strin
       $tx.gasLimit & ", want " & $intrinsic.minGasLimit)
   ok()
 
+proc checkCallValue*(args: TransactionArgs, vmState: BaseVMState): Result[void, string] =
+  ## Refuses a call that sends more than the sender has, also when it has no
+  ## fees. The `rpcCallEvm` and `rpcEstimateGas` that take a `vmState` don't do
+  ## this: `AsyncEvm` first runs a call before it has fetched the accounts, and
+  ## it never fetches the zero address, the sender when `from` is omitted.
+  let value = args.value.get(0.u256)
+  if value.isZero:
+    return ok()
+
+  let balance = vmState.readOnlyLedger.getBalance(args.sender)
+  if value > balance:
+    return err("insufficient funds for transfer: have " & $balance &
+      ", want " & $value)
+  ok()
+
 func callIntrinsicGas(
     tx: Transaction, fork: HardFork, sender: Address): Result[IntrinsicGas, string] =
   if tx.txType == TxEip8141:
@@ -75,6 +90,8 @@ proc rpcCallEvm*(
   let vmState = callVMState(args, header, com, txFrame)
   defer:
     vmState.dispose()
+
+  ? args.checkCallValue(vmState)
 
   let
     tx = ? toTransaction(vmState, args, globalGasCap)
@@ -229,5 +246,8 @@ proc rpcEstimateGas*(
   let vmState = callVMState(args, header, com, txFrame)
   defer:
     vmState.dispose()
+
+  args.checkCallValue(vmState).isOkOr:
+    return err(OutputResult(error: error))
 
   rpcEstimateGas(args, header, vmState, gasCap)

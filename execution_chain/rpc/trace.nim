@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2026 Status Research & Development GmbH
+# Copyright (c) 2026-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -420,6 +420,8 @@ proc setupTraceRpc*(
         tracerInst.preSnap(vmState.ledger, header.coinbase)
         if args.to.isSome:
           tracerInst.preSnap(vmState.ledger, args.to.get)
+      args.checkCallValue(vmState).isOkOr:
+        raise insufficientFunds(error)
       let callRes = rpcCallEvm(args, header, vmState, gasCap).valueOr:
         raise invalidParams(error)
       settleCallFees(vmState, args, header, callRes.gasUsed)
@@ -477,6 +479,9 @@ proc setupTraceRpc*(
           tracerInst.preSnap(vmState.ledger, header.coinbase)
           if args.to.isSome:
             tracerInst.preSnap(vmState.ledger, args.to.get)
+        args.checkCallValue(vmState).isOkOr:
+          vmState.dispose()
+          raise insufficientFunds(error)
         let callRes = rpcCallEvm(args, header, vmState, gasCap)
         if callRes.isOk:
           settleCallFees(vmState, args, header, callRes.get.gasUsed)

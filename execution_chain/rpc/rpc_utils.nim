@@ -50,6 +50,13 @@ func invalidParams*(msg: string): ref RpcResponseError =
     msg: msg,
   )
 
+func insufficientFunds*(msg: string): ref RpcResponseError =
+  ## The code of `eth_simulateV1` for this error, also used by the trace methods
+  (ref RpcResponseError)(
+    code: -38014,
+    msg: msg,
+  )
+
 func prunedHistory*(): ref RpcResponseError =
   (ref RpcResponseError)(
     code: 4444,
@@ -432,6 +439,8 @@ proc createAccessList*(header: Header,
 
   defer:
     vmState.dispose()
+
+  ? args.checkCallValue(vmState)
 
   var
     prevTracer = AccessListTracer.new(
