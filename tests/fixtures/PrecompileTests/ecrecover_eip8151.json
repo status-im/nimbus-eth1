@@ -1,6 +1,6 @@
 {
   "func": "ecrecover",
-  "fork": "bogota",
+  "fork": "bogota2",
   "data": [
     {
       "Name": "ecRecover",

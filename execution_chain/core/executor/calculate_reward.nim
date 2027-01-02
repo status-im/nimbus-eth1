@@ -49,6 +49,7 @@ const
     eth0, # Osaka
     eth0, # Amsterdam
     eth0, # Bogota
+    eth0, # Bogota2
   ]
 
 proc calculateReward*(vmState: BaseVMState; account: Address;

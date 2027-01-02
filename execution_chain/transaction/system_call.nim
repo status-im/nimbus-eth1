@@ -55,7 +55,7 @@ proc getRecipientCode(vmState: BaseVMState, msg: Message): Result[CodeBytesRef, 
       if code.len <= 0:
         return err("No code found for validator or builder PQ registration requests contract")
 
-    if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
+    if vmState.fork >= FkBogota2 and msg.codeAddress in PROTOCOL_VERIFIERS:
       return ok(code)
 
     msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:
@@ -139,7 +139,7 @@ proc systemCall*(params: SysCallParams, T: type): T =
 
   if c.isSuccess:
     c.execCallOrCreate()
-    if c.isSuccess and c.fork >= FkBogota:
+    if c.isSuccess and c.fork >= FkBogota2:
       vmState.commitPendingDelegations()
     vmState.ledger.persist(c.fork.clearEmptyAccounts(), hold = true)
   else:

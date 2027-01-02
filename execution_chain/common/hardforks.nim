@@ -43,10 +43,18 @@ type
     Osaka
     Bpo1
     Bpo2
+    # TODO: rework BPO handling. A BPO's position here also fixes its EVM rules
+    # (`ToEVMFork`), so each BPO must sit directly after the named fork it
+    # extends: Bpo3 = Amsterdam, Bpo4 = Bogota, Bpo5 = Bogota2. These slots only
+    # serve the EEST `<Fork>BPOIncrease/Decrease` scenarios. Derive the EVM fork
+    # from the latest active named fork and use BPOs for the blob schedule only.
     Amsterdam
     Bpo3
+    Bogota          # EIP-8483 on top of Amsterdam, EEST still calls it Heze
     Bpo4
-    Bogota
+    # Note: Bogota2 is a placeholder name for the frame transactions and the
+    # rest of Hegota, until that fork gets its own name.
+    Bogota2
     Bpo5
 
 const lastPurelyBlockNumberBasedFork* = GrayGlacier
@@ -182,8 +190,9 @@ type
     bpo2Time*           : Opt[EthTime]
     amsterdamTime*      : Opt[EthTime]
     bpo3Time*           : Opt[EthTime]
-    bpo4Time*           : Opt[EthTime]
     bogotaTime*         : Opt[EthTime]
+    bpo4Time*           : Opt[EthTime]
+    bogota2Time*        : Opt[EthTime]
     bpo5Time*           : Opt[EthTime]
 
     terminalTotalDifficulty*: Opt[UInt256]
@@ -256,6 +265,7 @@ func toForkTransitionTable*(conf: ChainConfig): ForkTransitionTable =
   result.timeThresholds[Bpo3] = conf.bpo3Time
   result.timeThresholds[Bpo4] = conf.bpo4Time
   result.timeThresholds[Bogota] = conf.bogotaTime
+  result.timeThresholds[Bogota2] = conf.bogota2Time
   result.timeThresholds[Bpo5] = conf.bpo5Time
 
 func populateFromForkTransitionTable*(conf: ChainConfig, t: ForkTransitionTable) =
@@ -287,6 +297,7 @@ func populateFromForkTransitionTable*(conf: ChainConfig, t: ForkTransitionTable)
   conf.bpo3Time            = t.timeThresholds[HardFork.Bpo3]
   conf.bpo4Time            = t.timeThresholds[HardFork.Bpo4]
   conf.bogotaTime          = t.timeThresholds[HardFork.Bogota]
+  conf.bogota2Time         = t.timeThresholds[HardFork.Bogota2]
   conf.bpo5Time            = t.timeThresholds[HardFork.Bpo5]
 
 # ------------------------------------------------------------------------------
@@ -318,9 +329,10 @@ const
     FkOsaka,          # Bpo2
     FkAmsterdam,      # Amsterdam
     FkAmsterdam,      # Bpo3
-    FkAmsterdam,      # Bpo4
     FkBogota,         # Bogota
-    FkBogota,         # Bpo5
+    FkBogota,         # Bpo4
+    FkBogota2,        # Bogota2
+    FkBogota2,        # Bpo5
   ]
 
 # ------------------------------------------------------------------------------

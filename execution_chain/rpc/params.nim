@@ -70,8 +70,8 @@ proc toTransaction*(vmState: BaseVMState,
   if args.authorizationList.isSome and vmState.fork < FkPrague:
     return err("authorizationList field before Prague")
 
-  if (args.frames.isSome) and vmState.fork < FkBogota:
-    return err("frames field before Bogota")
+  if (args.frames.isSome) and vmState.fork < FkBogota2:
+    return err("frames field before Bogota2")
 
   # Reject invalid combinations of pre- and post-1559 fee styles
   if args.gasPrice.isSome and

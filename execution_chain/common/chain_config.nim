@@ -204,8 +204,9 @@ func defaultBlobSchedule*(): array[Cancun..HardFork.high, Opt[BlobSchedule]] =
     Bpo2  : Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Amsterdam: Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Bpo3  : Opt.none(BlobSchedule),
-    Bpo4  : Opt.none(BlobSchedule),
     Bogota: Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
+    Bpo4  : Opt.none(BlobSchedule),
+    Bogota2: Opt.some(BlobSchedule(target: 14'u64, max: 21'u64, baseFeeUpdateFraction: 11_684_671'u64)),
     Bpo5  : Opt.none(BlobSchedule),
   ]
 

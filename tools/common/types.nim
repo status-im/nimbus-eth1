@@ -41,6 +41,13 @@ type
     BPO2ToAmsterdamAtTime15k
     Bogota
     AmsterdamToBogotaAtTime15k
+    # Note: the Heze names map to Bogota until a new EEST fixtures release
+    # uses the Bogota names. The HezeBPO* names below are the same.
+    Heze
+    AmsterdamToHezeAtTime15k
+    # Note: Bogota2 is a placeholder name, see `HardFork.Bogota2`.
+    Bogota2
+    BogotaToBogota2AtTime15k
     BPO3
     AmsterdamBPOIncrease
     AmsterdamBPODecrease
@@ -48,6 +55,10 @@ type
     AmsterdamToBPODecreaseAtTime15k
     BPO4
     BPO3ToBPO4AtTime15k
+    HezeBPOIncrease
+    HezeBPODecrease
+    HezeToBPOIncreaseAtTime15k
+    HezeToBPODecreaseAtTime15k
     BPO5
     BogotaBPOIncrease
     BogotaBPODecrease

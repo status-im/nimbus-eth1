@@ -39,7 +39,7 @@ proc validateAuthorization(auth: Authorization, vmState: BaseVMState): Opt[addre
       return Opt.none(addresses.Address)
 
   # EIP-7851: the key of an ECDSA-disabled authority authorizes nothing.
-  if vmState.fork >= FkBogota and isEcdsaDisabledDelegation(code):
+  if vmState.fork >= FkBogota2 and isEcdsaDisabledDelegation(code):
     return Opt.none(addresses.Address)
 
   # 6. Verify the nonce of authority is equal to nonce.

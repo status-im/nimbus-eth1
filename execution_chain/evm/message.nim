@@ -34,7 +34,7 @@ proc getDelegatedCode*(vmState: BaseVMState, delegateTo: Address): CodeBytesRef 
   ## if the state holds code there. It is read all the same, for the witness.
   let code = vmState.readOnlyLedger.getCode(delegateTo)
   if isPrecompile(vmState.fork, delegateTo) or
-      (vmState.fork >= FkBogota and delegateTo in PROTOCOL_VERIFIERS):
+      (vmState.fork >= FkBogota2 and delegateTo in PROTOCOL_VERIFIERS):
     return CodeBytesRef()
   code
 
@@ -58,7 +58,7 @@ proc getRecipientCode*(vmState: BaseVMState, msg: Message): CodeBytesRef =
   if vmState.fork < FkPrague:
     return code
 
-  if vmState.fork >= FkBogota and msg.codeAddress in PROTOCOL_VERIFIERS:
+  if vmState.fork >= FkBogota2 and msg.codeAddress in PROTOCOL_VERIFIERS:
     return code
 
   msg.delegateTo = parseDelegationAddress(code, vmState.fork).valueOr:

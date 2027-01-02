@@ -155,7 +155,7 @@ proc selfDestructEIP2929Op(cpt: VmCpt): EvmResultVoid =
   ok()
 
 proc selfDestructEIP8037Op(cpt: VmCpt): EvmResultVoid =
-  ## 0xff, sends the balance to the beneficiary and halts. From Bogota on it
+  ## 0xff, sends the balance to the beneficiary and halts. From Bogota2 on it
   ## is the `SENDALL` of EIP-4758, which never deletes the account.
   ? cpt.checkInStaticContext()
 
@@ -310,7 +310,7 @@ const
      exec: selfDestructEIP8037Op),
 
     (opCode: SetSelfDelegate, ## 0xa7, EIP-7851 The opcode updates only authority
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "SetSelfDelegate",
      info: "EIP-7851: The opcode updates only authority",
      exec: setSelfDelegateOp)]

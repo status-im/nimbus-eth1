@@ -386,6 +386,9 @@ proc setupEnv(
   if envFork >= Bogota:
     params.config.bogotaTime = Opt.some(0.EthTime)
 
+  if envFork >= Bogota2:
+    params.config.bogota2Time = Opt.some(0.EthTime)
+
   let
     com   = setupCom(params)
     chain = ForkedChainRef.init(com, baseDistance, persistBatchSize)
@@ -2909,6 +2912,16 @@ proc rpcMain*() =
 
   suite "Remote Procedure Calls - Bogota":
     var env = setupEnv(Bogota)
+
+    test "eth_config":
+      let res = await env.client.eth_config()
+      check res.current.chainId == env.com.chainId
+      check res.current.contractsInConfig(bogotaSystemContracts)
+
+    env.close()
+
+  suite "Remote Procedure Calls - Bogota2":
+    var env = setupEnv(Bogota2)
     let
       com = env.com
       tx = Transaction(

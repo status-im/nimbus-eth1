@@ -27,6 +27,7 @@ type
     FkOsaka
     FkAmsterdam
     FkBogota
+    FkBogota2
 
 const
   FkLatest* = EVMFork.high

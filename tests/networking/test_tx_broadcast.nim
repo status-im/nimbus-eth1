@@ -107,7 +107,7 @@ proc newBroadcastTestEnv(
     params.config.pragueTime = Opt.some(0.EthTime)
     params.config.osakaTime = Opt.some(0.EthTime)
     params.config.amsterdamTime = Opt.some(0.EthTime)
-    params.config.bogotaTime = Opt.some(0.EthTime)
+    params.config.bogota2Time = Opt.some(0.EthTime)
     params.genesis.alloc[framePayer] = GenesisAccount(
       balance: 1_000_000_000_000_000_000.u256,
       nonce: 1,

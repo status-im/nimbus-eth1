@@ -521,7 +521,7 @@ const
      exec: tstoreOp),
 
     (opCode: Vouch,      ## 0xa5, EIP-8565: Save word to vouch storage.
-     forks: VmOpBogotaAndLater,
+     forks: VmOpBogota2AndLater,
      name: "vouch",
      info: "EIP-8565: Save word to vouch storage",
      exec: vouchOp),

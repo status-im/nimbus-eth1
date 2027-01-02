@@ -860,6 +860,7 @@ const
     FkOsaka: ShanghaiGasFees,
     FkAmsterdam: AmsterdamGasFees,
     FkBogota: AmsterdamGasFees,
+    FkBogota2: AmsterdamGasFees,
   ]
 
 gasCosts(FkFrontier, base, BaseGasCosts)

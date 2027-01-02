@@ -478,7 +478,7 @@ proc opEnvMain*() =
         Push1 "0x00" # frameIndex
         Push1 "0x00" # offset
         FrameDataLoad
-      fork: Bogota
+      fork: Bogota2
       success: false
       stack: "0x00"
 
@@ -490,7 +490,7 @@ proc opEnvMain*() =
         Push1 "0x00" # dataOffset
         Push1 "0x00" # memOffset
         FrameDataCopy
-      fork: Bogota
+      fork: Bogota2
       success: false
 
     assembler:
@@ -500,7 +500,7 @@ proc opEnvMain*() =
         Push1 "0x00" # offset
         Push1 "0x00" # verifier
         HasClaim
-      fork: Bogota
+      fork: Bogota2
       success: false
       stack: "0x00"
 
@@ -511,7 +511,7 @@ proc opEnvMain*() =
           TransactionFrame(mode: PROOF_MODE, data: @[1'u8, 2, 3]),
           TransactionFrame(mode: SENDER_MODE, data: @[4'u8, 5, 6]),
         ])
-      let vmState = initVMEnv("Bogota")
+      let vmState = initVMEnv("Bogota2")
       defer: vmState.dispose()
       vmState.txCtx.tx = tx.addr
       vmState.enableFrame()
@@ -547,7 +547,7 @@ proc opEnvMain*() =
             data: @[32'u8, 40] & key & newSeq[byte](40)),
           TransactionFrame(mode: SENDER_MODE),
         ])
-      let vmState = initVMEnv("Bogota")
+      let vmState = initVMEnv("Bogota2")
       defer: vmState.dispose()
       vmState.txCtx.tx = tx.addr
       vmState.enableFrame()
@@ -589,7 +589,7 @@ proc opEnvMain*() =
 
     test "TXPARAM 0x08 is undefined":
       var tx = Transaction(txType: TxEip8141, frames: @[TransactionFrame(mode: SENDER_MODE)])
-      let vmState = initVMEnv("Bogota")
+      let vmState = initVMEnv("Bogota2")
       defer: vmState.dispose()
       vmState.txCtx.tx = tx.addr
       vmState.enableFrame()
@@ -613,7 +613,7 @@ proc opEnvMain*() =
           txType: TxEip8141,
           sender: account,
           frames: @[TransactionFrame(mode: mode, flags: APPROVE_SCOPE_MASK)])
-        let vmState = initVMEnv("Bogota")
+        let vmState = initVMEnv("Bogota2")
         defer: vmState.dispose()
         vmState.txCtx.tx = tx.addr
         vmState.enableFrame()
@@ -666,7 +666,7 @@ proc opEnvMain*() =
           vmState.ledger.getCode(target).bytes() == code)
 
       check:
-        run("Bogota") == (0.u256, 6.u256, true)
+        run("Bogota2") == (0.u256, 6.u256, true)
         run("Amsterdam") == (0.u256, 6.u256, false)
 
 opEnvMain()

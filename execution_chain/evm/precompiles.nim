@@ -192,7 +192,7 @@ func getSignature(c: Computation): EvmResult[SigRes]  =
 
 proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
   ? c.gasMeter.consumeGas(
-    if fork >= FkBogota: GasECRecover8151 else: GasECRecover,
+    if fork >= FkBogota2: GasECRecover8151 else: GasECRecover,
     reason="ECRecover Precompile")
 
   let
@@ -200,7 +200,7 @@ proc ecRecover(c: Computation, fork: EVMFork): EvmResultVoid =
     address = recoverSenderCached(sig.msgHash, sig.sig).valueOr:
       return err(prcErr(PrcInvalidSig))
 
-  if fork >= FkBogota:
+  if fork >= FkBogota2:
     # GAS (STATE-INDEPENDENT)
     let
       ledger = c.vmState.ledger

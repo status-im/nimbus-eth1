@@ -131,7 +131,7 @@ suite "EIP-8141 protocol verifiers":
   test "a proof frame holds with the gas of its claim, not with less":
     # A warm access, 100, then the verifier: 3000 for secp256k1, 23500 for
     # leanSPHINCS. The signature hash is the vector's.
-    let vmState = initVMEnv("Bogota")
+    let vmState = initVMEnv("Bogota2")
     defer: vmState.dispose()
     var tx = mixedTx
     vmState.txCtx.tx = addr tx
