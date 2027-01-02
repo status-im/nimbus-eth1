@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2022-2026 Status Research & Development GmbH
+# Copyright (c) 2022-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
 #    http://www.apache.org/licenses/LICENSE-2.0)
@@ -15,7 +15,7 @@ import
   std/[sequtils, strformat],
   stew/[arrayops, base64],
   ../execution_chain/conf,
-  ../execution_chain/rpc/jwt_auth,
+  ../execution_chain/rpc/[cors, jwt_auth],
   ../execution_chain/rpc {.all.},
   chronicles,
   chronos/apps/http/httpclient as chronoshttpclient,
@@ -128,6 +128,24 @@ proc getStatus(url: string, headers: openArray[(string, string)]): int =
   let req = chronoshttpclient.HttpClientRequestRef.new(
     session, chronoshttpclient.getHttpAddress(url).value, headers = headers)
   (waitFor req.fetch()).status
+
+proc corsResult(args: openArray[string], origin: string): (int, string) =
+  ## Status and `Access-Control-Allow-Origin` of a request from the origin
+  let
+    hook = httpCors(makeConfig(@args).getAllowedOrigins())
+    server = setupComboServer(@[hook]).expect("server")
+  server.start()
+  defer: waitFor server.closeWait()
+  let session = chronoshttpclient.HttpSessionRef.new()
+  defer: waitFor session.closeWait()
+  let
+    address = chronoshttpclient.getHttpAddress("http://" & $server.localAddress).value
+    req = chronoshttpclient.HttpClientRequestRef.new(
+      session, address, MethodOptions,
+      headers = [("Origin", origin), ("Access-Control-Request-Method", "POST")])
+    res = waitFor req.send()
+  defer: waitFor res.closeWait()
+  (res.status, res.headers.getString("Access-Control-Allow-Origin"))
 
 proc echoStatus(url, token: string): int =
   ## HTTP status of a JSON-RPC request with the given token
@@ -357,6 +375,21 @@ proc runJwtAuth(noisy = defined(debug); keyFile = jwtKeyFile) =
 
     waitFor server.closeWait()
 
+proc runCors() =
+  suite "CORS":
+    const origin = "https://example.com"
+
+    test "Every origin is allowed by default and with *":
+      for args in [@[], @["--allowed-origins=*"], @["--allowed-origins=https://status.app,*"]]:
+        checkpoint $args
+        check corsResult(args, origin) == (204, "*")
+
+    test "Only the listed origins are allowed":
+      const args = ["--allowed-origins=https://example.com"]
+      check:
+        corsResult(args, origin) == (204, origin)
+        corsResult(args, "https://example.org") == (403, "")
+
 # ------------------------------------------------------------------------------
 # Main function(s)
 # ------------------------------------------------------------------------------
@@ -366,6 +399,7 @@ when isMainModule:
 
 runKeyLoader()
 runJwtAuth()
+runCors()
 
 # ------------------------------------------------------------------------------
 # End

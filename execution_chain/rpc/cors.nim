@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2022-2025 Status Research & Development GmbH
+# Copyright (c) 2022-2027 Status Research & Development GmbH
 # Licensed and distributed under either of
 #   * MIT license (license terms in the root directory or at
 #     https://opensource.org/licenses/MIT).
@@ -29,11 +29,12 @@ proc containsOrigin(list: seq[Uri], origin: Uri): bool =
 const HookOK = HttpResponseRef(nil)
 
 proc httpCors*(allowedOrigins: seq[Uri]): RpcAuthHook =
+  let everyOriginAllowed = allowedOrigins.len == 0 or parseUri("*") in allowedOrigins
+
   proc handler(
       req: HttpRequestRef
   ): Future[HttpResponseRef] {.async: (raises: [CatchableError]).} =
     let origins = req.headers.getList("Origin")
-    let everyOriginAllowed = allowedOrigins.len == 0
 
     if origins.len > 1:
       return await req.respond(Http400, "Only a single Origin header must be specified")
