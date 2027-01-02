@@ -69,6 +69,15 @@ proc stop(testCase: HistoryTestCase) {.async: (raises: [CancelledError]).} =
 
   await testCase.historyNode.stop()
 
+proc pingErrorCode(
+    client: RpcHttpClient, params: JsonNode
+): Future[int] {.async: (raises: [CancelledError, JsonRpcError]).} =
+  try:
+    discard await client.call("portal_historyPing", params, PortalJson)
+    0
+  except RpcResponseError as e:
+    e.code
+
 procSuite "Portal Common JSON-RPC API":
   let rng = newRng()
 
@@ -193,6 +202,24 @@ procSuite "Portal Common JSON-RPC API":
       payload["capabilities"].kind == JArray
 
     await testHistoryNode.stop()
+    await tc.stop()
+
+  asyncTest "portal_historyPing with payload":
+    let
+      tc = await setupHistoryTest(rng)
+      enr = %tc.historyNode.localNode.record.toURI()
+      payload = newJObject()
+
+    check:
+      (await tc.client.pingErrorCode(%[enr, newJNull(), payload])) ==
+        PayloadTypeRequiredError.code
+      (await tc.client.pingErrorCode(%*{"enr": enr, "payload": payload})) ==
+        PayloadTypeRequiredError.code
+      (await tc.client.pingErrorCode(%[enr, %0, payload])) ==
+        UserSpecifiedPayloadBlockedByClientError.code
+      (await tc.client.pingErrorCode(%[enr, %1, payload])) ==
+        PayloadTypeNotSupportedError.code
+
     await tc.stop()
 
   asyncTest "portal_historyFindNodes":

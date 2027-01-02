@@ -128,7 +128,7 @@ proc installDiscoveryApiHandlers*(rpcServer: RpcServer, d: discv5_protocol.Proto
       if talkresp.isErr():
         raise newException(ValueError, $talkresp.error)
       else:
-        return talkresp.get().toHex()
+        return talkresp.get().to0xHex()
 
     proc discv5_recursiveFindNodes(
         nodeId: NodeId
