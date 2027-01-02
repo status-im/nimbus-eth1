@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2018-2026 Status Research & Development GmbH
+# Copyright (c) 2018-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
 #    http://www.apache.org/licenses/LICENSE-2.0)
@@ -209,6 +209,10 @@ proc getBlockBodies*(ctx: EthWireRef,
 proc getBlockHeaders*(ctx: EthWireRef,
                       req: BlockHeadersRequest):
                         seq[Header] =
+  if req.maxResults == 0:
+    # return empty list too if maxResult == 0
+    return
+
   let
     chain = ctx.chain
 

@@ -1,5 +1,5 @@
 # nimbus-execution-client
-# Copyright (c) 2018-2026 Status Research & Development GmbH
+# Copyright (c) 2018-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -757,7 +757,7 @@ suite "eth/71 sync block access list decoding":
       # A valid RLP string item where a list (the access list) is expected.
       raw = RawBlockAccessList(@[0x82'u8, 0x12, 0x34])
     check decodeBlockAccessList(raw, header).isNone()
-    
+
 # Unit tests for the eth/70+ GetReceipts continuation semantics
 # (https://github.com/ethereum/devp2p/blob/master/caps/eth.md#getreceipts-0x0f):
 # `firstBlockReceiptIndex` offsets into the FIRST block's receipt list, receipt
@@ -892,5 +892,23 @@ suite "eth/70 GetReceipts continuation":
       not resp.lastBlockIncomplete
       resp.receipts.len == 1
       resp.receipts[0] == small
+
+    waitFor env.close()
+
+  test "":
+    let
+      env = newTestEnv()
+      small = makeReceipts(1, 10)
+      smallHash = env.seedReceiptBlock(1, small)
+      wire = env.wireAtBase(1)
+      request = BlockHeadersRequest(
+        startBlock: BlockHashOrNumber(isHash: false, number: 0),
+        maxResults: 0,
+        skip: 0,
+        reverse: false,
+      )
+      res = wire.getBlockHeaders(request)
+
+    check res.len == 0
 
     waitFor env.close()
