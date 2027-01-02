@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2024-2026 Status Research & Development GmbH
+# Copyright (c) 2024-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
 #    http://www.apache.org/licenses/LICENSE-2.0)
@@ -1029,8 +1029,6 @@ proc getPayloadBodiesByRangeV1ServesFromFcuHead(env: TestEnv): Result[void, stri
       suggestedFeeRecipient: default(Address),
       withdrawals:           Opt.some(@[wd]),
       parentBeaconBlockRoot: Opt.some(default(Hash32)),
-      #slotNumber:            Opt.some(w3Qty(9'u64)),
-      #targetGasLimit:        Opt.some(w3Qty(60_000_000'u64)),
     )
     branch: Hash32
     prevHead: Hash32
@@ -1247,6 +1245,87 @@ proc newPayloadV5BALWithTrailingBytes(env: TestEnv): Result[void, string] =
 
   ok()
 
+proc newPayloadNonNullLatestValidHashWhenParentStateIsPruned(env: TestEnv): Result[void, string] =
+  let
+    client = env.client
+    header = ? client.latestHeader()
+
+  var
+    update = ForkchoiceState(
+      headBlockHash: header.computeBlockHash
+    )
+    time = getTime().toUnix
+    attr = PayloadAttributes(
+      timestamp:             w3Qty(time + 1),
+      prevRandao:            default(Bytes32),
+      suggestedFeeRecipient: default(Address),
+      withdrawals:           Opt.some(newSeq[WithdrawalV1]()),
+      parentBeaconBlockRoot: Opt.some(default(Hash32)),
+    )
+    branch: Hash32
+    prevHead: Hash32
+    finalized: Hash32
+
+  for i in 0..8:
+    let
+      fcuRes = ? client.forkchoiceUpdated(Version.V3, update, Opt.some(attr))
+      bundle = ? client.getPayload(Version.V5, fcuRes.payloadId.get)
+      npRes = ? client.newPayloadV4(bundle.executionPayload,
+                  Opt.some(default(seq[Hash32])),
+                  attr.parentBeaconBlockRoot,
+                  bundle.executionRequests)
+    time = time + 7
+    update.headBlockHash = npRes.latestValidHash.valueOr:
+                             return err("latestValidHash expected")
+    attr.timestamp = w3Qty(time)
+    if i == 2:
+      branch = update.headBlockHash
+
+    if i == 4:
+      finalized = update.headBlockHash
+
+    if i == 8:
+      prevHead = update.headBlockHash
+
+  update.headBlockHash = branch
+  attr.timestamp = w3Qty(time + 5)
+  let
+    fcu = ? client.forkchoiceUpdated(Version.V3, update, Opt.some(attr))
+    bundle = ? client.getPayload(Version.V5, fcu.payloadId.get)
+
+  var
+    fcuRes = ? client.forkchoiceUpdated(Version.V3, ForkchoiceState(
+      headBlockHash: prevHead,
+      finalizedBlockHash: finalized
+    ))
+
+  if fcuRes.payloadStatus.status != PayloadExecutionStatus.valid:
+    return err("unexpected payload status")
+
+  if env.chain.base.number != 5:
+    return err("unexpected base number")
+
+  # make sure branch parent is below base
+  if bundle.executionPayload.blockNumber.uint64 >= env.chain.base.number:
+    return err("unexpected branch number")
+
+  let
+    np = ? client.newPayloadV4(bundle.executionPayload,
+             Opt.some(default(seq[Hash32])),
+             attr.parentBeaconBlockRoot,
+             bundle.executionRequests)
+
+  if np.status != PayloadExecutionStatus.accepted:
+    return err("unexpected newPayload status")
+
+  if np.latestValidHash != Opt.none(Hash32):
+    return err("unexpected newPayload latestValidHash")
+
+  if np.validationError != Opt.none(string):
+    return err("unexpected newPayload validationError")
+
+  ok()
+
 const testList = [
   TestSpec(
     name: "Basic cycle",
@@ -1377,6 +1456,13 @@ const testList = [
     name: "newPayloadV5 BAL with trailing bytes",
     fork: Amsterdam,
     testProc: newPayloadV5BALWithTrailingBytes
+  ),
+  TestSpec(
+    name: "newPayload non null latestValidHash when parent state is pruned",
+    fork: Osaka,
+    baseDistance: Opt.some(3'u64),
+    persistBatchSize: Opt.some(1'u64),
+    testProc: newPayloadNonNullLatestValidHashWhenParentStateIsPruned
   ),
   ]
 

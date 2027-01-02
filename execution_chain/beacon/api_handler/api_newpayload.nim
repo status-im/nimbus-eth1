@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2023-2026 Status Research & Development GmbH
+# Copyright (c) 2023-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -166,7 +166,7 @@ template validatePayload(apiVersion, payload) =
 func validateExecutionRequest(
             com: CommonRef,
             timestamp: EthTime,
-            requests: openArray[seq[byte]], 
+            requests: openArray[seq[byte]],
             apiVersion: Version):
               Opt[PayloadStatus] {.raises: [RpcResponseError].} =
   var previousRequestType = -1
@@ -241,9 +241,9 @@ proc newPayload*(ben: BeaconEngineRef,
         ": executionRequests is expected from execution payload")
 
     let res = validateExecutionRequest(
-                ben.com, 
-                payload.timestamp.EthTime, 
-                executionRequests.value, 
+                ben.com,
+                payload.timestamp.EthTime,
+                executionRequests.value,
                 apiVersion)
     if res.isSome:
       return res.value
@@ -348,9 +348,7 @@ proc newPayload*(ben: BeaconEngineRef,
       number = header.number,
       parent = header.parentHash.short,
       head   = chain.latestNumber
-    let
-      blockHash = latestValidHash(parent)
-    return acceptedStatus(blockHash)
+    return acceptedStatus()
 
   trace "Importing block without sethead",
     hash = blockHash, number = header.number

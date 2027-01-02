@@ -1,5 +1,5 @@
 # Nimbus
-# Copyright (c) 2022-2026 Status Research & Development GmbH
+# Copyright (c) 2022-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -127,13 +127,9 @@ func invalidStatus*(validHash = default(common.Hash32)): PayloadStatus =
     latestValidHash: toValidHash(validHash)
   )
 
-func acceptedStatus*(validHash: common.Hash32): PayloadStatus =
-  PayloadStatus(
-    status: PayloadExecutionStatus.accepted,
-    latestValidHash: toValidHash(validHash)
-  )
-
 func acceptedStatus*(): PayloadStatus =
+  # Per the Engine API specification (engine_newPayloadV1–V5),
+  # PayloadStatusV1.latestValidHash MUST be null whenever status is SYNCING or ACCEPTED.
   PayloadStatus(
     status: PayloadExecutionStatus.accepted
   )
