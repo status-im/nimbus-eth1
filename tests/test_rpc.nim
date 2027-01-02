@@ -322,6 +322,7 @@ proc setupEnv(
     gasCap = DEFAULT_RPC_GAS_CAP,
     baseDistance = 128'u64,
     persistBatchSize = 4'u64,
+    osakaToAmsterdam = false,
 ): TestEnv =
   doAssert(envFork >= MergeFork)
 
@@ -372,6 +373,10 @@ proc setupEnv(
     params.config.osakaTime = Opt.some(0.EthTime)
     params.config.bpo1Time = Opt.some(0.EthTime)
     params.config.bpo2Time = Opt.some(0.EthTime)
+    if osakaToAmsterdam:
+      params.genesis.alloc[BUILDER_DEPOSIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderDepositRequestCode)
+      params.genesis.alloc[BUILDER_EXIT_CONTRACT_ADDRESS] = GenesisAccount(code: builderExitRequestCode)
+      params.config.amsterdamTime = Opt.some((params.genesis.timestamp.uint64 + 30'u64).EthTime)
 
   if envFork >= Amsterdam:
     params.config.amsterdamTime = Opt.some(0.EthTime)
@@ -424,7 +429,7 @@ proc setupEnv(
     chainId: params.config.chainId,
   )
 
-proc generateBlock(env: var TestEnv) =
+proc generateBlock(env: var TestEnv, parent = Opt.none(Hash32), timestamp = Opt.none(EthTime)) =
   let
     xp  = env.txPool
     am =  env.am
@@ -442,11 +447,13 @@ proc generateBlock(env: var TestEnv) =
   # generate block
   xp.prevRandao = prevRandao
   xp.feeRecipient = feeRecipient
-  xp.timestamp = max(EthTime.now(), chain.latestHeader.timestamp + 1)
+  xp.timestamp = timestamp.get(max(EthTime.now(), chain.latestHeader.timestamp + 1))
 
-  let bundle = xp.assembleBlock(xp.chain.latestHash).valueOr:
-    debugEcho error
-    quit(QuitFailure)
+  let
+    parentHash = parent.get(chain.latestHash)
+    bundle = xp.assembleBlock(parentHash).valueOr:
+      debugEcho error
+      quit(QuitFailure)
 
   let blk = bundle.blk
   doAssert(blk.transactions.len == 3)
@@ -463,10 +470,39 @@ proc generateBlock(env: var TestEnv) =
   env.blockHash = blk.header.computeBlockHash
   chain.forkChoice(env.blockHash, zeroHash32, zeroHash32).expect("ok")
 
-proc generateTwoTipsBlock(env: var TestEnv): Block =
+proc generateEmptyBlock(env: var TestEnv, parent = Opt.none(Hash32), timestamp = Opt.none(EthTime)) =
+  let
+    xp  = env.txPool
+    chain = env.chain
+
+  # generate block
+  xp.prevRandao = prevRandao
+  xp.feeRecipient = feeRecipient
+  xp.timestamp = timestamp.get(max(EthTime.now(), chain.latestHeader.timestamp + 1))
+
+  let
+    parentHash = parent.get(chain.latestHash)
+    bundle = xp.assembleBlock(parentHash).valueOr:
+      debugEcho error
+      quit(QuitFailure)
+
+  let blk = bundle.blk
+  doAssert(blk.transactions.len == 0)
+
+  # import block
+  (waitFor chain.importBlock(blk)).isOkOr:
+    debugEcho error.msg
+    quit(QuitFailure)
+
+  env.blockHash = blk.header.computeBlockHash
+
+proc generateTwoTipsBlock(env: var TestEnv, setHead = true, parent = Opt.none(Hash32), timestamp = Opt.none(EthTime)): Block =
   ## A block with one transfer with a low tip and five with a high tip. The
   ## first one creates an account, which costs state gas in Amsterdam.
-  let acc = env.am[].getAccount(signer).tryGet()
+  let
+    acc = env.am[].getAccount(signer).tryGet()
+    chain = env.chain
+
   for i in 0 .. 5:
     let tx = signTransaction(Transaction(
       txType: TxLegacy,
@@ -479,12 +515,16 @@ proc generateTwoTipsBlock(env: var TestEnv): Block =
     inc env.nonce
     env.txPool.addTx(tx).expect("transaction added")
 
-  env.txPool.timestamp = EthTime.now()
-  let blk = env.txPool.assembleBlock(env.chain.latestHash).expect("block").blk
+  env.txPool.timestamp = timestamp.get(max(EthTime.now(), chain.latestHeader.timestamp + 1))
+  let
+    parentHash = parent.get(chain.latestHash)
+    blk = env.txPool.assembleBlock(parentHash).expect("block").blk
   doAssert blk.transactions.len == 6
-  doAssert (waitFor env.chain.importBlock(blk)).isOk
-  env.chain.forkChoice(
-    blk.header.computeBlockHash, zeroHash32, zeroHash32).expect("ok")
+  doAssert (waitFor chain.importBlock(blk)).isOk
+  if setHead:
+    chain.forkChoice(
+      blk.header.computeBlockHash, zeroHash32, zeroHash32).expect("ok")
+  env.blockHash = blk.header.computeBlockHash
   blk
 
 func contractsInConfig(c: ConfigObject, contracts: openArray[addresses.Address]): bool =
@@ -2604,7 +2644,57 @@ proc rpcMain*() =
 
     env.close()
 
-  suite "Remote Procedure Calls - fork choice head":
+  suite "Remote Procedure Calls - fork choice head 1":
+    var env = setupEnv(Osaka, osakaToAmsterdam = true)
+    let
+      client = env.client
+      chain = env.chain
+      ts = chain.latestHeader().timestamp.uint64
+    env.generateEmptyBlock(timestamp = Opt.some((ts + 1).EthTime)) # A1
+    let block1Hash = env.blockHash
+    env.generateBlock(timestamp = Opt.some((ts + 2).EthTime)) # A2
+    env.generateEmptyBlock(parent = Opt.some(block1Hash), timestamp = Opt.some((ts + 3).EthTime)) # B2
+    # reset nonce
+    env.nonce = 0
+    discard env.generateTwoTipsBlock(setHead = false, timestamp = Opt.some((ts + 35).EthTime)) # B3
+    let latestHash = env.blockHash
+
+    test "eth_blockNumber follow fcu head A":
+      let res = await client.eth_blockNumber()
+      check res == w3Qty(0x2'u64)
+
+    test "eth_config follow fcu head A":
+      let res = await client.eth_config()
+      check res.current.activationTime.uint64 == 0'u64
+
+    test "eth_gasPrice follow fcu head A":
+      let res = await client.eth_gasPrice()
+      check res.uint64 == 30000000100'u64
+
+    test "eth_maxPriorityFeePerGasfollow fcu head A":
+      let res = await client.eth_maxPriorityFeePerGas()
+      check res.uint64 == 30000000093'u64
+
+    test "eth_blockNumber follow fcu head B":
+      chain.forkChoice(latestHash, zeroHash32, zeroHash32).expect("ok")
+      let res = await client.eth_blockNumber()
+      check res == w3Qty(0x3'u64)
+
+    test "eth_config follow fcu head B":
+      let res = await client.eth_config()
+      check res.current.activationTime.uint64 == ts + 30'u64
+
+    test "eth_gasPrice follow fcu head B":
+      let res = await client.eth_gasPrice()
+      check res.uint64 == 40000000000'u64
+
+    test "eth_maxPriorityFeePerGasfollow fcu head B":
+      let res = await client.eth_maxPriorityFeePerGas()
+      check res.uint64 == 39999999993'u64
+
+    env.close()
+
+  suite "Remote Procedure Calls - fork choice head 2":
     var env = setupEnv(Prague)
     let
       client = env.client
