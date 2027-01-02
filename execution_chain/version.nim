@@ -1,4 +1,4 @@
-# Copyright (c) 2022-2026 Status Research & Development GmbH
+# Copyright (c) 2022-2027 Status Research & Development GmbH
 # Licensed under either of
 #  * Apache License, version 2.0, ([LICENSE-APACHE](LICENSE-APACHE))
 #  * MIT license ([LICENSE-MIT](LICENSE-MIT))
@@ -17,13 +17,13 @@
 #------------------------------------------------------------------------------
 
 const
-  NimbusMajor* = 26
+  NimbusMajor* = 0
   ## is the major number of Nimbus' version.
 
-  NimbusMinor* = 12
+  NimbusMinor* = 4
   ## is the minor number of Nimbus' version.
 
-  NimbusPatch* = 0
+  NimbusPatch* = 6
   ## is the patch number of Nimbus' version.
 
   NimbusVersion* = $NimbusMajor & "." & $NimbusMinor & "." & $NimbusPatch

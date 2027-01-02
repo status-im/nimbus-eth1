@@ -1,7 +1,7 @@
-2026-12-27 v26.12.0
-===================
+2027-01-02 v0.4.6
+=================
 
-The Nimbus Ethereum client `v26.12.0` and verified proxy are `high-urgency` for all of mainnet, Hoodi, and Sepolia due to scheduling soft forks on 2027-01-07 around 06:30 UTC to temporarily disable attester slashings per EIP-8560. It also schedules Glamsterdam on mainnet at 2027-01-26 02:40:23 UTC. Nimbus Ethereum client users on any of mainnet, Hoodi, or Sepolia must update to v26.12.0 or later by 2027-01-07 to continue participating on those chains.
+The Nimbus Ethereum client `v0.4.6` and verified proxy are `high-urgency` for all of mainnet, Hoodi, and Sepolia due to scheduling soft forks on 2027-01-07 around 06:30 UTC to temporarily disable attester slashings per EIP-8560. It also schedules Glamsterdam on mainnet at 2027-01-26 14:40:23 UTC. Nimbus Ethereum client users on any of mainnet, Hoodi, or Sepolia must update to v0.4.6 or later by 2027-01-07 to continue participating on those chains.
 
 ### Improvements
 
