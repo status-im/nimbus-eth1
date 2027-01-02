@@ -106,6 +106,8 @@ type
   SharedDownload* = object
     ## Unresolved accounts register, download batch.
     accUnproc*: UnprocItemKeys       ## Account download sync
+    stoAccount*: Opt[Hash32]         ## Selected storage sub-MPT
+    stoUnproc*: UnprocItemKeys       ## Selected storage sub-MPT download sync
 
   SnapPeerData* = object
     ## Local descriptor data extension

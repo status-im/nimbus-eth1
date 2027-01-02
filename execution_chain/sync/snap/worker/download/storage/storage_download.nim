@@ -27,7 +27,9 @@ const
 
 type
   StoStateDesc = object
-    reqRng: ItemKeyRange
+    sharedDownload: bool                            # missing ranges on `ctx`
+    reqRng: ItemKeyRange                            # download request
+    stoRoot: StoreRoot
     state: WalkStoMissingIntvData                   # download state
 
 declareGauge nec_snap_storage_coverage, "" &
@@ -36,7 +38,7 @@ declareGauge nec_snap_storage_coverage, "" &
 proc storageDownloadMetricsUpdate*(ctx: SnapCtxRef, info: static[string])
 
 # ------------------------------------------------------------------------------
-# Private helpers for `downloadImpl()`
+# Private helpers
 # ------------------------------------------------------------------------------
 
 template accPath(w: StoStateDesc): untyped =
@@ -45,40 +47,42 @@ template accPath(w: StoStateDesc): untyped =
 
 template ranges(w: StoStateDesc): untyped =
   # Getter, shortcut
+  doAssert not w.sharedDownload
   w.state.data.ranges
 
-proc getStoAccsAndRoots(
+proc getSharedStoStateDesc(
     buddy: SnapPeerRef;
-    stoStatQ: openArray[StoStateDesc];
-    info: static[string];                           # Log message prefix
-      ): Result[(seq[ItemKey],seq[StoreRoot]),ErrorType] =
-  ## For the argument `stoStatQ[]`, collect
-  ## * account path keys (for storage query), and
-  ## * sub-MPT storage roots for verification.
-  ##
-  let
-    adb = buddy.ctx.pool.cacheDB
-    peer {.inject,used.} = $buddy.peer              # logging only
-  var
-    accKeys = newSeqOfCap[ItemKey](stoStatQ.len)
-    stoRoots = newSeqOfCap[StoreRoot](stoStatQ.len)
-  for w in stoStatQ:
-    let acc = adb.getFlatAcc(w.accPath, info).valueOr:
-      error info & ": Missing storage account", peer,
-        accPath=w.accPath.toStr, syncState=($buddy.syncState)
-      return err(ECacheError)                       # cannot do much, here
-    accKeys.add w.accPath.to(ItemKey)               # FIXME use `Hash32` instead
-    stoRoots.add StoreRoot(acc.account.storageRoot)
+    info: static[string];
+      ): Result[StoStateDesc,ErrorType] =
+  # All available ranges might be in progress. Check for it.
+  let ctx = buddy.ctx
+  if ctx.pool.sharedDownload.stoAccount.isSome():
+    ctx.pool.sharedDownload.stoUnproc.fetchLeast(unprocStorageRangeMax).isErrOr:
+      let
+        accPath = ctx.pool.sharedDownload.stoAccount.unsafeGet()
+        accData = ctx.pool.cacheDB.getFlatAcc(accPath, info).valueOr:
+          error info & ": Missing storage account", peer=buddy.peer,
+            accPath=accPath.toStr, syncState=($buddy.syncState)
+          return err(ECacheError)                   # cannot do much, here
+      doAssert ctx.pool.sharedDownload.stoUnproc.borrowed.chunks() != 0
+      var it = StoStateDesc(
+        sharedDownload: true,
+        stoRoot:        StoreRoot(accData.account.storageRoot),
+        reqRng:         value)
+      it.accPath = accPath
+      it.state.data.ranges = ItemKeyRangeSet(nil)   # is default value anyway
+      return ok(move it)
+  err(ENoDataAvailable)
 
-  ok((accKeys, stoRoots))
+# ------------------------------------------------------------------------------
+# Private helpers for `downloadImpl()`
+# ------------------------------------------------------------------------------
 
 proc storeValidatedSlots(
     buddy: SnapPeerRef;                             # Snap peer
-    stoRoots: openArray[StoreRoot];                 # storage roots
     stoStatQ: var seq[StoStateDesc];                # to be modified
     qStart: int;                                    # first root/queue item
     data: StorageRangesData;                        # fetch result
-    ivReq: ItemKeyRange;                            # applies to last item
     info: static[string];                           # Log message prefix
       ): Result[int,ErrorType] =
   ## Process a storage slots reply message data from the fetch utility.
@@ -86,7 +90,8 @@ proc storeValidatedSlots(
   ## On success, the function returns the number of saved slots
   ##
   let
-    adb = buddy.ctx.pool.cacheDB
+    ctx = buddy.ctx
+    adb = ctx.pool.cacheDB
     peer {.inject,used.} = $buddy.peer              # logging only
   var
     nSlots {.inject.} = 0                           # return code
@@ -95,13 +100,14 @@ proc storeValidatedSlots(
   for n in 0 ..< data.slots.len:
     let
       slots = data.slots[n]
-      stoRoot = stoRoots[qStart + n]
+      stoRoot = stoStatQ[qStart + n].stoRoot
       accPath = stoStatQ[qStart + n].accPath
+      ivReq = stoStatQ[qStart + n].reqRng
 
     nSlots += slots.len                             # return code info
 
     # Validate full sub-MPT.
-    stoRoot.validate(ivReq.minPt, slots, emptyProof).isOkOr:
+    stoRoot.validate(low(ItemKey), slots, emptyProof).isOkOr:
       buddy.ctrl.zombie = true                      # peer not useful
       debug info & ": Storage full sub-MPT validation failed", peer,
         accPath=accPath.toStr, nth=n, stoRoot=stoRoot.toStr, nSlots=slots.len,
@@ -123,18 +129,19 @@ proc storeValidatedSlots(
     #
     # If there is a `proof[]` list, it was either because there was a
     # partial sub-MPT request in which case
-    # * stoRoots.len == stoStatQ.len == 1
+    # * stoStatQ.len == 1
     # * data.slots.len == 0,
     #
     # or the last entry of a fetch response was delivered as a partial result
     # in which case
-    # * data.slots.len + 1 <= stoRoots.len == stoStatQ.len.
+    # * data.slots.len + 1 <= stoStatQ.len.
     #
     # Note that the latter case includes the former.
     let
       topInx = data.slots.len
-      stoRoot = stoRoots[qStart + topInx]
+      stoRoot = stoStatQ[qStart + topInx].stoRoot
       accPath = stoStatQ[qStart + topInx].accPath
+      ivReq = stoStatQ[qStart + topInx].reqRng
 
     nSlots += data.partial.len                      # return code info
 
@@ -151,12 +158,37 @@ proc storeValidatedSlots(
       adb.putFlatSlot(accPath, w.slotHash, w.slotData, info).isOkOr:
         return err(ECacheError)
 
-    # Modify `stoStatQ[]` ranges
-    let rngRef = stoStatQ[qStart + topInx].ranges
-    if mpt.rightMost():                             # no more right leafs
-      rngRef.clear()                                # set MPT complete
+    # Handle shared download registered ranges first
+    if stoStatQ[qStart + topInx].sharedDownload:
+      doAssert ctx.pool.sharedDownload.stoUnproc.borrowed.chunks() != 0
+      let limit = if mpt.rightMost: high(ItemKey)
+                  else: min(data.partial[^1].slotHash.to(ItemKey), ivReq.maxPt)
+      # Update missing intervals registry
+      if limit < ivReq.maxPt:
+        ctx.pool.sharedDownload.stoUnproc.commit(ivReq, limit+1, ivReq.maxPt)
+      else:
+        debug info & ": Shared storage sub-MPT commit", peer, ivReq=ivReq.flStr
+        ctx.pool.sharedDownload.stoUnproc.commit(ivReq)
+
+      # Check whether this registry is exhaused. If so, disable the registry.
+      if ctx.pool.sharedDownload.stoUnproc.chunks() == 0:
+        ctx.pool.sharedDownload.stoAccount = Opt.none(Hash32)
+        debug info & ": Shared storage sub-MPT completed", peer,
+          accPath=accPath.toStr, stoRoot=stoRoot.toStr, stoMptCov="100%",
+          nProof=data.proof.len, syncState=($buddy.syncState)
+      else:
+        debug info & ": Shared storage sub-MPT updated", peer,
+          accPath=accPath.toStr, stoRoot=stoRoot.toStr,
+          stoMptCov=(1.0 - ctx.pool.sharedDownload.stoUnproc.totalRatio).pcStr,
+          nProof=data.proof.len, syncState=($buddy.syncState)
+
     else:
-      discard rngRef.reduce(ivReq.minPt, data.partial[^1].slotHash.to(ItemKey))
+      # Handle non shared ranges
+      let rngRef = stoStatQ[qStart + topInx].ranges
+      if mpt.rightMost():                            # no more right leafs
+        rngRef.clear()                               # set MPT complete
+      else:
+        discard rngRef.reduce(ivReq.minPt,data.partial[^1].slotHash.to(ItemKey))
 
   ok(nSlots)
 
@@ -184,10 +216,25 @@ proc fetchAndLockStoList(
   ## up/complete these kind of missing sub-MPTs first.
   ##
   let
-    adb = buddy.ctx.pool.cacheDB
+    ctx = buddy.ctx
+    adb = ctx.pool.cacheDB
   var
     stoFullQ = newSeqOfCap[StoStateDesc](fetchStorageBatchMax)
     stoPartQ = newSeqOfCap[StoStateDesc](1)
+
+  # Check whether the a storage sub-MPT is available. If so, use it.
+  let rc = buddy.getSharedStoStateDesc(info)
+  if rc.isOk:
+    debug info & ": Shared storage sub-MPT registry will be used",
+      peer=buddy.peer, accPath=rc.value.accPath.toStr,
+      stoMptCov=(1.0 - ctx.pool.sharedDownload.stoUnproc.totalRatio).pcStr
+    stoPartQ.add rc.value
+    debug info & ": Shared storage sub-MPT range request", peer=buddy.peer,
+      accPath=rc.value.accPath.toStr, ivReq=rc.value.reqRng.flStr,
+      syncState=($buddy.syncState)
+    return ok(stoPartQ)
+  elif rc.error != ENoDataAvailable:
+    return err(rc.error)
 
   # Collect as full and partial storage sub-MPTs in different queues.
   for w in adb.walkStoMissingIntv:
@@ -201,22 +248,58 @@ proc fetchAndLockStoList(
     if buddy.ctx.pool.sharedDownload.accUnproc.covered w.accPath.to(ItemKey):
       continue                                      # come back later
 
+    # Check if one can register this sub-MPT on the shared download
+    # register. Doing it here potentially avoids an extra cache DB
+    # lookup.
+    if ctx.pool.sharedDownload.stoAccount.isNone() and
+       not w.data.ranges.isFullRange():
+      # Set up a new shared download register
+      ctx.pool.sharedDownload.stoAccount = Opt.some(w.accPath)
+      ctx.pool.sharedDownload.stoUnproc.init w.data.ranges
+      let it = buddy.getSharedStoStateDesc(info).valueOr:
+        raiseAssert "Empty shared range unexpected" &
+          ", peer=" & $buddy.peer &
+          ", root=" & stateRoot.toStr &
+          ", pivot=" & $buddy.ctx.pool.pivotNum &
+          ", error=" & $error
+      debug info & ": Shared storage sub-MPT created", peer=buddy.peer,
+        accPath=w.accPath.toStr, ivReq=it.reqRng.flStr,
+        syncState=($buddy.syncState)
+      stoPartQ.add it
+      break                                         # proceed with locking
+
+    let acc = adb.getFlatAcc(w.accPath, info).valueOr:
+      error info & ": Missing storage account", peer=buddy.peer,
+        accPath=w.accPath.toStr, syncState=($buddy.syncState)
+      return err(ECacheError)                       # cannot do much, here
+
     if w.data.ranges.isFullRange():
       stoFullQ.add StoStateDesc(
-        reqRng: ItemKeyRangeMax,
-        state:  w)
+        sharedDownload: false,
+        reqRng:  ItemKeyRangeMax,
+        stoRoot: StoreRoot(acc.account.storageRoot),
+        state:   w)
       if fetchStorageBatchMax <= stoFullQ.len:      # add item unless seq-max
         break
     else:                                           # => partial MPT
+      # Ignore busy shared download sub-MPT
+      if w.accPath == ctx.pool.sharedDownload.stoAccount.get(zeroHash32):
+        debug info & ": Shared storage sub-MPT is busy", peer=buddy.peer,
+          accPath=w.accPath.toStr, syncState=($buddy.syncState)
+        continue
       let reqRng = w.data.ranges.ge().valueOr:      # download partial sub-MPT
         raiseAssert "Empty range unexpected" &
           ", peer=" & $buddy.peer &
           ", root=" & stateRoot.toStr &
           ", pivot=" & $buddy.ctx.pool.pivotNum
       stoPartQ.add StoStateDesc(
-        reqRng: reqRng,
-        state:  w)
+        sharedDownload: false,
+        reqRng:  reqRng,
+        stoRoot: StoreRoot(acc.account.storageRoot),
+        state:   w)
       break                                         # only a single item queue
+
+    # End `for walkStoMissingIntv`
 
   # Remove storage items from cache DB. So there is unique access for
   # this peer. To work savely, this needs to be done outside the above
@@ -252,10 +335,18 @@ proc saveStoUpdates(
   ## On success, the function returns the number of partial sub-MPTs
   ## updated.
   ##
-  let adb = buddy.ctx.pool.cacheDB
+  let
+    ctx = buddy.ctx
+    adb = ctx.pool.cacheDB
   var (nPartial, nErrors) = (0,0)
   for w in stoStatQ:
-    if 0 < w.ranges.chunks():
+    if w.sharedDownload:
+      # Do not rempve lock record until shared register is set inactive
+      if ctx.pool.sharedDownload.stoAccount.isSome():
+        continue
+      debug info & ": Shared storage sub-MPT done with",
+        peer=buddy.peer, accPath=w.accPath.toStr
+    elif 0 < w.ranges.chunks():
       # Save back incomplete sub-MPT. Store updated interval of missing slots.
       # The corresounding accounts record needs not to be updated.
       nPartial.inc
@@ -287,9 +378,7 @@ template downloadImpl(
   var bodyRc = Result[int,ErrorType].err(EGeneric)
   block body:
     let
-      (accKeys, stoRoots) = buddy.getStoAccsAndRoots(stoStatQ, info).valueOr:
-        bodyRc = typeof(bodyRc).err(error)
-        break body
+      accKeys = stoStatQ.mapIt(it.accPath.to(ItemKey))
 
       # If the first entry is a full missing sub-MPT, then all queue entries
       # are the same. If the first entry is a partial sub-MPT, then the
@@ -311,8 +400,7 @@ template downloadImpl(
         break body                                  # error => return
 
       # Store and validate data
-      let n = buddy.storeValidatedSlots(
-           stoRoots, stoStatQ, start, data, ivReq, info).valueOr:
+      let n = buddy.storeValidatedSlots(stoStatQ, start, data, info).valueOr:
         bodyRc = typeof(bodyRc).err(error)
         break body                                  # exit => error
       nSlots += n                                   # update counter
@@ -385,18 +473,27 @@ proc storageDownloadMetricsReset*(ctx: SnapCtxRef) =
   metrics.set(nec_snap_storage_coverage, 0)
 
 proc storageDownloadMetricsUpdate*(ctx: SnapCtxRef, info: static[string]) =
+  let start = Moment.now()
   var
     q: seq[float]
     n: int
+  let
+    sharedAcc = ctx.pool.sharedDownload.stoAccount.get(otherwise=zeroHash32)
   for w in ctx.pool.cacheDB.walkStoMissingIntv():
+    # The `sharedAcc` register is never a full range on disk
     if w.data.ranges.isFullRange:
       n.inc
+    elif sharedAcc == w.accPath:
+      q.add ctx.pool.sharedDownload.stoUnproc.totalRatio()
     else:
-      q.add w.data.ranges.totalRatio
+      q.add w.data.ranges.totalRatio()
   let
     d = n + q.len
     r = if 0 < d: (n.float + q.foldl(a+b, 0.0)) / d.float else: 0.0
   metrics.set(nec_snap_storage_coverage, 1.0 - r)
+  if 0 < n or 0 < q.len:
+    trace info & ": strorage metrics", n, q, r, nSnapPeers=ctx.nSyncPeers(),
+      ela=(Moment.now()-start).toStr
 
 template storageDownloadCommit*(
     ctx: SnapCtxRef;

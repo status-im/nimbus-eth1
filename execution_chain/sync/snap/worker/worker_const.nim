@@ -221,6 +221,12 @@ const
 
   # -----------
 
+  unprocStorageRangeMax* = (1.u256 shl 244) # 2^12: ~4k different ranges
+    ## Similar reasoning as for `unprocAccountsRangeMax`. There is at most
+    ## one active account with a ahared stroage sub-MPT registry. This is
+    ## is needed to speed up the edge case of a huge storage tree left when
+    ## everything else is done.
+
   fetchStorageBatchMax* = 2 * 1024
     ## Maximal batch size for storage slots.
 
