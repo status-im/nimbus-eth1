@@ -168,6 +168,7 @@ proc removeNewBlockTxs*(xp: TxPoolRef, blk: Block, optHash = Opt.none(Hash32)) =
       xp.removeTx(txHash)
 
     xp.rmHash = fromHash
+    xp.removeEcdsaDisabledTxs()
     return
 
   # Also remove transactions from older blocks
@@ -175,6 +176,7 @@ proc removeNewBlockTxs*(xp: TxPoolRef, blk: Block, optHash = Opt.none(Hash32)) =
     xp.removeTx(txHash)
 
   xp.rmHash = fromHash
+  xp.removeEcdsaDisabledTxs()
 
 type AssembledBlock* = object
   blk*: EthBlock
